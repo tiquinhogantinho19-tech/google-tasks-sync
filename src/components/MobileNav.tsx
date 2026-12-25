@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Calendar, Clock, Hourglass, List, Plus, Repeat, Star, Sun, X } from 'lucide-react';
+import { BookOpen, Calendar, Clock, Hourglass, Plus, Repeat, Sparkles, Star, Sun, X } from 'lucide-react';
 import { REPEAT_LABELS, type ActiveView, type RepeatRule, type TaskList } from '../types';
 import type { NewTaskInput } from '../hooks/useTasksApp';
 import { addDaysYMD, getTodayYMD, getTomorrowYMD } from '../utils/date';
@@ -7,24 +7,22 @@ import { TagPicker } from './TagPicker';
 
 interface MobileNavProps {
   activeView: ActiveView;
+  aiOpen: boolean;
   onSelectView: (view: ActiveView) => void;
-  onOpenDrawer: () => void;
+  onOpenAi: () => void;
   onOpenQuickAdd: () => void;
 }
 
 export function MobileNav({
   activeView,
+  aiOpen,
   onSelectView,
-  onOpenDrawer,
+  onOpenAi,
   onOpenQuickAdd,
 }: MobileNavProps) {
-  const isToday = activeView.kind === 'smart' && activeView.id === 'today';
-  const isTimetable = activeView.kind === 'smart' && activeView.id === 'timetable';
-  const isCalendar = activeView.kind === 'smart' && activeView.id === 'calendar';
-  const isLists =
-    activeView.kind === 'list' ||
-    (activeView.kind === 'smart' &&
-      (activeView.id === 'scheduled' || activeView.id === 'starred' || activeView.id === 'all'));
+  const isToday = !aiOpen && activeView.kind === 'smart' && activeView.id === 'today';
+  const isTimetable = !aiOpen && activeView.kind === 'smart' && activeView.id === 'timetable';
+  const isCalendar = !aiOpen && activeView.kind === 'smart' && activeView.id === 'calendar';
 
   return (
     <>
@@ -73,13 +71,13 @@ export function MobileNav({
 
         <button
           type="button"
-          className={`mobile-nav-btn ${isLists ? 'active' : ''}`}
-          onClick={onOpenDrawer}
+          className={`mobile-nav-btn ${aiOpen ? 'active' : ''}`}
+          onClick={onOpenAi}
         >
           <span className="mobile-nav-pill">
-            <List size={20} />
+            <Sparkles size={20} />
           </span>
-          <span>清单</span>
+          <span>AI</span>
         </button>
       </nav>
     </>

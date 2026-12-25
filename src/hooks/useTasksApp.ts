@@ -55,9 +55,12 @@ import {
   upsertCloudTask,
   upsertCloudTasksBatch,
   upsertCloudTimetableSettings,
+  upsertCloudAiConfig,
 } from '../services/syncEngine';
 import {
   buildLocalNextPlan,
+  clearLegacyUnscopedAiConfig,
+  createDefaultAiConfig,
   generateAiNextPlan,
   hasAiApiKey,
   loadAiConfig,
@@ -196,7 +199,9 @@ export function useTasksApp() {
   const [minuteTick, setMinuteTick] = useState(() => Math.floor(Date.now() / 60000));
 
   // AI Assistant state
-  const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig());
+  const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig(null));
+  const aiConfigRef = useRef<AiConfig>(aiConfig);
+  aiConfigRef.current = aiConfig;
   const [aiPlan, setAiPlan] = useState<AiNextPlan>(() => {
     const cached = loadCachedAiPlan();
     return cached || buildLocalNextPlan(loadLocalData());
@@ -328,10 +333,24 @@ export function useTasksApp() {
     return () => window.clearInterval(timer);
   }, [aiConfig.browserNotifyEnabled]);
 
-  const updateAiConfig = useCallback((next: AiConfig) => {
-    setAiConfig(next);
-    saveAiConfig(next);
-  }, []);
+  const updateAiConfig = useCallback(
+    (next: AiConfig) => {
+      const uid = user?.id || null;
+      setAiConfig(next);
+      aiConfigRef.current = next;
+      saveAiConfig(next, uid);
+      if (client && user) {
+        upsertCloudAiConfig(client, user.id, dataRef.current.timetableSettings, next)
+          .then(() => {
+            showSnackbar('AI 配置已保存并同步到你的云端账号');
+          })
+          .catch(() => {
+            // Keep local per-account save working even if offline
+          });
+      }
+    },
+    [client, user, showSnackbar],
+  );
 
   const refreshAiNextPlan = useCallback(async () => {
     setAiPlanLoading(true);
@@ -375,9 +394,16 @@ export function useTasksApp() {
       }
       const u = sessionData.session?.user;
       if (u) {
+        clearLegacyUnscopedAiConfig();
         setUser({ id: u.id, email: u.email || '已登录用户' });
+        const userAi = loadAiConfig(u.id);
+        setAiConfig(userAi);
+        aiConfigRef.current = userAi;
       } else {
         setUser(null);
+        const localAi = loadAiConfig(null);
+        setAiConfig(localAi);
+        aiConfigRef.current = localAi;
         setSyncState('disconnected');
       }
     });
@@ -386,9 +412,16 @@ export function useTasksApp() {
       if (cancelled) return;
       const u = session?.user;
       if (u) {
+        clearLegacyUnscopedAiConfig();
         setUser({ id: u.id, email: u.email || '已登录用户' });
+        const userAi = loadAiConfig(u.id);
+        setAiConfig(userAi);
+        aiConfigRef.current = userAi;
       } else {
         setUser(null);
+        const localAi = loadAiConfig(null);
+        setAiConfig(localAi);
+        aiConfigRef.current = localAi;
         setSyncState('disconnected');
         setData(loadLocalData());
       }
@@ -412,6 +445,30 @@ export function useTasksApp() {
         const remote = await fetchAllCloudData(client, user.id);
         setData(remote);
         saveCloudCache(user.id, remote);
+
+        // Strictly sync THIS account's own AI config from Supabase (never copy another account's local key!)
+        const remoteAi = remote.aiConfig;
+        const nextAi: AiConfig =
+          remoteAi && typeof remoteAi === 'object'
+            ? {
+                ...createDefaultAiConfig(),
+                ...remoteAi,
+              }
+            : createDefaultAiConfig();
+        const curAi = aiConfigRef.current;
+        const changed =
+          nextAi.providerId !== curAi.providerId ||
+          nextAi.baseUrl !== curAi.baseUrl ||
+          nextAi.apiKey !== curAi.apiKey ||
+          nextAi.model !== curAi.model ||
+          nextAi.autoAnalyzeOnOpen !== curAi.autoAnalyzeOnOpen ||
+          nextAi.browserNotifyEnabled !== curAi.browserNotifyEnabled;
+        if (changed) {
+          setAiConfig(nextAi);
+          aiConfigRef.current = nextAi;
+        }
+        saveAiConfig(nextAi, user.id);
+
         setLastSyncedAt(new Date());
         setSyncState('synced');
         setSyncError(null);
@@ -1755,34 +1812,66 @@ export function useTasksApp() {
     showSnackbar('已切回本地模式');
   }, [showSnackbar]);
 
+  const formatCloudAuthError = useCallback((rawMessage: string): string => {
+    const msg = rawMessage.toLowerCase();
+    if (msg.includes('invalid login credentials')) {
+      return '邮箱或密码不正确（请检查邮箱拼写是否有误，比如是否多打了小数点）';
+    }
+    if (msg.includes('email not confirmed')) {
+      return '该邮箱尚未完成验证，请到邮箱点确认链接后再回来登录';
+    }
+    if (msg.includes('user already registered')) {
+      return '该邮箱已经注册过，请直接切换到「登录账号」登录';
+    }
+    if (msg.includes('failed to fetch') || msg.includes('network') || msg.includes('load failed')) {
+      return '无法连接到云端服务器，请检查网络连接后重试';
+    }
+    if (msg.includes('rate limit') || msg.includes('too many requests')) {
+      return '操作过于频繁，请稍等 1 分钟后再试';
+    }
+    return rawMessage;
+  }, []);
+
   const signInCloud = useCallback(
     async (email: string, password: string): Promise<string | null> => {
       if (!client) return '请先填写 Supabase 项目 URL 和 Anon Key';
       const { error } = await client.auth.signInWithPassword({ email: email.trim(), password });
-      if (error) return error.message;
+      if (error) return formatCloudAuthError(error.message);
       showSnackbar('登录成功，正在同步云端数据');
       return null;
     },
-    [client, showSnackbar],
+    [client, showSnackbar, formatCloudAuthError],
   );
 
   const signUpCloud = useCallback(
     async (email: string, password: string): Promise<{ error: string | null; needsConfirm: boolean }> => {
       if (!client) return { error: '请先填写 Supabase 项目 URL 和 Anon Key', needsConfirm: false };
-      const { data: res, error } = await client.auth.signUp({ email: email.trim(), password });
-      if (error) return { error: error.message, needsConfirm: false };
+      const redirectTo =
+        typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin) && !window.location.hostname.includes('localhost')
+          ? `${window.location.origin}${window.location.pathname}`
+          : 'https://tiquinhogantinho19-tech.github.io/google-tasks-sync/';
+      const { data: res, error } = await client.auth.signUp({
+        email: email.trim(),
+        password,
+        options: { emailRedirectTo: redirectTo },
+      });
+      if (error) return { error: formatCloudAuthError(error.message), needsConfirm: false };
       const needsConfirm = !res.session;
       if (!needsConfirm) {
         showSnackbar('注册并登录成功，已开启云端实时同步');
       }
       return { error: null, needsConfirm };
     },
-    [client, showSnackbar],
+    [client, showSnackbar, formatCloudAuthError],
   );
 
   const signOutCloud = useCallback(async () => {
     if (!client) return;
     await client.auth.signOut();
+    clearLegacyUnscopedAiConfig();
+    const localAi = loadAiConfig(null);
+    setAiConfig(localAi);
+    aiConfigRef.current = localAi;
     setUser(null);
     setSelectedTaskId(null);
     setData(loadLocalData());

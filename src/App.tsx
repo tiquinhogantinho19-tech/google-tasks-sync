@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Clock } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Clock } from 'lucide-react';
 import type { TaskList } from './types';
 import { useTasksApp } from './hooks/useTasksApp';
 import { TopBar } from './components/TopBar';
@@ -68,6 +68,97 @@ export function App() {
   const [quickSheetOpen, setQuickSheetOpen] = useState(false);
   const [quickSheetDate, setQuickSheetDate] = useState<string | null>(null);
   const [focusQuickAddTrigger, setFocusQuickAddTrigger] = useState(0);
+  const [emailVerifiedNotice, setEmailVerifiedNotice] = useState(false);
+
+  useEffect(() => {
+    const hash = window.location.hash || '';
+    const search = window.location.search || '';
+    if (/(?:^|[#&?])type=(?:signup|email|magiclink)\b/i.test(hash + '&' + search)) {
+      setEmailVerifiedNotice(true);
+    }
+  }, []);
+
+  // Native Android back-button / gesture handler (registered on window for Capacitor WebView)
+  const nativeBackHandlerRef = useRef<() => boolean>(() => false);
+  nativeBackHandlerRef.current = () => {
+    if (timeGuardDialog) {
+      setTimeGuardDialog(null);
+      return true;
+    }
+    if (aiDrawer.open) {
+      setAiDrawer((s) => ({ ...s, open: false }));
+      return true;
+    }
+    if (dedupeModalOpen) {
+      setDedupeModalOpen(false);
+      return true;
+    }
+    if (smartQueryOpen) {
+      setSmartQueryOpen(false);
+      return true;
+    }
+    if (importExamOpen) {
+      setImportExamOpen(false);
+      return true;
+    }
+    if (importModalOpen) {
+      setImportModalOpen(false);
+      return true;
+    }
+    if (syncModalOpen) {
+      setSyncModalOpen(false);
+      return true;
+    }
+    if (listModalState.open) {
+      setListModalState({ open: false, editing: null });
+      return true;
+    }
+    if (quickSheetOpen) {
+      setQuickSheetOpen(false);
+      return true;
+    }
+
+    // Close any child-level modal (e.g. CourseEditModal, TimetableSettingsModal, FirstWeekModal) or popover menu
+    const openMenus = document.querySelectorAll('.g-menu');
+    if (openMenus.length > 0) {
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      return true;
+    }
+    const openBackdrops = document.querySelectorAll('.modal-backdrop');
+    if (openBackdrops.length > 0) {
+      (openBackdrops[openBackdrops.length - 1] as HTMLElement).click();
+      return true;
+    }
+
+    if (mobileDrawerOpen) {
+      setMobileDrawerOpen(false);
+      return true;
+    }
+    if (app.selectedTaskId) {
+      app.setSelectedTaskId(null);
+      return true;
+    }
+    const mobileSearchEl = document.querySelector('.topbar-search-wrap.mobile-open');
+    if (mobileSearchEl || app.searchQuery.trim()) {
+      const clearBtn = document.querySelector('.topbar-search-wrap .search-clear-btn') as HTMLElement | null;
+      if (clearBtn) clearBtn.click();
+      else app.setSearchQuery('');
+      return true;
+    }
+    if (!(app.activeView.kind === 'smart' && app.activeView.id === 'today')) {
+      app.setActiveView({ kind: 'smart', id: 'today' });
+      return true;
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    const win = window as unknown as { __handleNativeBack?: () => boolean };
+    win.__handleNativeBack = () => nativeBackHandlerRef.current();
+    return () => {
+      delete win.__handleNativeBack;
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -296,11 +387,13 @@ export function App() {
 
       <MobileNav
         activeView={app.activeView}
+        aiOpen={aiDrawer.open}
         onSelectView={(view) => {
+          setAiDrawer((s) => (s.open ? { ...s, open: false } : s));
           app.setActiveView(view);
           app.setSearchQuery('');
         }}
-        onOpenDrawer={() => setMobileDrawerOpen(true)}
+        onOpenAi={() => setAiDrawer({ open: true, tab: 'chat' })}
         onOpenQuickAdd={() => {
           const defaultDate =
             app.activeView.kind === 'smart' &&
@@ -377,6 +470,7 @@ export function App() {
       />
 
       <AiAssistantDrawer
+        key={app.user?.id || 'local'}
         open={aiDrawer.open}
         initialTab={aiDrawer.tab}
         data={app.data}
@@ -477,6 +571,42 @@ export function App() {
                 onClick={() => setTimeGuardDialog(null)}
               >
                 保留任务
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {emailVerifiedNotice && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setEmailVerifiedNotice(false)}
+        >
+          <div
+            className="modal-card time-guard-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header" style={{ paddingBottom: 6 }}>
+              <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <CheckCircle2 size={20} color="var(--success)" />
+                邮箱验证成功
+              </h3>
+            </div>
+            <div className="modal-body" style={{ gap: 8 }}>
+              <p className="time-guard-reason">
+                你的账号已激活完成！现在可以直接在这里使用网页版，或者切回手机 / 电脑「日程清单」客户端登录同步。
+              </p>
+            </div>
+            <div className="modal-footer" style={{ borderTop: 'none', paddingTop: 4 }}>
+              <button
+                type="button"
+                className="btn-primary"
+                autoFocus
+                onClick={() => setEmailVerifiedNotice(false)}
+              >
+                知道了
               </button>
             </div>
           </div>

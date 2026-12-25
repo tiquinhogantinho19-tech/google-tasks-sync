@@ -7,7 +7,6 @@ import {
   LogOut,
   RefreshCw,
   Upload,
-  UploadCloud,
   X,
 } from 'lucide-react';
 import type { AuthUserInfo, SupabaseConfig, SyncState } from '../types';
@@ -46,7 +45,6 @@ export function SyncModal({
   onSignUp,
   onSignOut,
   onManualSync,
-  onMigrateLocal,
   onExportJson,
   onImportJson,
 }: SyncModalProps) {
@@ -143,15 +141,15 @@ export function SyncModal({
           {supabaseConfig && user ? (
             <>
               <div className="info-banner success">
-                <div style={{ fontWeight: 600, marginBottom: 2 }}>已开启手机 / 电脑实时云同步</div>
+                <div style={{ fontWeight: 600, marginBottom: 2 }}>已开启手机 / 电脑自动实时云同步</div>
                 <div>当前账号：{user.email}</div>
                 <div>
-                  状态：{syncState === 'synced' ? '实时在线' : syncState === 'offline' ? '离线缓存模式' : '同步中'}
+                  状态：{syncState === 'synced' ? '实时在线（增删改自动同步，无需手动上传）' : syncState === 'offline' ? '离线缓存模式' : '同步中'}
                   {lastSyncedAt ? ` · 最近同步 ${lastSyncedAt.toLocaleTimeString('zh-CN')}` : ''}
                 </div>
               </div>
 
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                 <button
                   type="button"
                   className="btn-tonal"
@@ -163,23 +161,7 @@ export function SyncModal({
                   disabled={busy}
                 >
                   <RefreshCw size={14} className={busy ? 'spin' : ''} />
-                  立即同步
-                </button>
-
-                <button
-                  type="button"
-                  className="btn-tonal"
-                  onClick={async () => {
-                    setBusy(true);
-                    const err = await onMigrateLocal();
-                    setBusy(false);
-                    if (err) setFeedback({ type: 'error', text: err });
-                    else setFeedback({ type: 'success', text: '本地任务已合并上传到云端！' });
-                  }}
-                  disabled={busy}
-                >
-                  <UploadCloud size={14} />
-                  把本地数据上传到云端
+                  立即刷新
                 </button>
 
                 {supabaseConfig.source === 'local' && (
@@ -192,6 +174,7 @@ export function SyncModal({
                 <button
                   type="button"
                   className="btn-text btn-danger-text"
+                  style={{ marginLeft: 'auto' }}
                   onClick={async () => {
                     await onSignOut();
                     setFeedback(null);
@@ -233,6 +216,9 @@ export function SyncModal({
                 type="email"
                 className="field-control"
                 placeholder="邮箱地址（如 me@example.com）"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required

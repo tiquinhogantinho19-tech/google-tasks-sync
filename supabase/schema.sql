@@ -70,10 +70,11 @@ create table if not exists public.courses (
   updated_at timestamptz not null default now()
 );
 
--- 5. 用户学期与作息时间设置
+-- 5. 用户学期、作息时间与 AI 助手配置（仅本人登录后通过 RLS 可读写）
 create table if not exists public.user_settings (
   user_id uuid primary key references auth.users(id) on delete cascade,
   timetable_settings jsonb not null,
+  ai_config jsonb,
   updated_at timestamptz not null default now()
 );
 

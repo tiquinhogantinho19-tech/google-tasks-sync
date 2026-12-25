@@ -147,8 +147,12 @@ export function Sidebar({
         className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`}
         aria-label="主导航"
       >
-        {/* Unified Google Calendar-style "+ 创建 ▾" Entry */}
-        <div className="compose-wrap" ref={createWrapRef}>
+        <div className="sidebar-mobile-header">
+          <span className="sidebar-mobile-title">任务与列表</span>
+        </div>
+
+        {/* Unified Google Calendar-style "+ 创建 ▾" Entry (desktop only; mobile uses bottom FAB & page actions) */}
+        <div className="compose-wrap sidebar-desktop-only" ref={createWrapRef}>
           <button
             type="button"
             className={`compose-btn ${createMenuOpen ? 'open' : ''}`}
@@ -205,11 +209,11 @@ export function Sidebar({
           )}
         </div>
 
-        <nav className="nav-section" aria-label="核心视图">
+        <nav className="nav-section sidebar-desktop-only" aria-label="核心视图">
           {PRIMARY_VIEWS.map(renderNavItem)}
         </nav>
 
-        <div className="nav-divider" />
+        <div className="nav-divider sidebar-desktop-only" />
 
         <nav className="nav-section" aria-label="任务筛选">
           {TASK_VIEWS.map(renderNavItem)}

@@ -1,5 +1,6 @@
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import type {
+  AiConfig,
   AppDataSnapshot,
   CourseItem,
   RepeatRule,
@@ -78,6 +79,7 @@ interface DbCourse {
 interface DbUserSettings {
   user_id: string;
   timetable_settings: TimetableSettings;
+  ai_config?: AiConfig | null;
   updated_at: string;
 }
 
@@ -249,6 +251,7 @@ export async function fetchAllCloudData(
   const courses = coursesRes.error ? [] : ((coursesRes.data as DbCourse[]) || []).map(fromDbCourse);
   const settingsData = settingsRes.error ? null : (settingsRes.data as DbUserSettings | null);
   const timetableSettings = settingsData?.timetable_settings || createDefaultTimetableSettings();
+  const aiConfig = settingsData?.ai_config ?? null;
 
   if (lists.length === 0) {
     const now = nowIso();
@@ -265,7 +268,7 @@ export async function fetchAllCloudData(
     lists = [defaultList];
   }
 
-  return { lists, tasks, subtasks, courses, timetableSettings };
+  return { lists, tasks, subtasks, courses, timetableSettings, aiConfig };
 }
 
 export async function upsertCloudList(
@@ -408,6 +411,21 @@ export async function upsertCloudTimetableSettings(
   const { error } = await client.from('user_settings').upsert({
     user_id: userId,
     timetable_settings: settings,
+    updated_at: nowIso(),
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function upsertCloudAiConfig(
+  client: SupabaseClient,
+  userId: string,
+  timetableSettings: TimetableSettings,
+  aiConfig: AiConfig,
+): Promise<void> {
+  const { error } = await client.from('user_settings').upsert({
+    user_id: userId,
+    timetable_settings: timetableSettings,
+    ai_config: aiConfig,
     updated_at: nowIso(),
   });
   if (error) throw new Error(error.message);

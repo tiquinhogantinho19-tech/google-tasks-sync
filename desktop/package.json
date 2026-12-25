@@ -1,0 +1,67 @@
+{
+  "name": "google-tasks-sync-desktop",
+  "productName": "日程清单",
+  "version": "1.0.4",
+  "description": "Google 风格多端同步日程清单、课表与 AI 助手桌面客户端",
+  "author": "longer",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "^34.5.0",
+    "electron-builder": "^25.1.8",
+    "rcedit": "^4.0.1"
+  },
+  "build": {
+    "appId": "com.longer.tasks.desktop",
+    "productName": "日程清单",
+    "copyright": "Copyright © 2026 longer",
+    "afterPack": "./afterPack.cjs",
+    "directories": {
+      "output": "../release/windows",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json",
+      {
+        "from": "../dist",
+        "to": "web",
+        "filter": ["**/*"]
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "日程清单",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "artifactName": "日程清单-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "日程清单-Portable-${version}.exe"
+    },
+    "asar": true
+  }
+}

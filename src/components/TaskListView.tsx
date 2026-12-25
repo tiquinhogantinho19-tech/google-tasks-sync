@@ -737,11 +737,13 @@ export function TaskListView({
                               className="upcoming-course-dot"
                               style={{ background: s.course.color }}
                             />
-                            <span className="upcoming-row-title">{s.course.name}</span>
-                            <span className="upcoming-row-meta">
+                            <span className="upcoming-course-body">
+                              <span className="upcoming-row-title">{s.course.name}</span>
                               {s.course.location && (
                                 <span className="upcoming-course-loc">{s.course.location}</span>
                               )}
+                            </span>
+                            <span className="upcoming-row-meta">
                               <span className="upcoming-row-time">
                                 {s.startTime}-{s.endTime}
                               </span>

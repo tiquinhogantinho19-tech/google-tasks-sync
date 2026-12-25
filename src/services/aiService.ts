@@ -64,8 +64,33 @@ import type { ExtractedDocument } from '../utils/documentExtractor';
 import { generateId } from '../utils/id';
 import type { CourseItem, PeriodTime, TimetableSettings } from '../types';
 
-const AI_CONFIG_KEY = 'gts_ai_config_v1';
+const AI_CONFIG_LEGACY_KEY = 'gts_ai_config_v1';
+const AI_CONFIG_LOCAL_KEY = 'gts_ai_config_local_v1';
+const AI_CONFIG_USER_PREFIX = 'gts_ai_config_user_';
 const AI_PLAN_CACHE_KEY = 'gts_ai_plan_cache_v1';
+
+function getAiConfigStorageKey(userId?: string | null): string {
+  return userId ? `${AI_CONFIG_USER_PREFIX}${userId}` : AI_CONFIG_LOCAL_KEY;
+}
+
+export function createDefaultAiConfig(): AiConfig {
+  return {
+    providerId: 'deepseek',
+    baseUrl: AI_PROVIDER_PRESETS[0].baseUrl,
+    apiKey: '',
+    model: AI_PROVIDER_PRESETS[0].defaultModel,
+    autoAnalyzeOnOpen: false,
+    browserNotifyEnabled: false,
+  };
+}
+
+export function clearLegacyUnscopedAiConfig(): void {
+  try {
+    localStorage.removeItem(AI_CONFIG_LEGACY_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 export interface AiModelOption {
   id: string;
@@ -196,9 +221,10 @@ export async function fetchAvailableAiModels(config: AiConfig): Promise<string[]
   return list;
 }
 
-export function loadAiConfig(): AiConfig {
+export function loadAiConfig(userId?: string | null): AiConfig {
   try {
-    const raw = localStorage.getItem(AI_CONFIG_KEY);
+    const key = getAiConfigStorageKey(userId);
+    const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<AiConfig>;
       return {
@@ -213,19 +239,14 @@ export function loadAiConfig(): AiConfig {
   } catch {
     // ignore
   }
-  return {
-    providerId: 'deepseek',
-    baseUrl: AI_PROVIDER_PRESETS[0].baseUrl,
-    apiKey: '',
-    model: AI_PROVIDER_PRESETS[0].defaultModel,
-    autoAnalyzeOnOpen: false,
-    browserNotifyEnabled: false,
-  };
+  return createDefaultAiConfig();
 }
 
-export function saveAiConfig(config: AiConfig): void {
+export function saveAiConfig(config: AiConfig, userId?: string | null): void {
   try {
-    localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(config));
+    localStorage.setItem(getAiConfigStorageKey(userId), JSON.stringify(config));
+    // Remove legacy global unscoped key so switching accounts on the same device can never leak API keys
+    localStorage.removeItem(AI_CONFIG_LEGACY_KEY);
   } catch {
     // ignore
   }

@@ -88,6 +88,7 @@ export interface AppDataSnapshot {
   subtasks: Subtask[];
   courses: CourseItem[];
   timetableSettings: TimetableSettings;
+  aiConfig?: AiConfig | null;
 }
 
 export interface SupabaseConfig {
