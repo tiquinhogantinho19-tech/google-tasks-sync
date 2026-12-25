@@ -1,6 +1,7 @@
 node_modules/
 dist/
 release/
+promo/
 desktop/node_modules/
 mobile/node_modules/
 mobile/android/.gradle/

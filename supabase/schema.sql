@@ -125,6 +125,93 @@ create trigger trg_user_settings_updated_at
   before update on public.user_settings
   for each row execute function public.handle_updated_at();
 
+-- 单账号防灌水配额触发器（防止脚本刷爆 500MB 免费数据库，正常使用完全无感）
+create or replace function public.enforce_user_row_quota()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  current_count integer;
+begin
+  if tg_table_name = 'task_lists' then
+    if length(coalesce(new.name, '')) > 120 then
+      raise exception '列表名称过长（最多 120 字）' using errcode = '22001';
+    end if;
+    if tg_op = 'INSERT' and not exists (select 1 from public.task_lists where id = new.id) then
+      select count(*) into current_count from public.task_lists where user_id = new.user_id;
+      if current_count >= 50 then
+        raise exception '单账号最多创建 50 个任务列表' using errcode = '54000';
+      end if;
+    end if;
+  elsif tg_table_name = 'tasks' then
+    if length(coalesce(new.title, '')) > 500 or length(coalesce(new.notes, '')) > 10000 then
+      raise exception '任务标题或备注超出长度限制' using errcode = '22001';
+    end if;
+    if tg_op = 'INSERT' and not exists (select 1 from public.tasks where id = new.id) then
+      select count(*) into current_count from public.tasks where user_id = new.user_id;
+      if current_count >= 2000 then
+        raise exception '单账号最多保存 2000 条任务' using errcode = '54000';
+      end if;
+    end if;
+  elsif tg_table_name = 'subtasks' then
+    if length(coalesce(new.title, '')) > 500 then
+      raise exception '子任务内容过长（最多 500 字）' using errcode = '22001';
+    end if;
+    if tg_op = 'INSERT' and not exists (select 1 from public.subtasks where id = new.id) then
+      select count(*) into current_count from public.subtasks where user_id = new.user_id;
+      if current_count >= 5000 then
+        raise exception '单账号最多保存 5000 条子任务' using errcode = '54000';
+      end if;
+    end if;
+  elsif tg_table_name = 'courses' then
+    if length(coalesce(new.name, '')) > 200 or length(coalesce(new.notes, '')) > 5000 then
+      raise exception '课程名称或备注超出长度限制' using errcode = '22001';
+    end if;
+    if tg_op = 'INSERT' and not exists (select 1 from public.courses where id = new.id) then
+      select count(*) into current_count from public.courses where user_id = new.user_id;
+      if current_count >= 300 then
+        raise exception '单账号最多保存 300 门课程' using errcode = '54000';
+      end if;
+    end if;
+  elsif tg_table_name = 'user_settings' then
+    if octet_length(coalesce(new.timetable_settings::text, '')) > 32768
+       or octet_length(coalesce(new.ai_config::text, '')) > 16384 then
+      raise exception '配置数据超出大小限制' using errcode = '22001';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.enforce_user_row_quota() from public;
+grant execute on function public.enforce_user_row_quota() to authenticated;
+
+drop trigger if exists trg_quota_task_lists on public.task_lists;
+create trigger trg_quota_task_lists
+  before insert or update on public.task_lists
+  for each row execute function public.enforce_user_row_quota();
+
+drop trigger if exists trg_quota_tasks on public.tasks;
+create trigger trg_quota_tasks
+  before insert or update on public.tasks
+  for each row execute function public.enforce_user_row_quota();
+
+drop trigger if exists trg_quota_subtasks on public.subtasks;
+create trigger trg_quota_subtasks
+  before insert or update on public.subtasks
+  for each row execute function public.enforce_user_row_quota();
+
+drop trigger if exists trg_quota_courses on public.courses;
+create trigger trg_quota_courses
+  before insert or update on public.courses
+  for each row execute function public.enforce_user_row_quota();
+
+drop trigger if exists trg_quota_user_settings on public.user_settings;
+create trigger trg_quota_user_settings
+  before insert or update on public.user_settings
+  for each row execute function public.enforce_user_row_quota();
+
 -- 显式授权 authenticated 角色访问 Data API（同时撤销 anon 直接表访问，确保登录隔离）
 revoke all on public.task_lists, public.tasks, public.subtasks, public.courses, public.user_settings from anon;
 grant select, insert, update, delete on public.task_lists, public.tasks, public.subtasks, public.courses, public.user_settings to authenticated;
