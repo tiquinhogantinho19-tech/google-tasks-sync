@@ -1,0 +1,2596 @@
+import {
+  WEEKDAY_NAMES_MON,
+  type AiAssistantAction,
+  type AiBatchCourseItem,
+  type AiBatchExamItem,
+  type AiChatMessage,
+  type AiConfig,
+  type AiNextPlan,
+  type AiPlanStep,
+  type AppDataSnapshot,
+} from '../types';
+import {
+  addDaysYMD,
+  formatDateYMD,
+  formatFullDateCN,
+  getTaskWindowInfo,
+  isOverdue,
+} from '../utils/date';
+import {
+  findNextCourseStatus,
+  formatCourseSlotLabel,
+  formatCourseWeeksLabel,
+  getCoursesForDateSorted,
+  getDayOfWeekMon1,
+  getSemesterWeekForDate,
+} from '../utils/timetable';
+import type { ParsedCourseDraft } from '../utils/timetableParser';
+import {
+  autoParseTimetable,
+  buildDynamicPeriodsFromCourses,
+  parseHtmlTimetable,
+  parseSectionedTimetableText,
+} from '../utils/timetableParser';
+import {
+  isStructuredExamWorkbook,
+  parseStructuredExamWorkbook,
+  prefilterLargeExamText,
+  resolveExamDateFields,
+  type ExamDraft,
+} from '../utils/examParser';
+import {
+  extractSearchTokens,
+  formatEntriesForAiContext,
+  parseCollegeSourceDocument,
+  prefilterGenericScheduleText,
+  queryStructuredCollegeSources,
+  type CollegeCourseEntry,
+  type ParsedSourceSummary,
+  type UnscheduledCourseHint,
+} from '../utils/collegeScheduleParser';
+import {
+  buildLocalDedupeDecisions,
+  findExistingDuplicateCourse,
+  formatDuplicateGroupsForAi,
+  type DedupeDecision,
+  type DuplicateCourseGroup,
+} from '../utils/courseDedupe';
+import {
+  buildUpcomingCalendarContextForAi,
+  checkRescheduleConflicts,
+  normalizeAiActions,
+} from '../utils/aiActions';
+import type { ExtractedDocument } from '../utils/documentExtractor';
+import { generateId } from '../utils/id';
+import type { CourseItem, PeriodTime, TimetableSettings } from '../types';
+
+const AI_CONFIG_KEY = 'gts_ai_config_v1';
+const AI_PLAN_CACHE_KEY = 'gts_ai_plan_cache_v1';
+
+export interface AiModelOption {
+  id: string;
+  label: string;
+}
+
+export interface AiProviderPreset {
+  id: string;
+  name: string;
+  baseUrl: string;
+  defaultModel: string;
+  models: AiModelOption[];
+  hint: string;
+}
+
+export const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    models: [
+      { id: 'deepseek-chat', label: 'DeepSeek-V3 (快答推荐)' },
+      { id: 'deepseek-reasoner', label: 'DeepSeek-R1 (深度推理)' },
+    ],
+    hint: '性价比极高，国内直连稳定',
+  },
+  {
+    id: 'qwen',
+    name: '通义千问 (百炼)',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    defaultModel: 'qwen-plus',
+    models: [
+      { id: 'qwen-plus', label: 'qwen-plus (均衡推荐)' },
+      { id: 'qwen-turbo', label: 'qwen-turbo (极速低价)' },
+      { id: 'qwen-max', label: 'qwen-max (旗舰推理)' },
+      { id: 'qwen-vl-plus', label: 'qwen-vl-plus (课表识图)' },
+    ],
+    hint: '阿里云百炼 OpenAI 兼容接口，识图可切换 qwen-vl-plus',
+  },
+  {
+    id: 'siliconflow',
+    name: '硅基流动',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    defaultModel: 'Qwen/Qwen2.5-7B-Instruct',
+    models: [
+      { id: 'Qwen/Qwen2.5-7B-Instruct', label: 'Qwen2.5-7B (免费高速)' },
+      { id: 'deepseek-ai/DeepSeek-V3', label: 'DeepSeek-V3' },
+      { id: 'deepseek-ai/DeepSeek-R1', label: 'DeepSeek-R1' },
+      { id: 'Qwen/Qwen2.5-VL-72B-Instruct', label: 'Qwen2.5-VL-72B (课表识图)' },
+    ],
+    hint: '支持多款开源模型，可点下方「拉取线上模型」获取完整列表',
+  },
+  {
+    id: 'zhipu',
+    name: '智谱 GLM',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    defaultModel: 'glm-4-flash',
+    models: [
+      { id: 'glm-4-flash', label: 'glm-4-flash (免费极速)' },
+      { id: 'glm-4-air', label: 'glm-4-air (高性价比)' },
+      { id: 'glm-4-plus', label: 'glm-4-plus (旗舰)' },
+      { id: 'glm-4v-flash', label: 'glm-4v-flash (免费识图)' },
+    ],
+    hint: 'glm-4-flash / glm-4v-flash 免费速度快',
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    models: [
+      { id: 'gpt-4o-mini', label: 'gpt-4o-mini (推荐·支持识图)' },
+      { id: 'gpt-4o', label: 'gpt-4o (旗舰·支持识图)' },
+      { id: 'o3-mini', label: 'o3-mini (推理)' },
+    ],
+    hint: '原生支持文本问答与课表截图识图',
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    defaultModel: 'gemini-2.5-flash',
+    models: [
+      { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash (推荐·支持识图)' },
+      { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro (最强推理)' },
+      { id: 'gemini-2.0-flash', label: 'gemini-2.0-flash (极速)' },
+    ],
+    hint: 'Google 官方兼容端点，原生支持课表识图',
+  },
+  {
+    id: 'custom',
+    name: '自定义接口',
+    baseUrl: '',
+    defaultModel: '',
+    models: [],
+    hint: '支持任意 OpenAI 兼容中转（OneAPI/NewAPI）或本地 Ollama，支持拉取线上模型列表',
+  },
+];
+
+/**
+ * 调用 OpenAI 兼容的 GET /models 实时拉取该接口可用模型列表
+ */
+export async function fetchAvailableAiModels(config: AiConfig): Promise<string[]> {
+  if (!config.baseUrl.trim() || !config.apiKey.trim()) {
+    throw new Error('请先填写接口地址 (Base URL) 和 API Key');
+  }
+  const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/models`;
+  const resp = await fetch(endpoint, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${config.apiKey.trim()}`,
+    },
+  });
+  if (!resp.ok) {
+    throw new Error(`无法拉取模型列表（HTTP ${resp.status}），可直接在下方手动输入模型名`);
+  }
+  const json = (await resp.json()) as { data?: Array<{ id?: string }> };
+  const list = Array.isArray(json.data)
+    ? json.data
+        .map((m) => (typeof m?.id === 'string' ? m.id.trim() : ''))
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b))
+    : [];
+  if (list.length === 0) {
+    throw new Error('接口返回的模型列表为空，可手动输入模型名称');
+  }
+  return list;
+}
+
+export function loadAiConfig(): AiConfig {
+  try {
+    const raw = localStorage.getItem(AI_CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AiConfig>;
+      return {
+        providerId: parsed.providerId || 'deepseek',
+        baseUrl: parsed.baseUrl || AI_PROVIDER_PRESETS[0].baseUrl,
+        apiKey: parsed.apiKey || '',
+        model: parsed.model || AI_PROVIDER_PRESETS[0].defaultModel,
+        autoAnalyzeOnOpen: Boolean(parsed.autoAnalyzeOnOpen),
+        browserNotifyEnabled: Boolean(parsed.browserNotifyEnabled),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return {
+    providerId: 'deepseek',
+    baseUrl: AI_PROVIDER_PRESETS[0].baseUrl,
+    apiKey: '',
+    model: AI_PROVIDER_PRESETS[0].defaultModel,
+    autoAnalyzeOnOpen: false,
+    browserNotifyEnabled: false,
+  };
+}
+
+export function saveAiConfig(config: AiConfig): void {
+  try {
+    localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(config));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCachedAiPlan(): AiNextPlan | null {
+  try {
+    const raw = localStorage.getItem(AI_PLAN_CACHE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as AiNextPlan;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedAiPlan(plan: AiNextPlan): void {
+  try {
+    localStorage.setItem(AI_PLAN_CACHE_KEY, JSON.stringify(plan));
+  } catch {
+    // ignore
+  }
+}
+
+export function hasAiApiKey(config: AiConfig): boolean {
+  return Boolean(config.apiKey.trim() && config.baseUrl.trim() && config.model.trim());
+}
+
+function formatDurationCN(minutes: number): string {
+  if (minutes < 60) return `${minutes} 分钟`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h < 24) return m > 0 ? `${h} 小时 ${m} 分钟` : `${h} 小时`;
+  const d = Math.floor(h / 24);
+  const rh = h % 24;
+  return rh > 0 ? `${d} 天 ${rh} 小时` : `${d} 天`;
+}
+
+/**
+ * 构建精准的当前时间 + 课表 + 日程待办上下文，供 AI 直接准确回答
+ */
+export function buildScheduleContext(data: AppDataSnapshot, now = new Date()): string {
+  const todayYmd = formatDateYMD(now);
+  const tomorrowYmd = addDaysYMD(todayYmd, 1);
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const dow = getDayOfWeekMon1(todayYmd);
+  const wdName = WEEKDAY_NAMES_MON[dow - 1];
+  const weekNum = getSemesterWeekForDate(todayYmd, data.timetableSettings);
+
+  const nextStatus = findNextCourseStatus(data.courses, data.timetableSettings, now);
+  const todayCourses = getCoursesForDateSorted(todayYmd, data.courses, data.timetableSettings);
+  const tomorrowCourses = getCoursesForDateSorted(tomorrowYmd, data.courses, data.timetableSettings);
+
+  const listMap = new Map(data.lists.map((l) => [l.id, l.name]));
+  const activeTasks = data.tasks.filter((t) => !t.isCompleted);
+  const overdueTasks = activeTasks.filter((t) => isOverdue(t.dueDate, t.dueTime));
+  const todayTasks = activeTasks.filter((t) => t.dueDate === todayYmd && !isOverdue(t.dueDate, t.dueTime));
+  const upcomingTasks = activeTasks
+    .filter((t) => t.dueDate && t.dueDate > todayYmd && t.dueDate <= addDaysYMD(todayYmd, 7))
+    .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
+  const unscheduledStarred = activeTasks.filter((t) => !t.dueDate && t.isStarred);
+
+  const lines: string[] = [
+    `【当前时间】${todayYmd} (${wdName}) ${hh}:${mm}，本学期第 ${weekNum} 周（${data.timetableSettings.semesterName}）`,
+  ];
+
+  if (nextStatus.ongoing) {
+    const c = nextStatus.ongoing.course;
+    lines.push(
+      `【正在上课】${c.name}（${nextStatus.ongoing.startTime}-${nextStatus.ongoing.endTime}，教室：${c.location || '未填写'}，教师：${c.teacher || '未填写'}）`,
+    );
+  }
+  if (nextStatus.next) {
+    const c = nextStatus.next.course;
+    const dayTag =
+      nextStatus.daysUntilNext === 0
+        ? '今天'
+        : nextStatus.daysUntilNext === 1
+          ? '明天'
+          : formatFullDateCN(nextStatus.next.ymd);
+    lines.push(
+      `【下一节课】${dayTag} ${nextStatus.next.startTime}-${nextStatus.next.endTime}（第${c.startPeriod}-${c.endPeriod}节）《${c.name}》，教室：${c.location || '未填写'}，教师：${c.teacher || '未填写'}，距开课还有 ${formatDurationCN(nextStatus.minutesUntilNext || 0)}`,
+    );
+  } else {
+    lines.push('【下一节课】未来 14 天内暂无排课');
+  }
+
+  lines.push(
+    `【今日课程 (${todayCourses.length} 节)】${
+      todayCourses.length === 0
+        ? '今日无课'
+        : todayCourses
+            .map(
+              (s) =>
+                `${s.startTime}-${s.endTime} 第${s.course.startPeriod}-${s.course.endPeriod}节《${s.course.name}》教室:${s.course.location || '未填'} 老师:${s.course.teacher || '未填'}`,
+            )
+            .join('；')
+    }`,
+  );
+
+  lines.push(
+    `【明日课程 (${tomorrowCourses.length} 节)】${
+      tomorrowCourses.length === 0
+        ? '明日无课'
+        : tomorrowCourses
+            .map(
+              (s) =>
+                `${s.startTime}-${s.endTime}《${s.course.name}》教室:${s.course.location || '未填'}`,
+            )
+            .join('；')
+    }`,
+  );
+
+  if (data.courses.length > 0) {
+    lines.push(
+      `【完整课表概览】${data.courses
+        .map(
+          (c) =>
+            `${formatCourseSlotLabel(c)}《${c.name}》(${formatCourseWeeksLabel(c)}, 教室:${c.location || '未填'}, 老师:${c.teacher || '未填'})`,
+        )
+        .join('；')}`,
+    );
+  }
+
+  const openWindowTasks = activeTasks
+    .map((t) => ({ task: t, win: getTaskWindowInfo(t, now) }))
+    .filter((item) => item.win.isWindow && (item.win.phase === 'open' || item.win.phase === 'ending_soon'))
+    .sort((a, b) => (a.win.remainingMinutes ?? 999999) - (b.win.remainingMinutes ?? 999999));
+
+  const fmtTask = (t: (typeof activeTasks)[number]) => {
+    const w = getTaskWindowInfo(t, now);
+    const timeDesc = w.isWindow
+      ? `, 限时开放:${w.rangeLabel}(${w.badgeText})`
+      : t.dueDate
+        ? `, 截止:${t.dueDate}${t.dueTime ? ' ' + t.dueTime : ''}`
+        : '';
+    return `${t.isStarred ? '★' : ''}${t.title}[${listMap.get(t.listId) || '任务'}${timeDesc}]`;
+  };
+
+  if (openWindowTasks.length > 0) {
+    lines.push(
+      `【当前限时开放中（区间内任意时间完成即可）(${openWindowTasks.length})】${openWindowTasks
+        .slice(0, 8)
+        .map((x) => fmtTask(x.task))
+        .join('；')}`,
+    );
+  }
+  lines.push(
+    `【已逾期待办 (${overdueTasks.length})】${overdueTasks.length ? overdueTasks.slice(0, 8).map(fmtTask).join('；') : '无'}`,
+  );
+  lines.push(
+    `【今日待办 (${todayTasks.length})】${todayTasks.length ? todayTasks.slice(0, 10).map(fmtTask).join('；') : '无'}`,
+  );
+  lines.push(
+    `【未来7天待办 (${upcomingTasks.length})】${upcomingTasks.length ? upcomingTasks.slice(0, 10).map(fmtTask).join('；') : '无'}`,
+  );
+  if (unscheduledStarred.length > 0) {
+    lines.push(`【重要星标无日期任务】${unscheduledStarred.slice(0, 5).map(fmtTask).join('；')}`);
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * 本地零密钥智能分析兜底：未配置 API Key 时也能实时准确提醒「接下来要干什么」
+ */
+export function buildLocalNextPlan(data: AppDataSnapshot, now = new Date()): AiNextPlan {
+  const todayYmd = formatDateYMD(now);
+  const nextStatus = findNextCourseStatus(data.courses, data.timetableSettings, now);
+  const activeTasks = data.tasks.filter((t) => !t.isCompleted);
+  const overdueTasks = activeTasks.filter((t) => isOverdue(t.dueDate, t.dueTime));
+  const todayTasks = activeTasks
+    .filter((t) => t.dueDate === todayYmd && !isOverdue(t.dueDate, t.dueTime))
+    .sort((a, b) => {
+      if (a.isStarred !== b.isStarred) return a.isStarred ? -1 : 1;
+      return (a.dueTime || '23:59').localeCompare(b.dueTime || '23:59');
+    });
+
+  const openWindows = activeTasks
+    .map((t) => ({ task: t, win: getTaskWindowInfo(t, now) }))
+    .filter((x) => x.win.isWindow && (x.win.phase === 'open' || x.win.phase === 'ending_soon'))
+    .sort((a, b) => (a.win.remainingMinutes ?? 999999) - (b.win.remainingMinutes ?? 999999));
+  const urgentWindow = openWindows.find((x) => x.win.phase === 'ending_soon');
+
+  const steps: AiPlanStep[] = [];
+  let headline = '今天安排清爽，自由推进学习或休息';
+  let urgencyNote: string | undefined;
+
+  if (nextStatus.ongoing) {
+    const c = nextStatus.ongoing.course;
+    headline = `正在上《${c.name}》· 至 ${nextStatus.ongoing.endTime}${c.location ? ` · ${c.location}` : ''}`;
+    steps.push({
+      timeLabel: `至 ${nextStatus.ongoing.endTime}`,
+      title: `《${c.name}》`,
+      detail: `${c.location || ''}${c.teacher ? ` · ${c.teacher}` : ''}`.replace(/^ · /, '') || undefined,
+      kind: 'course',
+    });
+  } else if (nextStatus.next && nextStatus.daysUntilNext === 0 && (nextStatus.minutesUntilNext ?? 999) <= 120) {
+    const c = nextStatus.next.course;
+    const mins = nextStatus.minutesUntilNext ?? 0;
+    headline = `${formatDurationCN(mins)}后上《${c.name}》· ${nextStatus.next.startTime}${c.location ? ` · ${c.location}` : ''}`;
+    steps.push({
+      timeLabel: `${nextStatus.next.startTime}-${nextStatus.next.endTime}`,
+      title: `《${c.name}》`,
+      detail: `${c.location || ''}${c.teacher ? ` · ${c.teacher}` : ''}`.replace(/^ · /, '') || undefined,
+      kind: 'course',
+    });
+  } else if (urgentWindow) {
+    headline = `限时任务即将截止：「${urgentWindow.task.title}」${urgentWindow.win.badgeText}`;
+  } else if (overdueTasks.length > 0) {
+    headline = `有 ${overdueTasks.length} 项逾期 · 优先处理「${overdueTasks[0].title}」`;
+  } else if (todayTasks.length > 0) {
+    headline = `优先处理「${todayTasks[0].title}」${
+      todayTasks[0].dueTime ? `（${todayTasks[0].dueTime}前）` : ''
+    }`;
+  } else if (openWindows.length > 0) {
+    headline = `开放中：「${openWindows[0].task.title}」（${openWindows[0].win.badgeText}）`;
+  } else if (nextStatus.next) {
+    const c = nextStatus.next.course;
+    const dayTag = nextStatus.daysUntilNext === 1 ? '明天' : formatFullDateCN(nextStatus.next.ymd);
+    headline = `今日无待办 · 下节课 ${dayTag} ${nextStatus.next.startTime}《${c.name}》`;
+  }
+
+  if (urgentWindow && !urgencyNote) {
+    urgencyNote = `「${urgentWindow.task.title}」${urgentWindow.win.badgeText}`;
+  }
+  for (const ow of openWindows) {
+    if (steps.length >= 3) break;
+    steps.push({
+      timeLabel: ow.win.badgeText,
+      title: ow.task.title,
+      detail: ow.win.rangeLabel,
+      kind: 'task',
+    });
+  }
+
+  if (overdueTasks.length > 0) {
+    urgencyNote = `注意：有 ${overdueTasks.length} 项已逾期待办尚未处理。`;
+    steps.push({
+      timeLabel: '优先处理 · 已逾期',
+      title: overdueTasks[0].title,
+      detail: overdueTasks[0].notes ? overdueTasks[0].notes.slice(0, 40) : undefined,
+      kind: 'task',
+    });
+  }
+
+  for (const t of todayTasks) {
+    if (steps.length >= 3) break;
+    steps.push({
+      timeLabel: t.dueTime ? `今天 ${t.dueTime} 前` : '今天待办',
+      title: t.title,
+      detail: t.isStarred ? '星标重要' : undefined,
+      kind: 'task',
+    });
+  }
+
+  if (steps.length < 3 && nextStatus.next && !steps.some((s) => s.kind === 'course' && s.title.includes(nextStatus.next!.course.name))) {
+    const c = nextStatus.next.course;
+    const dayTag =
+      nextStatus.daysUntilNext === 0
+        ? `今天 ${nextStatus.next.startTime}`
+        : nextStatus.daysUntilNext === 1
+          ? `明天 ${nextStatus.next.startTime}`
+          : `${nextStatus.next.ymd.slice(5)} ${nextStatus.next.startTime}`;
+    steps.push({
+      timeLabel: dayTag,
+      title: `下一节课：《${c.name}》`,
+      detail: `${c.location || '教室未填'}${c.teacher ? ` · ${c.teacher}` : ''}`,
+      kind: 'course',
+    });
+  }
+
+  return {
+    headline,
+    urgencyNote,
+    steps: steps.slice(0, 3),
+    generatedAt: now.toISOString(),
+    source: 'local',
+  };
+}
+
+/**
+ * 本地零密钥快捷问答兜底：针对「下一节课」「教室」「今天有什么课」「接下来干什么」精准秒答
+ */
+export function answerQuestionLocally(
+  question: string,
+  data: AppDataSnapshot,
+  now = new Date(),
+): string {
+  const q = question.trim();
+  const todayYmd = formatDateYMD(now);
+  const tomorrowYmd = addDaysYMD(todayYmd, 1);
+  const nextStatus = findNextCourseStatus(data.courses, data.timetableSettings, now);
+
+  if (/考试|考场|期末|期中|重修/.test(q)) {
+    const exams = data.tasks
+      .filter(
+        (t) =>
+          !t.isCompleted &&
+          ((t.tags || []).includes('考试') || /考试|期末|期中|考场/.test(`${t.title} ${t.notes}`)),
+      )
+      .sort((a, b) => (a.startDate || a.dueDate || '9999-99-99').localeCompare(b.startDate || b.dueDate || '9999-99-99'));
+    if (exams.length === 0) {
+      return '目前待办里还没有未完成的考试日程。你可以直接把考试表或在线考试截图贴给我，一键导入。';
+    }
+    return (
+      `你目前共有 **${exams.length} 场** 未完成考试：\n` +
+      exams
+        .slice(0, 10)
+        .map((e) => {
+          const win = getTaskWindowInfo(e, now);
+          if (win.isWindow) {
+            return `• **${e.title}** — 限时开放 ${win.rangeLabel}（${win.badgeText}）${
+              e.notes ? `\n  ${e.notes}` : ''
+            }`;
+          }
+          const wk = e.dueDate
+            ? `第${getSemesterWeekForDate(e.dueDate, data.timetableSettings)}周 `
+            : '';
+          return `• **${e.title}** — ${wk}${e.dueDate || '待定'}${e.dueTime ? ' ' + e.dueTime : ''}${
+            e.notes ? `\n  ${e.notes}` : ''
+          }`;
+        })
+        .join('\n')
+    );
+  }
+
+  if (/未来\s*7\s*天|这周.*任务|本周.*任务|本周待办|未来一周/.test(q)) {
+    const weekEnd = addDaysYMD(todayYmd, 7);
+    const list = data.tasks
+      .filter((t) => {
+        if (t.isCompleted || !t.dueDate) return false;
+        const win = getTaskWindowInfo(t, now);
+        if (win.isWindow && (win.phase === 'open' || win.phase === 'ending_soon')) return true;
+        const anchor = win.isWindow && t.startDate ? t.startDate : t.dueDate;
+        return anchor >= todayYmd && anchor <= weekEnd;
+      })
+      .sort((a, b) => (a.startDate || a.dueDate || '').localeCompare(b.startDate || b.dueDate || ''));
+    if (list.length === 0) {
+      return '未来 7 天暂时没有排期任务或限时考试，安排很轻松。';
+    }
+    return (
+      `未来 7 天共有 **${list.length} 项**待办：\n` +
+      list
+        .slice(0, 12)
+        .map((t) => {
+          const win = getTaskWindowInfo(t, now);
+          const timeDesc = win.isWindow
+            ? `${win.rangeLabel}（${win.badgeText}）`
+            : `${t.dueDate}${t.dueTime ? ' ' + t.dueTime : ''}`;
+          return `• **${t.title}** — ${timeDesc}`;
+        })
+        .join('\n')
+    );
+  }
+
+  if (/下一节|下节|教室|在哪上|几点上课|什么时候上课/.test(q)) {
+    const parts: string[] = [];
+    if (nextStatus.ongoing) {
+      const c = nextStatus.ongoing.course;
+      parts.push(
+        `你现在正在上 **《${c.name}》**（${nextStatus.ongoing.startTime}-${nextStatus.ongoing.endTime}，教室：**${c.location || '未填写'}**）。`,
+      );
+    }
+    if (nextStatus.next) {
+      const c = nextStatus.next.course;
+      const dayLabel =
+        nextStatus.daysUntilNext === 0
+          ? '今天'
+          : nextStatus.daysUntilNext === 1
+            ? '明天'
+            : formatFullDateCN(nextStatus.next.ymd);
+      parts.push(
+        `下一节课是 **${dayLabel} ${nextStatus.next.startTime}-${nextStatus.next.endTime}**（第${c.startPeriod}-${c.endPeriod}节）的 **《${c.name}》**：\n• 教室：**${c.location || '未填写'}**\n• 教师：${c.teacher || '未填写'}\n• 距离开课还有 **${formatDurationCN(nextStatus.minutesUntilNext || 0)}**`,
+      );
+    } else {
+      parts.push('未来两周课表里暂时没有排课，可以先去「课表」页导入你的学校课表。');
+    }
+    return parts.join('\n\n');
+  }
+
+  if (/明天.*课|明日.*课/.test(q)) {
+    const list = getCoursesForDateSorted(tomorrowYmd, data.courses, data.timetableSettings);
+    if (list.length === 0) return '明天没有排课，可以自由安排学习或休息。';
+    return (
+      `明天共有 ${list.length} 节课：\n` +
+      list
+        .map(
+          (s) =>
+            `• ${s.startTime}-${s.endTime}（第${s.course.startPeriod}-${s.course.endPeriod}节）《${s.course.name}》 · 教室：${s.course.location || '未填'}`,
+        )
+        .join('\n')
+    );
+  }
+
+  if (/今天.*课|今日.*课|有什么课/.test(q)) {
+    const list = getCoursesForDateSorted(todayYmd, data.courses, data.timetableSettings);
+    if (list.length === 0) return '今天没有排课。';
+    return (
+      `今天共有 ${list.length} 节课：\n` +
+      list
+        .map(
+          (s) =>
+            `• ${s.startTime}-${s.endTime}（第${s.course.startPeriod}-${s.course.endPeriod}节）《${s.course.name}》 · 教室：${s.course.location || '未填'}`,
+        )
+        .join('\n')
+    );
+  }
+
+  const plan = buildLocalNextPlan(data, now);
+  const stepLines = plan.steps
+    .map((s, idx) => `${idx + 1}. [${s.timeLabel}] ${s.title}${s.detail ? `（${s.detail}）` : ''}`)
+    .join('\n');
+  return `${plan.headline}\n${stepLines ? '\n' + stepLines : ''}\n\n（当前为本地快速分析；在上方「API 配置」填入 DeepSeek / 通义千问 / OpenAI 等密钥即可解锁完整自由对话与深度规划。）`;
+}
+
+async function callOpenAiCompatible(
+  config: AiConfig,
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: unknown }>,
+  temperature = 0.3,
+  maxTokens?: number,
+): Promise<string> {
+  const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const bodyPayload: Record<string, unknown> = {
+    model: config.model.trim(),
+    messages,
+    temperature,
+  };
+  if (maxTokens) {
+    bodyPayload.max_tokens = maxTokens;
+  }
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${config.apiKey.trim()}`,
+    },
+    body: JSON.stringify(bodyPayload),
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    if (resp.status === 401) throw new Error('API Key 无效或已过期（HTTP 401）');
+    if (resp.status === 404) throw new Error('接口地址或模型名称不正确（HTTP 404）');
+    if (resp.status === 429) throw new Error('请求过于频繁或额度不足（HTTP 429）');
+    if (resp.status === 400 && /image|vision|multimodal|content/i.test(errText)) {
+      throw new Error(
+        `当前模型「${config.model}」不支持图片识别，请在 AI 助手里切换到支持识图的模型（如 qwen-vl-plus / glm-4v-flash / gpt-4o-mini / gemini-2.5-flash）。`,
+      );
+    }
+    throw new Error(`AI 接口返回错误（HTTP ${resp.status}）：${errText.slice(0, 140)}`);
+  }
+
+  const json = (await resp.json()) as {
+    choices?: Array<{
+      finish_reason?: string;
+      message?: {
+        content?: string | Array<{ type?: string; text?: string }> | null;
+        reasoning_content?: string | null;
+      };
+    }>;
+  };
+  const choice = json.choices?.[0];
+  const rawContent = choice?.message?.content;
+  let content = '';
+  if (typeof rawContent === 'string') {
+    content = rawContent.trim();
+  } else if (Array.isArray(rawContent)) {
+    content = rawContent
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('')
+      .trim();
+  }
+
+  if (!content) {
+    const reasoning = choice?.message?.reasoning_content?.trim() || '';
+    if (reasoning && reasoning.includes('{') && reasoning.includes('}')) {
+      return reasoning;
+    }
+    if (choice?.finish_reason === 'length') {
+      throw new Error(
+        `模型「${config.model}」思考输出达到长度上限，未生成最终正文；可切换普通快答模型（如 deepseek-chat / deepseek-flash）再试。`,
+      );
+    }
+    throw new Error(`模型「${config.model}」返回了空内容（finish_reason: ${choice?.finish_reason || 'unknown'}）`);
+  }
+  return content;
+}
+
+export async function testAiConnection(config: AiConfig): Promise<string> {
+  if (!hasAiApiKey(config)) {
+    throw new Error('请先完整填写接口地址、模型名和 API Key');
+  }
+  const reply = await callOpenAiCompatible(
+    config,
+    [{ role: 'user', content: '请只回复两个字：连接成功' }],
+    0,
+  );
+  return reply;
+}
+
+function extractJsonBlock(raw: string): string {
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) return fenced[1].trim();
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start >= 0 && end > start) return raw.slice(start, end + 1);
+  return raw.trim();
+}
+
+/**
+ * 调用用户配置的 AI 生成简洁的「接下来要干什么」结构化提醒
+ */
+export async function generateAiNextPlan(
+  config: AiConfig,
+  data: AppDataSnapshot,
+): Promise<AiNextPlan> {
+  const now = new Date();
+  if (!hasAiApiKey(config)) {
+    return buildLocalNextPlan(data, now);
+  }
+
+  const context = buildScheduleContext(data, now);
+  const systemPrompt = `你是一个极简高效的个人日程与课程助理。
+根据用户当前时间、课表和待办，给出高度凝练、一眼看懂的提醒，杜绝废话和重复。
+必须严格返回纯 JSON，不要任何多余解释，格式如下：
+{
+  "headline": "超简短一句话（30字以内，直接给重点，如：今晚无课 · 准备后天14:00篮球考试）",
+  "urgencyNote": "仅当有逾期或24小时内临近截止时写1句极短提醒（18字内），否则留空字符串",
+  "steps": [
+    {
+      "timeLabel": "简短时间标签，如 今晚 / 周三 10:00",
+      "title": "具体课程或待办（12字内）",
+      "detail": "教室或关键点（12字内，可留空）",
+      "kind": "course 或 task 或 suggestion"
+    }
+  ]
+}
+注意：steps 最多 3 条，不要重复废话，严格依据真实数据。`;
+
+  const raw = await callOpenAiCompatible(
+    config,
+    [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: context },
+    ],
+    0.25,
+  );
+
+  const parsed = JSON.parse(extractJsonBlock(raw)) as Partial<AiNextPlan>;
+  const fallback = buildLocalNextPlan(data, now);
+  const steps: AiPlanStep[] = Array.isArray(parsed.steps)
+    ? parsed.steps
+        .slice(0, 3)
+        .map((s): AiPlanStep => ({
+          timeLabel: String(s.timeLabel || '接下来'),
+          title: String(s.title || ''),
+          detail: s.detail ? String(s.detail) : undefined,
+          kind: s.kind === 'course' || s.kind === 'task' ? s.kind : 'suggestion',
+        }))
+        .filter((s) => s.title)
+    : fallback.steps;
+
+  const plan: AiNextPlan = {
+    headline: parsed.headline?.trim() || fallback.headline,
+    urgencyNote: parsed.urgencyNote?.trim() || undefined,
+    steps,
+    generatedAt: now.toISOString(),
+    source: 'ai',
+  };
+  saveCachedAiPlan(plan);
+  return plan;
+}
+
+function extractActionsFromReply(
+  rawReply: string,
+  data: AppDataSnapshot,
+): { cleanContent: string; actions: AiAssistantAction[] } {
+  const match = rawReply.match(/<ACTIONS_JSON>\s*([\s\S]*?)\s*<\/ACTIONS_JSON>/i);
+  if (!match) {
+    return { cleanContent: rawReply.trim(), actions: [] };
+  }
+
+  const cleanContent = rawReply.replace(/<ACTIONS_JSON>[\s\S]*?<\/ACTIONS_JSON>/gi, '').trim();
+  try {
+    const jsonStr = match[1]
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const parsed = JSON.parse(jsonStr);
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    const actions = normalizeAiActions(list, data);
+    return { cleanContent, actions };
+  } catch {
+    return { cleanContent, actions: [] };
+  }
+}
+
+/**
+ * 自由向 AI 提问或直接下达指令（调课+自动冲突检查、添加任务、添加考试）
+ */
+export async function askAiAssistant(
+  config: AiConfig,
+  data: AppDataSnapshot,
+  history: AiChatMessage[],
+  question: string,
+): Promise<{ content: string; source: 'ai' | 'local'; actions?: AiAssistantAction[] }> {
+  const now = new Date();
+  if (!hasAiApiKey(config)) {
+    const isActionIntent = /调课|调到|改到|挪到|停课|取消这节|添加|新建|帮我加|提醒我|加个|记一下|考试/.test(
+      question,
+    );
+    if (isActionIntent) {
+      return {
+        content:
+          '用对话直接帮你调课（自动查冲突）和添加任务/考试需要调用 AI 模型。请先点上方「模型与 API 密钥」填好 API Key，之后直接对我说「把明天第3-4节调到下周四上午1-2节」或「明天晚上8点提醒我交实验报告」就行！',
+        source: 'local',
+      };
+    }
+    return { content: answerQuestionLocally(question, data, now), source: 'local' };
+  }
+
+  const context = buildScheduleContext(data, now);
+  const calendarContext = buildUpcomingCalendarContextForAi(data, now);
+  const systemPrompt = `你是用户的私人日程与课表小助手。回答要直接、自然、说人话，先给结论再补充要点。
+除了回答问题外，你还可以**直接帮用户调课（并检查冲突）**、**添加待办任务/考试**、以及**整学期/批量导入课程到课表**！
+
+以下是用户此刻真实的课表、未来 14 天逐日排课对照（含 courseId）与待办数据，请严格基于这些真实数据作答，严禁编造不存在的课程、courseId、教室或时间：
+
+${context}
+
+${calendarContext}
+
+【何时生成可执行动作卡片】
+- 如果用户只是询问信息（如“明天有哪些课”“接下来干什么”），直接用自然中文回答即可，不要输出 <ACTIONS_JSON>。
+- 如果用户明确要求**调课、补课、单次停课、添加任务/待办/提醒、添加考试、或添加/导入课程到课表**，请：
+  1. 先用简洁自然的中文说明你识别到的具体课程/时间/安排（如果是调课，顺带检查目标时段是否已有课程并在回复里明确告知用户有无冲突；如果找不到原课程或用户说得模糊，先问清楚不要乱猜）；
+  2. 在回复最末尾附上严格合法的 JSON 数组包裹在 <ACTIONS_JSON>...</ACTIONS_JSON> 标签里，系统会自动把它渲染成可一键确认的操作卡片！
+
+<ACTIONS_JSON> 支持的三种动作格式：
+
+1) 调课 / 单次停课 (kind = "reschedule_course")：
+{
+  "kind": "reschedule_course",
+  "mode": "single_occurrence 或 permanent 或 cancel_occurrence",
+  "courseId": "必须严格从上方课表索引中复制对应课程的真实 courseId",
+  "courseName": "原课程名称",
+  "sourceWeek": 16,
+  "sourceDate": "YYYY-MM-DD（单次调课/停课时的原上课日期）",
+  "targetWeek": 17,
+  "targetDate": "YYYY-MM-DD（目标上课日期，请严格按未来14天对照表和第1周周一 ${data.timetableSettings.semesterStartDate} 精确推算）",
+  "targetDayOfWeek": 4,
+  "targetStartPeriod": 1,
+  "targetEndPeriod": 2,
+  "newLocation": "可选，仅当用户指定了新教室时填写，否则留空字符串",
+  "note": "可选简短备注"
+}
+调课重要规则：
+- 「把明天的第X节调到下周四上午1-2节」属于**单次临时调课**，mode 必须填 "single_occurrence"（系统会自动把原课那一周拆出并新增一次补课，不会改坏整学期！）。
+- 只有用户明确说「每周的/整门课/以后都改到」时，mode 才填 "permanent"。
+- 「明天那节停课/不上了」用 mode = "cancel_occurrence"。
+- 注意理解「第3节」：如果明天在 3-4 节有课优先匹配 3-4 节；如果明天第 3-4 节没课但当天有第 3 门课（如 5-6 节），匹配当天第 3 门课并在文字回复里明确说明是哪一门、第几节，方便用户核对。
+- 如果用户说「下周四」，按自然周计算（即当前周的下一周的周四，严格核对上方【未来 14 天逐日排课与日期对照】）。
+
+2) 添加任务或考试 (kind = "create_task")：
+{
+  "kind": "create_task",
+  "isExam": false,
+  "title": "简短清晰的任务或考试标题（考试建议格式如：期末考试：数据结构）",
+  "notes": "补充说明或注意事项（如线上限时90分钟、学习通入口等）",
+  "startDate": "可选 YYYY-MM-DD 或 null（仅限「从某天开始到某天结束、期间任意时间完成即可」的限时开放窗口考试/任务才填！）",
+  "startTime": "可选 HH:mm 或 null（限时窗口的开始开放时间，如 08:00）",
+  "dueDate": "YYYY-MM-DD 或 null（截止日期；支持根据第N周周X结合第1周周一 ${data.timetableSettings.semesterStartDate} 精确换算）",
+  "dueTime": "HH:mm 或 null（24小时制，如 20:00、23:59）",
+  "endTime": "HH:mm 或 null（固定时间点考试的结束时间，如 15:40；若是跨天限时开放窗口，请把截止时间填到 dueDate/dueTime，这里留 null）",
+  "location": "可选，考场或线上平台（如 学习通 / 毓泰B106）",
+  "tags": ["可选标签数组，优先使用 考试 / 作业 / 限时任务 / 课程 或用户指定的自定义标签"],
+  "repeatRule": "none 或 daily 或 weekdays 或 weekly 或 monthly",
+  "isStarred": false,
+  "listNameHint": "可选，用户指定的列表名（考试可填 考试安排）",
+  "subtasks": ["可选子任务1", "可选子任务2"],
+  "addReviewDaysBefore": 3
+}
+重要说明：
+- **区分「固定场次考试」与「限时开放窗口考试」**：
+  - 固定场次（如「周二下午14:00-15:40在毓泰B106考数据结构」）：startDate 填 null，dueDate 填考试当天，dueTime 填 "14:00"，endTime 填 "15:40"。
+  - 限时开放窗口（如「12月26日08:00到12月30日23:59开放，期间做完就行」）：务必同时填 startDate: "2026-12-26"、startTime: "08:00"、dueDate: "2026-12-30"、dueTime: "23:59"！系统会自动渲染成带倒计时进度条、开放期每日置顶和月历跨天展示的限时窗口任务。
+- 普通任务 addReviewDaysBefore 填 0；考试如果用户没说不要复习提醒可填 3（提前3天复习提醒）。一句话里包含多个操作时，在数组里放多个对象即可。
+
+3) 批量导入/添加课程到课表 (kind = "batch_import_courses")：
+{
+  "kind": "batch_import_courses",
+  "label": "简短标题，如：整学期课表导入（共 12 条）",
+  "replaceAll": false,
+  "periods": [
+    { "period": 1, "start": "08:00", "end": "08:45" }
+  ],
+  "courses": [
+    {
+      "name": "课程名称（去掉★*符号）",
+      "teacher": "教师姓名，无则空字符串",
+      "location": "教室/地点，无则空字符串",
+      "dayOfWeek": 1,
+      "startPeriod": 1,
+      "endPeriod": 2,
+      "startTime": "",
+      "endTime": "",
+      "startWeek": 1,
+      "endWeek": 16,
+      "weekType": "all",
+      "weeks": [],
+      "category": "theory 或 lab 或 design",
+      "notes": ""
+    }
+  ]
+}
+课表导入重要规则：
+- 当用户要导入课表、批量添加课程或加一门每周固定上课的课程时，**务必使用 batch_import_courses，绝对不要把课程伪装成 create_task 待办**！
+- 同一节次不同周次换课（如 1-8 周和 10-17 周）或单双周不同教室必须拆成多条 course 对象全部输出；不连续周次填在 weeks 数组中，连续周次 weeks 留空 []；
+- 课表底部的「实践课程 / 其他课程」或总表标注「不排课」的课程设计（没有具体星期和节次）不要编造 dayOfWeek=1、startPeriod=1 塞进课表，在回复文字里提醒用户以实验表为准即可；
+- 只有用户明确说「覆盖/替换现有课表」时 replaceAll 才填 true，否则填 false；若识别出学校作息时间可填在 periods 中，没有则留空 []。`;
+
+  const recent = history.slice(-6).map((m) => ({
+    role: m.role,
+    content: m.content,
+  }));
+
+  const rawContent = await callOpenAiCompatible(
+    config,
+    [
+      { role: 'system', content: systemPrompt },
+      ...recent,
+      { role: 'user', content: question },
+    ],
+    0.2,
+  );
+
+  const { cleanContent, actions } = extractActionsFromReply(rawContent, data);
+
+  // Double-check reschedule conflicts deterministically in code and append note if AI forgot to mention a real conflict
+  let finalContent = cleanContent;
+  const rescheduleActions = actions.filter(
+    (a): a is Extract<AiAssistantAction, { kind: 'reschedule_course' }> =>
+      a.kind === 'reschedule_course',
+  );
+  if (rescheduleActions.length > 0 && !finalContent) {
+    finalContent = '我已经整理好调课方案并完成了冲突检查，请确认下方卡片后执行：';
+  } else if (actions.length > 0 && !finalContent) {
+    finalContent = '已经为你准备好操作卡片，核对信息无误后点一下确认即可添加：';
+  }
+
+  for (const act of rescheduleActions) {
+    const report = checkRescheduleConflicts(act, data);
+    if (report.hasConflict && !/冲突|重叠|撞课|已有/.test(finalContent)) {
+      const conflictSummary = [
+        ...report.courseConflicts.map((c) => c.detail),
+        ...report.taskConflicts.map((t) => t.detail),
+      ].join('、');
+      finalContent += `\n\n⚠️ **冲突提醒**：系统核查发现目标时段已有 ${conflictSummary}，可在下方卡片直接切换当天其他空闲时段。`;
+    }
+  }
+
+  return {
+    content: finalContent,
+    source: 'ai',
+    actions: actions.length > 0 ? actions : undefined,
+  };
+}
+
+/**
+ * 在发给 AI 前自动裁剪教务系统课表里的无关长噪声（如教学班组成、学时学分、选课备注），
+ * 减少 ~65% token 干扰，避免轻量级模型漏掉同格内的后半学期换课。
+ */
+function compactTimetableTextForAi(raw: string): { cleaned: string; slotBlockCount: number } {
+  const cleaned = raw
+    .replace(/【其他与实践课程】[\s\S]*$/g, '')
+    .replace(/\r?\n([:：/])/g, '$1')
+    .replace(/\/\s*(?:教学班组成|课程学时组成|选课备注|周学时|总学时|学分|考核方式|校区)\s*[:：][^/\n【]*/g, '')
+    .replace(/\/\s*教学班\s*[:：][^/\n【]*/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  const slotMatches = cleaned.match(/[（(]\s*\d{1,2}\s*[-~至]\s*\d{1,2}\s*节\s*[）)]/g);
+  return {
+    cleaned,
+    slotBlockCount: slotMatches ? slotMatches.length : 0,
+  };
+}
+
+/**
+ * 使用 AI 智能分析任意杂乱课表文本或课表截图，同时提取课程列表与该校动态作息时间表
+ */
+export async function parseTimetableWithAi(
+  config: AiConfig,
+  input: { text?: string; imageDataUrl?: string },
+): Promise<{ courses: ParsedCourseDraft[]; detectedPeriods: PeriodTime[] }> {
+  if (!hasAiApiKey(config)) {
+    throw new Error('请先在「AI 助手 → 模型与 API 密钥」中填入你的 API 密钥');
+  }
+
+  const compacted = input.text
+    ? compactTimetableTextForAi(input.text)
+    : { cleaned: '', slotBlockCount: 0 };
+  const countHint =
+    compacted.slotBlockCount > 0
+      ? `\n- 原文中已检测到至少 ${compacted.slotBlockCount} 个独立课程时段块（含同一星期同一节次内前后半学期换课、单双周、不同老师周次），你的 courses 数组必须逐条完整输出，绝不能少于或合并这些时段！`
+      : '';
+
+  const instruction = `请把用户提供的课表（文本或图片）完整提取为标准 JSON，同时识别该学校的作息时间表（例如 08:00-09:40 或 08:30-10:30 为一节，或 12 小节制），只返回纯 JSON，不要任何解释文字。
+JSON 格式：
+{
+  "periods": [
+    { "period": 1, "start": "08:00", "end": "08:45" }
+  ],
+  "courses": [
+    {
+      "name": "课程名称（去掉★*等符号）",
+      "teacher": "教师姓名，没有则空字符串",
+      "location": "上课教室/地点，没有则空字符串",
+      "dayOfWeek": 1,
+      "startPeriod": 3,
+      "endPeriod": 4,
+      "startTime": "",
+      "endTime": "",
+      "startWeek": 1,
+      "endWeek": 8,
+      "weekType": "all",
+      "weeks": []
+    }
+  ]
+}
+核心铁律（务必严格遵守）：
+1. 【同格换课绝对不可合并或丢弃】：高校课表同一个星期、同一节次格子里经常有多门不同周次接力上的课！例如：
+   - 前半学期 1-8周 是《线性代数》，后半学期 10-17周 换成了《地球科学概论》；
+   - 或单周 1-15周(单) 在A教室，双周 2-16周(双) 在B教室；
+   - 或同一门课不同周次换老师（如 1-6周 丁老师、7-12周 吴老师，或第11/12/13/14周不同老师）。
+   以上每一种都必须拆成独立的 course 对象全部输出，严禁因为 dayOfWeek 和 startPeriod/endPeriod 相同就覆盖或省略！${countHint}
+2. 如果课表里标明了每节课的具体时钟时间（如 08:00-08:45 或 08:30-10:30），务必完整填在 periods 中（24小时制 HH:mm）；若每门课本身还有特殊时间可填 startTime/endTime，否则留空字符串以跟随 periods；
+3. dayOfWeek 为 1(周一) 到 7(周日) 的整数；
+4. startPeriod/endPeriod 对应 periods 的节次序号（1~14）；
+5. weekType 只能是 "all"、"odd"(单周) 或 "even"(双周)；
+6. 如果是不连续周次（如 1-6周,8-11周），在 weeks 里填完整具体周次数组 [1,2,3,4,5,6,8,9,10,11]，startWeek 填 1，endWeek 填 11；连续周次则 weeks 留空 []；
+7. 同一门课若一周上多次（如周一和周四），拆成多条记录；
+8. 【未排具体节次的实践/课设不可编造时间】：课表底部「其他与实践课程」或标注「不排课」的课程设计（没有明确星期几和具体节次）绝不要编造 dayOfWeek=1 或 startPeriod=1，直接忽略不输出到 courses。`;
+
+  const userContent = input.imageDataUrl
+    ? [
+        {
+          type: 'text',
+          text: compacted.cleaned
+            ? `补充说明：${compacted.cleaned}\n请识别图片中的所有课程（注意同一格子里上下叠放的不同周次换课必须全部提取）与上下课时间：`
+            : '请识别这张课表截图中的所有课程（注意同一个节次格子里可能上下排了前半学期和后半学期两门不同周次的课，必须全部提取，不可漏掉），以及左侧/表中的上下课时间：',
+        },
+        { type: 'image_url', image_url: { url: input.imageDataUrl } },
+      ]
+    : `请逐条完整解析以下课表内容及作息时间（保留同一节次内不同周次的全部换课）：\n\n${compacted.cleaned}`;
+
+  const raw = await callOpenAiCompatible(
+    config,
+    [
+      { role: 'system', content: instruction },
+      { role: 'user', content: userContent },
+    ],
+    0.1,
+  );
+
+  const parsed = JSON.parse(extractJsonBlock(raw)) as {
+    periods?: Array<{ period?: number; start?: string; end?: string }>;
+    courses?: Partial<ParsedCourseDraft>[];
+  };
+  if (!Array.isArray(parsed.courses)) {
+    throw new Error('AI 返回的数据中缺少 courses 列表');
+  }
+
+  const explicitPeriods: PeriodTime[] = Array.isArray(parsed.periods)
+    ? parsed.periods
+        .filter((p) => p && typeof p.start === 'string' && typeof p.end === 'string')
+        .map((p, idx) => ({
+          period: Number(p.period) || idx + 1,
+          start: p.start!.trim(),
+          end: p.end!.trim(),
+        }))
+    : [];
+
+  const rawDrafts: ParsedCourseDraft[] = parsed.courses
+    .filter((c) => {
+      if (!c || typeof c.name !== 'string' || !c.name.trim()) return false;
+      const dow = Number(c.dayOfWeek);
+      if (!Number.isFinite(dow) || dow < 1 || dow > 7) return false;
+      const sp = Number(c.startPeriod);
+      const hasClock =
+        typeof c.startTime === 'string' &&
+        c.startTime.includes(':') &&
+        typeof c.endTime === 'string' &&
+        c.endTime.includes(':');
+      if ((!Number.isFinite(sp) || sp < 1 || sp > 14) && !hasClock) return false;
+      // Guard against AI fabricating Monday 1-1 period with empty classroom for unscheduled practice/course-design rows
+      const ep = Number(c.endPeriod) || sp;
+      const loc = String(c.location || '').trim();
+      if (
+        !loc &&
+        !hasClock &&
+        Math.round(dow) === 1 &&
+        Math.round(sp) === 1 &&
+        Math.round(ep) === 1 &&
+        /课程设计|综合实训|课设|实践/.test(c.name)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((c) => {
+      const startPeriod = Math.max(1, Math.min(14, Math.round(Number(c.startPeriod) || 1)));
+      const endPeriod = Math.max(startPeriod, Math.min(14, Math.round(Number(c.endPeriod) || startPeriod)));
+      const startWeek = Math.max(1, Math.min(25, Math.round(Number(c.startWeek) || 1)));
+      const endWeek = Math.max(startWeek, Math.min(25, Math.round(Number(c.endWeek) || 16)));
+      return {
+        name: String(c.name).trim(),
+        teacher: String(c.teacher || '').trim(),
+        location: String(c.location || '').trim(),
+        dayOfWeek: Math.max(1, Math.min(7, Math.round(Number(c.dayOfWeek)))),
+        startPeriod,
+        endPeriod,
+        startTime: typeof c.startTime === 'string' && c.startTime.includes(':') ? c.startTime.trim() : undefined,
+        endTime: typeof c.endTime === 'string' && c.endTime.includes(':') ? c.endTime.trim() : undefined,
+        hasExplicitPeriod: explicitPeriods.length > 0 || Boolean(c.startPeriod),
+        startWeek,
+        endWeek,
+        weekType: c.weekType === 'odd' || c.weekType === 'even' ? c.weekType : 'all',
+        weeks:
+          Array.isArray(c.weeks) && c.weeks.length > 0
+            ? c.weeks.map((n) => Number(n)).filter((n) => n >= 1 && n <= 25)
+            : undefined,
+      };
+    });
+
+  return buildDynamicPeriodsFromCourses(rawDrafts, explicitPeriods);
+}
+
+/**
+ * 使用 AI 自动分析学院/学校考试安排表（PDF/Excel/Word/截图/文本），识别每场考试在第几周、日期、时间与考场
+ */
+export async function parseExamsWithAi(
+  config: AiConfig,
+  input: {
+    text?: string;
+    imageDataUrl?: string;
+    filterKeyword?: string;
+    onlyMatchMyCourses?: boolean;
+    myCourses: CourseItem[];
+    settings: TimetableSettings;
+  },
+): Promise<{ exams: ExamDraft[]; wasPrefiltered: boolean }> {
+  if (!hasAiApiKey(config)) {
+    throw new Error('请先在「AI 助手 → 模型与 API 密钥」中填入你的 API 密钥');
+  }
+
+  const pre = input.text
+    ? prefilterLargeExamText(
+        input.text,
+        input.filterKeyword || '',
+        input.myCourses,
+        Boolean(input.onlyMatchMyCourses),
+      )
+    : { text: '', wasPrefiltered: false };
+
+  const myCourseSummary =
+    input.myCourses.length > 0
+      ? Array.from(new Set(input.myCourses.map((c) => c.name))).join('、')
+      : '暂无已导入课表';
+
+  const filterRules: string[] = [];
+  if (input.filterKeyword?.trim()) {
+    filterRules.push(`- 重点筛选条件：只提取与「${input.filterKeyword.trim()}」相关的考试记录。`);
+  }
+  if (input.onlyMatchMyCourses && input.myCourses.length > 0) {
+    filterRules.push(`- 优先只保留与用户当前已修课表课程匹配的考试（用户课表课程：${myCourseSummary}）。`);
+  }
+  if (filterRules.length === 0) {
+    filterRules.push('- 没有限定班级筛选，请把表中出现的所有考试安排全部提取出来。');
+  }
+
+  const instruction = `你是一个专业的高校教务考试安排表解析助手。请从用户提供的考试安排表（文本、Excel/PDF 提取内容或截图）中提取考试日程，严格只返回纯 JSON，不要任何解释文字。
+
+已知本学期信息：
+- 学期名称：${input.settings.semesterName}
+- 第 1 周周一日期：${input.settings.semesterStartDate}（请据此将「第N周 星期X」准确换算为 YYYY-MM-DD，或将具体日期反算出 weekNumber 与 dayOfWeek）
+${filterRules.join('\n')}
+
+必须返回的 JSON 格式：
+{
+  "exams": [
+    {
+      "courseName": "考试课程名称",
+      "weekNumber": 18,
+      "dayOfWeek": 2,
+      "startDate": null,
+      "examDate": "2027-01-05",
+      "startTime": "09:00",
+      "endTime": "11:00",
+      "location": "考场/教室或线上平台，没有则空字符串",
+      "targetClass": "适用学院/专业/班级，没有则空字符串",
+      "notes": "考试形式（闭卷/开卷/在线考试）、考试时长、题量或补充说明，没有则空字符串"
+    }
+  ]
+}
+规则：
+- 若为「开放时间 ~ 截止时间」的跨天线上限时考试（例如 开放时间 2027-01-04 00:00:00，截止时间 2027-01-10 23:59:59）：请把开放日期填到 startDate ("2027-01-04")、开放时间填到 startTime ("00:00")、截止日期填到 examDate ("2027-01-10")、截止时间填到 endTime ("23:59")，并把考试时长/题目数量/总分写进 notes；
+- 若为固定场次线下/机考：startDate 填 null，examDate 填当天 YYYY-MM-DD，startTime/endTime 填起止时刻；
+- weekNumber 为 1~30 的整数（第几周），实在无法推算时返回 null；
+- dayOfWeek 为 1(周一)~7(周日) 的整数，无法推算时返回 null；
+- startTime / endTime 为 24 小时制 HH:mm（去掉秒数），没有则 null；
+- 严格基于提供的内容提取，绝不编造不存在的考试或考场。`;
+
+  const userContent = input.imageDataUrl
+    ? [
+        {
+          type: 'text',
+          text: pre.text
+            ? `补充文本：\n${pre.text}\n\n请结合图片完整提取考试安排表：`
+            : '请识别这张考试安排表截图中的所有考试记录（课程名、第几周、星期、日期、时间、考场、班级）：',
+        },
+        { type: 'image_url', image_url: { url: input.imageDataUrl } },
+      ]
+    : `以下是考试安排表内容，请解析并提取考试日程：\n\n${pre.text}`;
+
+  const raw = await callOpenAiCompatible(
+    config,
+    [
+      { role: 'system', content: instruction },
+      { role: 'user', content: userContent },
+    ],
+    0.1,
+  );
+
+  const parsed = JSON.parse(extractJsonBlock(raw)) as {
+    exams?: Array<Partial<ExamDraft>>;
+  };
+
+  if (!Array.isArray(parsed.exams)) {
+    throw new Error('AI 返回的数据中缺少 exams 列表');
+  }
+
+  const resolved = parsed.exams
+    .filter((e) => e && typeof e.courseName === 'string' && e.courseName.trim())
+    .map((e, idx) =>
+      resolveExamDateFields(
+        {
+          courseName: String(e.courseName).trim(),
+          weekNumber: typeof e.weekNumber === 'number' ? e.weekNumber : null,
+          dayOfWeek: typeof e.dayOfWeek === 'number' ? e.dayOfWeek : null,
+          startDate:
+            typeof e.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.startDate.trim())
+              ? e.startDate.trim()
+              : null,
+          examDate: typeof e.examDate === 'string' ? e.examDate.trim() : null,
+          startTime:
+            typeof e.startTime === 'string' && e.startTime.includes(':')
+              ? e.startTime.trim().slice(0, 5)
+              : null,
+          endTime:
+            typeof e.endTime === 'string' && e.endTime.includes(':')
+              ? e.endTime.trim().slice(0, 5)
+              : null,
+          location: String(e.location || '').trim(),
+          targetClass: String(e.targetClass || '').trim(),
+          notes: String(e.notes || '').trim(),
+        },
+        input.settings,
+        idx,
+      ),
+    );
+
+  return { exams: resolved, wasPrefiltered: pre.wasPrefiltered };
+}
+
+export interface SmartScheduleAiResult {
+  entries: CollegeCourseEntry[];
+  summary: string;
+  tips: string[];
+  mode: 'structured-ai' | 'generic-ai';
+}
+
+/**
+ * 智能查课表 AI 识别：
+ * - 若已上传结构化学院总表/多Sheet实验室矩阵表：基于高精度结构化候选让 AI 按用户自然语言条件精准甄别并生成总结（零周次/教室幻觉）
+ * - 若为非标 Excel / PDF / Word / 截图 / 粘贴文本：让 AI 直接按用户输入信息提取全部匹配课程
+ */
+export async function smartQueryScheduleWithAi(
+  config: AiConfig,
+  input: {
+    userQuery: string;
+    extraFilter?: string;
+    weekFilter?: number | null;
+    sources: ParsedSourceSummary[];
+    candidateEntries: CollegeCourseEntry[];
+    candidateUnscheduled: UnscheduledCourseHint[];
+    pastedText?: string;
+  },
+): Promise<SmartScheduleAiResult> {
+  if (!hasAiApiKey(config)) {
+    throw new Error('请先在「AI 助手 → 模型与 API 密钥」中填入你的 API 密钥');
+  }
+
+  const userDemand = [
+    `用户输入信息：${input.userQuery.trim() || '查看全部排课'}`,
+    input.extraFilter?.trim() ? `附加筛选条件：${input.extraFilter.trim()}` : '',
+    input.weekFilter ? `限定周次：第 ${input.weekFilter} 周` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const hasStructuredCandidates = input.candidateEntries.length > 0;
+  const genericSources = input.sources.filter(
+    (s) => s.detectedKind === 'generic-doc' || s.detectedKind === 'image',
+  );
+  const hasGenericOrImage =
+    genericSources.length > 0 || Boolean(input.pastedText?.trim());
+
+  // Path A: High-precision structured candidates (lab matrix / wide academic table)
+  if (hasStructuredCandidates && !hasGenericOrImage) {
+    const context = formatEntriesForAiContext(
+      input.candidateEntries,
+      input.candidateUnscheduled,
+    );
+
+    const instruction = `你是一个精准的高校课表与实验排课智能助手。
+下方提供的是系统已经从学院《实验教学安排表》或《排课总表》中 100% 精确解析出的候选排课明细（每条都有 [#索引]）。
+请结合用户的自然语言需求（如班级号、专业方向、教师名、课程名、实验室名、特定周次等），完成两件事：
+1. 精准选出真正符合用户条件的排课索引 matchedIndices（如果全部候选都已经符合用户条件，务必全部保留，绝对不要漏掉任何一节理论课、实验课或课程设计！）；
+2. 用简洁口语化的中文写一段 summary（60~140字）和 1~3 条 tips（例如：哪几周有实验换教室、哪一周有集中课程设计、总表未排课项目是否已在实验表补全等）。
+
+严格只返回纯 JSON，格式如下：
+{
+  "matchedIndices": [0, 1, 2],
+  "summary": "一句清晰的总结",
+  "tips": ["重点提醒1", "重点提醒2"]
+}`;
+
+    const raw = await callOpenAiCompatible(
+      config,
+      [
+        { role: 'system', content: instruction },
+        { role: 'user', content: `${userDemand}\n\n${context}` },
+      ],
+      0.1,
+    );
+
+    const parsed = JSON.parse(extractJsonBlock(raw)) as {
+      matchedIndices?: unknown[];
+      summary?: string;
+      tips?: unknown[];
+    };
+
+    const validIndices = Array.isArray(parsed.matchedIndices)
+      ? Array.from(
+          new Set(
+            parsed.matchedIndices
+              .map((n) => Number(n))
+              .filter(
+                (n) =>
+                  Number.isInteger(n) && n >= 0 && n < input.candidateEntries.length,
+              ),
+          ),
+        )
+      : [];
+
+    const filteredEntries =
+      validIndices.length > 0
+        ? validIndices.map((idx) => ({ ...input.candidateEntries[idx], selected: true }))
+        : input.candidateEntries.map((e) => ({ ...e, selected: true }));
+
+    return {
+      entries: filteredEntries,
+      summary:
+        typeof parsed.summary === 'string' && parsed.summary.trim()
+          ? parsed.summary.trim()
+          : `已为你筛选出 ${filteredEntries.length} 条匹配排课。`,
+      tips: Array.isArray(parsed.tips)
+        ? parsed.tips.map((t) => String(t).trim()).filter(Boolean).slice(0, 4)
+        : [],
+      mode: 'structured-ai',
+    };
+  }
+
+  // Path B: Generic Excel / PDF / Word / Image / Pasted text (or hybrid)
+  const imageSource = genericSources.find((s) => s.imageDataUrl);
+  const combinedGenericText = [
+    ...genericSources.map((s) =>
+      s.rawText ? `=== 文件：${s.fileName} ===\n${prefilterGenericScheduleText(s.rawText, `${input.userQuery} ${input.extraFilter || ''}`)}` : '',
+    ),
+    input.pastedText?.trim()
+      ? `=== 粘贴文本 ===\n${prefilterGenericScheduleText(input.pastedText, `${input.userQuery} ${input.extraFilter || ''}`)}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+    .slice(0, 24000);
+
+  const instruction = `你是一个专业的高校智能查课表助手。
+请根据用户输入的个人信息（如班级、专业方向、教师、课程或实验室），从提供的课表文档/排课表/截图中精准识别所有匹配的课程排课。
+严格只返回纯 JSON，不要任何解释文字：
+{
+  "summary": "60~120字简明总结（共找到几门课、关键机房/周次提醒）",
+  "tips": ["重点提醒1", "重点提醒2"],
+  "courses": [
+    {
+      "name": "课程名称",
+      "teacher": "教师姓名，无则空字符串",
+      "location": "教室/实验室，无则空字符串",
+      "dayOfWeek": 1,
+      "startPeriod": 1,
+      "endPeriod": 2,
+      "startWeek": 1,
+      "endWeek": 16,
+      "weekType": "all",
+      "weeks": [],
+      "classes": "匹配到的班级信息",
+      "category": "theory 或 lab 或 design 或 other",
+      "notes": "补充说明（如实验学时/理论学时/批次）"
+    }
+  ]
+}
+规则：
+1. 只提取符合用户查询条件的课程；如果用户未填任何筛选条件，提取表中全部课程；
+2. 同一门课一周上多次、或不同周次换教室/换节次，务必拆成多条记录；
+3. dayOfWeek 为 1(周一)~7(周日)，startPeriod/endPeriod 为 1~14；
+4. 不连续周次在 weeks 填完整数组，连续周次留空 []；
+5. 标注「不排课」或没有具体星期/节次的实践课程/课程设计不要编造 dayOfWeek=1、startPeriod=1，写在 tips 里提醒用户即可；
+6. 严格依据提供的内容提取，严禁编造不存在的课程或教室。`;
+
+  const userContent = imageSource?.imageDataUrl
+    ? [
+        {
+          type: 'text',
+          text: `${userDemand}\n\n${combinedGenericText ? `附加文档内容：\n${combinedGenericText}\n\n` : ''}请结合图片精准识别匹配的课程安排：`,
+        },
+        { type: 'image_url', image_url: { url: imageSource.imageDataUrl } },
+      ]
+    : `${userDemand}\n\n以下是课表文档内容，请精准识别匹配的课程安排：\n\n${combinedGenericText}`;
+
+  const raw = await callOpenAiCompatible(
+    config,
+    [
+      { role: 'system', content: instruction },
+      { role: 'user', content: userContent },
+    ],
+    0.1,
+  );
+
+  const parsed = JSON.parse(extractJsonBlock(raw)) as {
+    summary?: string;
+    tips?: unknown[];
+    courses?: Array<Partial<CollegeCourseEntry>>;
+  };
+
+  const aiCourses: CollegeCourseEntry[] = (Array.isArray(parsed.courses) ? parsed.courses : [])
+    .filter((c) => {
+      if (!c || typeof c.name !== 'string' || !c.name.trim()) return false;
+      const dow = Number(c.dayOfWeek);
+      const sp = Number(c.startPeriod);
+      if (!Number.isFinite(dow) || dow < 1 || dow > 7) return false;
+      if (!Number.isFinite(sp) || sp < 1 || sp > 14) return false;
+      const ep = Number(c.endPeriod) || sp;
+      const loc = String(c.location || '').trim();
+      if (
+        !loc &&
+        Math.round(dow) === 1 &&
+        Math.round(sp) === 1 &&
+        Math.round(ep) === 1 &&
+        /课程设计|综合实训|课设|实践/.test(c.name)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((c, idx) => {
+      const startPeriod = Math.max(1, Math.min(14, Math.round(Number(c.startPeriod))));
+      const endPeriod = Math.max(startPeriod, Math.min(14, Math.round(Number(c.endPeriod) || startPeriod)));
+      const startWeek = Math.max(1, Math.min(25, Math.round(Number(c.startWeek) || 1)));
+      const endWeek = Math.max(startWeek, Math.min(25, Math.round(Number(c.endWeek) || 16)));
+      const cat =
+        c.category === 'theory' || c.category === 'lab' || c.category === 'design'
+          ? c.category
+          : /课设|课程设计|实训/.test(String(c.name))
+            ? 'design'
+            : /实验|机房/.test(`${c.location || ''} ${c.notes || ''}`)
+              ? 'lab'
+              : 'other';
+
+      return {
+        id: `ai-query-${Date.now()}-${idx}`,
+        name: String(c.name).trim(),
+        teacher: String(c.teacher || '').trim(),
+        location: String(c.location || '').trim(),
+        dayOfWeek: Math.max(1, Math.min(7, Math.round(Number(c.dayOfWeek)))),
+        startPeriod,
+        endPeriod,
+        startWeek,
+        endWeek,
+        weekType: c.weekType === 'odd' || c.weekType === 'even' ? c.weekType : 'all',
+        weeks:
+          Array.isArray(c.weeks) && c.weeks.length > 0
+            ? c.weeks.map((n) => Number(n)).filter((n) => n >= 1 && n <= 25)
+            : undefined,
+        classes: String(c.classes || '').trim(),
+        category: cat,
+        sourceFile: genericSources[0]?.fileName || '粘贴文本',
+        notes: String(c.notes || '').trim(),
+        selected: true,
+      };
+    });
+
+  // Merge with any structured entries if user uploaded both structured & generic files together
+  const mergedEntries = [...input.candidateEntries, ...aiCourses];
+
+  return {
+    entries: mergedEntries,
+    summary:
+      typeof parsed.summary === 'string' && parsed.summary.trim()
+        ? parsed.summary.trim()
+        : `AI 共识别出 ${mergedEntries.length} 条匹配排课。`,
+    tips: Array.isArray(parsed.tips)
+      ? parsed.tips.map((t) => String(t).trim()).filter(Boolean).slice(0, 4)
+      : [],
+    mode: 'generic-ai',
+  };
+}
+
+/**
+ * 在智能查课表结果中，向 AI 自由追问关于已查询课表的任何细节
+ */
+export async function askAboutQueriedScheduleWithAi(
+  config: AiConfig,
+  input: {
+    question: string;
+    queryLabel: string;
+    entries: CollegeCourseEntry[];
+    unscheduled: UnscheduledCourseHint[];
+  },
+): Promise<string> {
+  if (!hasAiApiKey(config)) {
+    throw new Error('请先配置 AI API 密钥再进行自由追问');
+  }
+  const context = formatEntriesForAiContext(input.entries, input.unscheduled);
+  const systemPrompt = `你是高校课表智能查询助手。请严格基于下方已提取出的真实排课数据，直接、简明、说人话地回答用户的追问，不要编造未出现的课程、周次或机房。\n\n查询对象：${input.queryLabel || '当前筛选课表'}\n\n${context}`;
+  return callOpenAiCompatible(
+    config,
+    [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: input.question },
+    ],
+    0.2,
+  );
+}
+
+/**
+ * AI 一键智能课表去重分析：
+ * 对每一组同星期同节次同周次重叠的课程，精准判断该保留哪一条、删除哪一条，并给出说人话的理由。
+ */
+export async function analyzeDuplicateCoursesWithAi(
+  config: AiConfig,
+  groups: DuplicateCourseGroup[],
+): Promise<{ decisions: DedupeDecision[]; overallSummary: string; source: 'ai' | 'local' }> {
+  const localFallback = buildLocalDedupeDecisions(groups);
+  if (groups.length === 0) {
+    return { decisions: [], overallSummary: '当前课表很干净，没有检测到重复或冲突课程。', source: 'local' };
+  }
+  if (!hasAiApiKey(config)) {
+    const rmCount = localFallback.reduce((s, d) => s + d.removeIds.length, 0);
+    return {
+      decisions: localFallback,
+      overallSummary: `本地规则已检测出 ${groups.length} 组重叠课程，推荐清理 ${rmCount} 条重复项（配置 AI 密钥后可由大模型结合上下文语义判断）。`,
+      source: 'local',
+    };
+  }
+
+  const context = formatDuplicateGroupsForAi(groups);
+  const instruction = `你是一个细心可靠的高校课表整理专家。用户的课表里因为多次导入（例如先导了最新个人教务课表，又追加导入了学院 6 月旧总表或实验教学安排表），出现了几组「同星期、同节次、同周次重叠」的课程。
+请你逐组分析，判断哪些是重复条目应该删除、哪条应该保留！
+
+核心判断原则：
+1. 【个人最新课表 vs 学院旧总表】：如果同课名、同周次、同节次，一条是早先导入的个人教务课表（备注里通常没有“来源:sheet1_2 / 教学班0002 / 讲课·必修”），另一条是后追加的学院排课总表（例如教室楼名从“福临”改成了“毓泰”，或一旧一新），**优先保留早先导入的个人教务课表（最新权威教室）**，删除后追加的旧总表重复项！
+2. 【信息完整度优先】：如果一条教室为空或模糊，另一条有具体实验室/机房全称（如“天工楼205-软件架构与建模实验室”）和老师名，**保留信息更完整的那条**。
+3. 【不同课程慎删】：如果两组课程确实是不同课程名（并非同一门课的别称/带星号版），除非明显是其中一条错误导入，否则优先都保留并在理由里提醒用户人工确认。
+4. 每组至少保留 1 条课程，keepIds 与 removeIds 必须覆盖该组内所有课程 id，且不能编造不存在的 id。
+
+严格只返回纯 JSON，不要任何解释文字：
+{
+  "overallSummary": "一句话总结共发现几组重复、建议删除几条（50字以内）",
+  "decisions": [
+    {
+      "groupId": "原样填该组的 groupId",
+      "keepIds": ["保留的课程id"],
+      "removeIds": ["建议删除的课程id"],
+      "reason": "一句大白话说明为什么保留这条、删掉那条（不超过60字）"
+    }
+  ]
+}`;
+
+  const raw = await callOpenAiCompatible(
+    config,
+    [
+      { role: 'system', content: instruction },
+      { role: 'user', content: `请分析以下课表重复/冲突组并给出保留与删除建议：\n\n${context}` },
+    ],
+    0.1,
+  );
+
+  const parsed = JSON.parse(extractJsonBlock(raw)) as {
+    overallSummary?: string;
+    decisions?: Array<{
+      groupId?: string;
+      keepIds?: unknown[];
+      removeIds?: unknown[];
+      reason?: string;
+    }>;
+  };
+
+  const aiMap = new Map(
+    (Array.isArray(parsed.decisions) ? parsed.decisions : [])
+      .filter((d) => d && typeof d.groupId === 'string')
+      .map((d) => [d.groupId!, d]),
+  );
+
+  const finalDecisions: DedupeDecision[] = groups.map((g, idx) => {
+    const validIds = new Set(g.courses.map((c) => c.id));
+    const fallback = localFallback[idx];
+    const hit = aiMap.get(g.groupId);
+    if (!hit) return fallback;
+
+    const aiKeep = Array.isArray(hit.keepIds)
+      ? hit.keepIds.map(String).filter((id) => validIds.has(id))
+      : [];
+    const aiRemove = Array.isArray(hit.removeIds)
+      ? hit.removeIds.map(String).filter((id) => validIds.has(id) && !aiKeep.includes(id))
+      : [];
+
+    // Ensure every course in the group is accounted for, and at least 1 is kept
+    const missing = g.courses
+      .map((c) => c.id)
+      .filter((id) => !aiKeep.includes(id) && !aiRemove.includes(id));
+    const keepIds = [...aiKeep, ...missing];
+    if (keepIds.length === 0 && aiRemove.length > 0) {
+      keepIds.push(aiRemove.shift()!);
+    }
+
+    return {
+      groupId: g.groupId,
+      keepIds,
+      removeIds: aiRemove,
+      reason:
+        typeof hit.reason === 'string' && hit.reason.trim()
+          ? hit.reason.trim()
+          : fallback.reason,
+      source: 'ai',
+    };
+  });
+
+  const totalRemove = finalDecisions.reduce((s, d) => s + d.removeIds.length, 0);
+  return {
+    decisions: finalDecisions,
+    overallSummary:
+      typeof parsed.overallSummary === 'string' && parsed.overallSummary.trim()
+        ? parsed.overallSummary.trim()
+        : `AI 分析了 ${groups.length} 组重叠课程，建议清理 ${totalRemove} 条重复项。`,
+    source: 'ai',
+  };
+}
+
+export interface ChatFileAttachment {
+  id: string;
+  fileName: string;
+  formatLabel: string;
+  detectedRole: 'exam-workbook' | 'schedule-workbook' | 'personal-timetable' | 'generic-doc' | 'image';
+  summaryBadge: string;
+  doc: ExtractedDocument;
+  parsedScheduleSource?: ParsedSourceSummary;
+}
+
+export function buildChatFileAttachment(
+  fileName: string,
+  doc: ExtractedDocument,
+): ChatFileAttachment {
+  if (doc.kind === 'image' && doc.imageDataUrl) {
+    return {
+      id: generateId(),
+      fileName,
+      formatLabel: doc.formatLabel,
+      detectedRole: 'image',
+      summaryBadge: '图片（支持 AI 识图提取考试/课表）',
+      doc,
+    };
+  }
+
+  if (doc.excelSheets && doc.excelSheets.length > 0) {
+    if (isStructuredExamWorkbook(doc.excelSheets)) {
+      return {
+        id: generateId(),
+        fileName,
+        formatLabel: doc.formatLabel,
+        detectedRole: 'exam-workbook',
+        summaryBadge: `多周考试安排表（${doc.excelSheets.length} 个工作表）`,
+        doc,
+      };
+    }
+
+    const parsedSchedule = parseCollegeSourceDocument(fileName, doc);
+    if (parsedSchedule.detectedKind === 'lab-matrix' || parsedSchedule.detectedKind === 'wide-academic') {
+      return {
+        id: generateId(),
+        fileName,
+        formatLabel: parsedSchedule.formatLabel,
+        detectedRole: 'schedule-workbook',
+        summaryBadge: `${parsedSchedule.formatLabel} · ${parsedSchedule.parsedEntryCount} 条排课`,
+        doc,
+        parsedScheduleSource: parsedSchedule,
+      };
+    }
+  }
+
+  const lowerName = fileName.toLowerCase();
+  if (doc.formatLabel.includes('教务课表') || /【(节次作息时间|周[一二三四五六日])】/.test(doc.text)) {
+    const parsedPdf = parseSectionedTimetableText(doc.text);
+    if (parsedPdf.courses.length > 0) {
+      return {
+        id: generateId(),
+        fileName,
+        formatLabel: doc.formatLabel,
+        detectedRole: 'personal-timetable',
+        summaryBadge: `教务课表 PDF · 已识别 ${parsedPdf.courses.length} 条排课`,
+        doc,
+      };
+    }
+  }
+
+  if (lowerName.endsWith('.ics') || doc.text.includes('BEGIN:VEVENT')) {
+    return {
+      id: generateId(),
+      fileName,
+      formatLabel: doc.formatLabel,
+      detectedRole: 'personal-timetable',
+      summaryBadge: 'iCalendar 课表 (.ics · 支持一键导入)',
+      doc,
+    };
+  }
+
+  if (doc.html && /(?:星期|周)[一二三四五六日]/.test(doc.text)) {
+    const parsedHtml = parseHtmlTimetable(doc.html);
+    if (parsedHtml.courses.length > 0) {
+      return {
+        id: generateId(),
+        fileName,
+        formatLabel: doc.formatLabel,
+        detectedRole: 'personal-timetable',
+        summaryBadge: `网页课表 · 已识别 ${parsedHtml.courses.length} 条排课`,
+        doc,
+      };
+    }
+  }
+
+  return {
+    id: generateId(),
+    fileName,
+    formatLabel: doc.formatLabel,
+    detectedRole: 'generic-doc',
+    summaryBadge: `${doc.formatLabel}（${doc.text.length} 字）`,
+    doc,
+  };
+}
+
+function draftsToBatchCourseItems(
+  drafts: ParsedCourseDraft[],
+  existingCourses: CourseItem[],
+  forceReplace: boolean,
+): {
+  items: AiBatchCourseItem[];
+  replaceAll: boolean;
+  dupCount: number;
+  newCount: number;
+} {
+  let dupCount = 0;
+  const rawItems: AiBatchCourseItem[] = drafts.map((d) => {
+    const dup = findExistingDuplicateCourse(d, existingCourses);
+    if (dup) dupCount += 1;
+    const cat: AiBatchCourseItem['category'] = /课设|课程设计|实训/.test(d.name)
+      ? 'design'
+      : /实验|机房/.test(`${d.location} ${d.notes || ''}`)
+        ? 'lab'
+        : 'theory';
+    return {
+      id: generateId(),
+      name: d.name,
+      teacher: d.teacher,
+      location: d.location,
+      dayOfWeek: d.dayOfWeek,
+      startPeriod: d.startPeriod,
+      endPeriod: d.endPeriod,
+      startTime: d.startTime,
+      endTime: d.endTime,
+      startWeek: d.startWeek,
+      endWeek: d.endWeek,
+      weekType: d.weekType,
+      weeks: d.weeks,
+      category: cat,
+      notes: d.notes || '',
+      duplicateHint: dup ? `课表已有(${dup.location || '同课'})` : undefined,
+      selected: !dup,
+    };
+  });
+
+  const newCount = rawItems.length - dupCount;
+  const replaceAll =
+    forceReplace || (existingCourses.length > 0 && rawItems.length > 0 && newCount === 0);
+  const items = replaceAll ? rawItems.map((it) => ({ ...it, selected: true })) : rawItems;
+
+  return { items, replaceAll, dupCount, newCount };
+}
+
+/**
+ * AI 助手原生带文件对话：
+ * 在聊天窗口直接上传《考试安排表.xlsx》《实验教学安排表.xlsx》、PDF、Word 或截图，
+ * 一句话自动智能识别对应班级的考试或排课，并生成聊天内「一键批量导入确认卡」！
+ */
+export async function askAiAssistantWithAttachments(
+  config: AiConfig,
+  data: AppDataSnapshot,
+  history: AiChatMessage[],
+  question: string,
+  attachments: ChatFileAttachment[],
+): Promise<{ content: string; source: 'ai' | 'local'; actions?: AiAssistantAction[] }> {
+  if (attachments.length === 0) {
+    return askAiAssistant(config, data, history, question);
+  }
+
+  const userTypedQuestion = question.trim();
+  const hasExplicitQuestion = userTypedQuestion.length > 0;
+  const examAttachments = attachments.filter((a) => a.detectedRole === 'exam-workbook');
+  const scheduleAttachments = attachments.filter((a) => a.detectedRole === 'schedule-workbook');
+  const isPersonalTimetableAtt = (a: ChatFileAttachment): boolean => {
+    if (a.detectedRole === 'personal-timetable') return true;
+    if (a.detectedRole !== 'generic-doc') return false;
+    const lower = a.fileName.toLowerCase();
+    return (
+      a.doc.formatLabel.includes('教务课表') ||
+      /【(节次作息时间|周[一二三四五六日])】/.test(a.doc.text) ||
+      lower.endsWith('.ics') ||
+      a.doc.text.includes('BEGIN:VEVENT')
+    );
+  };
+  const personalTimetableAttachments = attachments.filter(isPersonalTimetableAtt);
+  const genericOrImage = attachments.filter(
+    (a) =>
+      (a.detectedRole === 'generic-doc' && !isPersonalTimetableAtt(a)) ||
+      a.detectedRole === 'image',
+  );
+
+  const q =
+    userTypedQuestion ||
+    (examAttachments.length > 0 && scheduleAttachments.length === 0
+      ? '请帮我识别这份考试安排'
+      : scheduleAttachments.length > 0 || personalTimetableAttachments.length > 0
+        ? '请帮我识别并导入这份课表'
+        : '请帮我智能识别这份文件中的安排');
+
+  const wantsExam =
+    examAttachments.length > 0 ||
+    (hasExplicitQuestion &&
+      /考试|考场|期末|期中|补考|监考|考试周/.test(userTypedQuestion) &&
+      scheduleAttachments.length === 0 &&
+      personalTimetableAttachments.length === 0);
+  const wantsSchedule =
+    scheduleAttachments.length > 0 &&
+    !(hasExplicitQuestion && /考试|考场|期末|期中/.test(userTypedQuestion) && examAttachments.length > 0);
+  const wantsReplace =
+    hasExplicitQuestion && /覆盖|替换|重导|重新导入|清空.*导/.test(userTypedQuestion);
+  const explicitCourseImportIntent =
+    hasExplicitQuestion &&
+    !wantsExam &&
+    (/(?:导入|添加|录入|同步|覆盖|替换|解析|识别).*(?:课表|排课|全部课|课程)|(?:课表|排课|全部课|课程).*(?:导入|添加|录入|同步|覆盖|替换)/.test(
+      userTypedQuestion,
+    ) ||
+      /^(?:测试[,，、\s]*)?(?:全部课|整学期课|课表)?导入$/i.test(userTypedQuestion));
+  const explicitPureQuestion =
+    hasExplicitQuestion &&
+    !explicitCourseImportIntent &&
+    /[？?]|有什么课|哪几节|在哪上|什么教室|几点|哪个老师|几周/.test(userTypedQuestion);
+
+  // =========================================================================
+  // Route 1: Structured Multi-Sheet Exam Workbook (e.g. 第8周..第19周 + 课程公共课)
+  // =========================================================================
+  if (examAttachments.length > 0 && wantsExam) {
+    const allSheets = examAttachments.flatMap((a) => a.doc.excelSheets || []);
+    const onlyCoursesHint = /只看我课表|匹配我课表|我的课表里的|按我课表|按课表/.test(q);
+
+    // If current prompt didn't repeat the class code, check recent user turns for a remembered class code
+    let effectiveFilter = q;
+    const directTokens = extractSearchTokens(q);
+    if (directTokens.tokens.length === 0 && !onlyCoursesHint) {
+      const recentUserText = [...history]
+        .reverse()
+        .filter((m) => m.role === 'user')
+        .slice(0, 6)
+        .map((m) => m.content)
+        .join(' ');
+      const histTokens = extractSearchTokens(recentUserText);
+      if (histTokens.classCodes.length > 0) {
+        effectiveFilter = histTokens.classCodes[0];
+      }
+    }
+
+    const parsed = parseStructuredExamWorkbook(allSheets, data.timetableSettings, {
+      filterKeyword: effectiveFilter,
+      onlyMatchMyCourses: onlyCoursesHint,
+      myCourses: data.courses,
+    });
+
+    // Guard against unfiltered whole-college dump (e.g. user uploaded 271-exam workbook with empty prompt)
+    const effectiveTokens = extractSearchTokens(effectiveFilter);
+    if (
+      parsed.totalBeforeFilter > 35 &&
+      parsed.exams.length > 35 &&
+      effectiveTokens.tokens.length === 0 &&
+      !onlyCoursesHint
+    ) {
+      return {
+        content: `已读取这份学院考试总表 **${examAttachments[0].fileName}**，共扫描 **${parsed.examSheetsScanned} 个分周考试表**${
+          parsed.publicCourseSheetUsed ? ' + 「课程」页公共课统考' : ''
+        }，合计 **${parsed.totalBeforeFilter} 条全院考试记录**。\n\n因为表里包含多个年级和班级，直接回复你的**班级号**（例如：` + '`我是软件工程2521804班，帮我把考试都导进去`' + ` 或 ` + '`2421815 大数据`' + `），我立刻帮你把专业课 + 第19周公共课考试精准挑出来一键导入！（文件已保留在下方，不用重新上传）`,
+        source: 'local',
+      };
+    }
+
+    if (parsed.exams.length === 0) {
+      return {
+        content: `我已扫描了 **${parsed.examSheetsScanned} 个考试工作表**（共解析出 ${parsed.totalBeforeFilter} 条全院考试记录），但按「${q}」没有匹配到考试。\n\n你可以直接告诉我你的**班级号**（例如：` + '`2521804`' + ` 或 ` + '`2421804 大数据`' + `），我立刻帮你把所有专业课和公共课考试精准挑出来并导入！`,
+        source: 'local',
+      };
+    }
+
+    const toBatchItems = (
+      exams: ExamDraft[],
+      selectedIdxSet?: Set<number>,
+    ): AiBatchExamItem[] =>
+      exams.map((e, idx) => ({
+        id: e.id,
+        courseName: e.courseName,
+        weekNumber: e.weekNumber,
+        dayOfWeek: e.dayOfWeek,
+        examDate: e.examDate,
+        startTime: e.startTime,
+        endTime: e.endTime,
+        location: e.location,
+        targetClass: e.targetClass,
+        notes: e.notes,
+        sourceSheet: e.sourceSheet,
+        selected: selectedIdxSet ? selectedIdxSet.has(idx) : true,
+      }));
+
+    // If no AI key configured, return accurate structured local result immediately
+    if (!hasAiApiKey(config)) {
+      const items = toBatchItems(parsed.exams);
+      const label = `从 ${examAttachments[0].fileName} 识别到 ${items.length} 场考试`;
+      return {
+        content: `已从 **${examAttachments[0].fileName}**（扫描 ${parsed.examSheetsScanned} 个分周考试表${
+          parsed.publicCourseSheetUsed ? ' + 课程页公共课' : ''
+        }）为你精准找出 **${items.length} 场考试**。\n\n请核对下方清单，点 **「一键导入考试」** 即可全部写入「考试安排」和月历（配置 AI 密钥后还会帮你自动识别重复改期场次并做智能解读）：`,
+        source: 'local',
+        actions: [
+          {
+            id: generateId(),
+            kind: 'batch_import_exams',
+            label,
+            exams: items,
+            addReviewDaysBefore: 3,
+            starExams: true,
+            status: 'pending',
+          },
+        ],
+      };
+    }
+
+    // With AI key: feed exact parsed candidates to AI for semantic filtering, duplicate/rescheduled-exam detection & friendly reply
+    const candidateLines = parsed.exams
+      .slice(0, 80)
+      .map((e, idx) => {
+        const wd = e.dayOfWeek ? WEEKDAY_NAMES_MON[e.dayOfWeek - 1] : '';
+        return `[#${idx}] 《${e.courseName}》 | 日期:${e.examDate || '未知'}(第${e.weekNumber || '?'}周 ${wd}) | 时间:${e.startTime || '待定'}${e.endTime ? '-' + e.endTime : ''} | 考场:${e.location || '待定'} | 班级:${e.targetClass} | 来源:${e.sourceSheet || '未知'} | 备注:${e.notes}`;
+      })
+      .join('\n');
+
+    const myCoursesBrief =
+      data.courses.length > 0
+        ? Array.from(new Set(data.courses.map((c) => c.name))).join('、')
+        : '暂无';
+
+    const instruction = `你是用户的私人课表与考试小助手。系统已经从用户上传的学院多工作表《考试安排总表》Excel 中 100% 精准提取出候选考试记录（已处理合并单元格、粘连班级号、区间缩写和公共课统考时间）。
+请结合用户的话和以下候选考试记录，完成：
+1. 用自然、简洁、说人话的中文回复用户：列出关键考试概览，如果发现**同一门课在不同周次表里重复出现**（例如《经济学基础》同时出现在第8周表和第16周表，往往后面周次是改期后的正式考试），务必明确提醒用户！同时顺带提一句是否有从「课程」表补出的第19周公共课考试；
+2. 决定是否需要提供「一键批量导入」卡片（如果用户只是问单一问题如“谁监考”则 shouldOfferImport 填 false；如果是查找自己班级的考试或明确要导入则填 true）；
+3. 返回默认勾选的索引 selectedIndices（如果同一门课出现早晚两场疑似改期，默认勾选较晚/更新的那场，但把全部相关候选索引都放在 includeIndices 里让用户可以自由手动勾选！）。
+
+严格只返回纯 JSON：
+{
+  "reply": "给用户的自然中文回复（可适当用 **加粗** 突出重点）",
+  "shouldOfferImport": true,
+  "includeIndices": [0, 1, 2],
+  "selectedIndices": [1, 2]
+}`;
+
+    try {
+      const raw = await callOpenAiCompatible(
+        config,
+        [
+          { role: 'system', content: instruction },
+          {
+            role: 'user',
+            content: `用户说：${q}\n用户当前课表课程：${myCoursesBrief}\n\n【已精准解析出的候选考试（共 ${parsed.exams.length} 场）】\n${candidateLines}`,
+          },
+        ],
+        0.15,
+      );
+
+      const aiJson = JSON.parse(extractJsonBlock(raw)) as {
+        reply?: string;
+        shouldOfferImport?: boolean;
+        includeIndices?: unknown[];
+        selectedIndices?: unknown[];
+      };
+
+      const validInclude = Array.isArray(aiJson.includeIndices)
+        ? Array.from(
+            new Set(
+              aiJson.includeIndices
+                .map(Number)
+                .filter((n) => Number.isInteger(n) && n >= 0 && n < parsed.exams.length),
+            ),
+          )
+        : parsed.exams.map((_, i) => i);
+
+      const finalIndices = validInclude.length > 0 ? validInclude : parsed.exams.map((_, i) => i);
+      const selectedSet = Array.isArray(aiJson.selectedIndices)
+        ? new Set(
+            aiJson.selectedIndices
+              .map(Number)
+              .filter((n) => Number.isInteger(n) && n >= 0 && n < parsed.exams.length),
+          )
+        : new Set(finalIndices);
+
+      const finalItems: AiBatchExamItem[] = finalIndices.map((origIdx) => {
+        const e = parsed.exams[origIdx];
+        return {
+          id: e.id,
+          courseName: e.courseName,
+          weekNumber: e.weekNumber,
+          dayOfWeek: e.dayOfWeek,
+          examDate: e.examDate,
+          startTime: e.startTime,
+          endTime: e.endTime,
+          location: e.location,
+          targetClass: e.targetClass,
+          notes: e.notes,
+          sourceSheet: e.sourceSheet,
+          selected: selectedSet.has(origIdx),
+        };
+      });
+
+      const offerImport = aiJson.shouldOfferImport !== false && finalItems.length > 0;
+
+      return {
+        content:
+          typeof aiJson.reply === 'string' && aiJson.reply.trim()
+            ? aiJson.reply.trim()
+            : `已为你智能识别出 **${finalItems.length} 场考试**，确认下方卡片即可一键导入到「考试安排」和月历。`,
+        source: 'ai',
+        actions: offerImport
+          ? [
+              {
+                id: generateId(),
+                kind: 'batch_import_exams',
+                label: `AI 识别考试（共 ${finalItems.length} 场）`,
+                exams: finalItems,
+                addReviewDaysBefore: 3,
+                starExams: true,
+                status: 'pending',
+              },
+            ]
+          : undefined,
+      };
+    } catch {
+      const items = toBatchItems(parsed.exams);
+      return {
+        content: `已为你从 **${examAttachments[0].fileName}** 精准提取出 **${items.length} 场考试**（AI 摘要暂时不可用，已直接使用本地高精度结果），核对下方卡片即可一键导入：`,
+        source: 'local',
+        actions: [
+          {
+            id: generateId(),
+            kind: 'batch_import_exams',
+            label: `识别到 ${items.length} 场考试`,
+            exams: items,
+            addReviewDaysBefore: 3,
+            starExams: true,
+            status: 'pending',
+          },
+        ],
+      };
+    }
+  }
+
+  // =========================================================================
+  // Route 2: Structured College / Lab Schedule Workbook
+  // =========================================================================
+  if (scheduleAttachments.length > 0 && wantsSchedule) {
+    const sources = scheduleAttachments
+      .map((a) => a.parsedScheduleSource)
+      .filter((s): s is ParsedSourceSummary => Boolean(s));
+
+    let effectiveSchedQuery = q;
+    const directSchedTokens = extractSearchTokens(q);
+    if (directSchedTokens.tokens.length === 0) {
+      const recentUserText = [...history]
+        .reverse()
+        .filter((m) => m.role === 'user')
+        .slice(0, 6)
+        .map((m) => m.content)
+        .join(' ');
+      const histTokens = extractSearchTokens(recentUserText);
+      if (histTokens.classCodes.length > 0) {
+        effectiveSchedQuery = histTokens.classCodes[0];
+      }
+    }
+
+    const localRes = queryStructuredCollegeSources(sources, { queryText: effectiveSchedQuery });
+    const totalSched = sources.reduce((acc, s) => acc + s.parsedEntryCount, 0);
+
+    if (
+      totalSched > 50 &&
+      localRes.entries.length > 50 &&
+      localRes.tokensUsed.length === 0
+    ) {
+      return {
+        content: `已解析上传的排课总表（共 **${totalSched} 条全院排课**）。因为包含多个班级和方向，直接回复你的**班级号**（如 ` + '`我是软件工程2521804班`' + `），我立刻帮你把所有理论课 + 实验机房课精准挑出来一键导入！（文件已保留在下方）`,
+        source: 'local',
+      };
+    }
+
+    if (localRes.entries.length === 0) {
+      return {
+        content: `已解析上传的排课表，但按「${q}」暂未匹配到课程。你可以直接告诉我你的**班级号**（如 ` + '`2521804`' + `）或老师/实验室名称。`,
+        source: 'local',
+      };
+    }
+
+    let finalEntries = localRes.entries;
+    let replyText = `已从上传的排课表中为你精准找出 **${finalEntries.length} 条排课**（已自动核对你现有课表，已有的课程默认取消勾选防重），点下方即可一键追加导入：`;
+    let usedSource: 'ai' | 'local' = 'local';
+
+    if (hasAiApiKey(config)) {
+      try {
+        const aiRes = await smartQueryScheduleWithAi(config, {
+          userQuery: q,
+          sources,
+          candidateEntries: localRes.entries,
+          candidateUnscheduled: localRes.unscheduledHints,
+        });
+        finalEntries = aiRes.entries;
+        replyText =
+          aiRes.summary +
+          (aiRes.tips.length > 0 ? `\n\n${aiRes.tips.map((t) => `- ${t}`).join('\n')}` : '');
+        usedSource = 'ai';
+      } catch {
+        // keep exact local result
+      }
+    }
+
+    const rawBatchCourses: AiBatchCourseItem[] = finalEntries.map((e) => {
+      const dup = findExistingDuplicateCourse(e, data.courses);
+      return {
+        id: e.id,
+        name: e.name,
+        teacher: e.teacher,
+        location: e.location,
+        dayOfWeek: e.dayOfWeek,
+        startPeriod: e.startPeriod,
+        endPeriod: e.endPeriod,
+        startTime: e.startTime,
+        endTime: e.endTime,
+        startWeek: e.startWeek,
+        endWeek: e.endWeek,
+        weekType: e.weekType,
+        weeks: e.weeks,
+        category: e.category,
+        notes: e.notes,
+        duplicateHint: dup ? `课表已有(${dup.location || '同课'})` : undefined,
+        sourceSheet: e.sourceSheet,
+        selected: !dup,
+      };
+    });
+
+    const allDup =
+      rawBatchCourses.length > 0 && rawBatchCourses.every((c) => Boolean(c.duplicateHint));
+    const finalReplace = wantsReplace || (data.courses.length > 0 && allDup);
+    const batchCourses = finalReplace
+      ? rawBatchCourses.map((c) => ({ ...c, selected: true }))
+      : rawBatchCourses;
+
+    return {
+      content: replyText,
+      source: usedSource,
+      actions: [
+        {
+          id: generateId(),
+          kind: 'batch_import_courses',
+          label: `识别到 ${batchCourses.length} 条排课`,
+          courses: batchCourses,
+          replaceAll: finalReplace,
+          status: 'pending',
+        },
+      ],
+    };
+  }
+
+  // =========================================================================
+  // Route 2B: Personal Timetable Document (教务 PDF / ICS / HTML / CSV / Word / 通用课表文件)
+  // =========================================================================
+  const nonImageGenericDocs = genericOrImage.filter((a) => !a.doc.imageDataUrl);
+  const personalImportDocs =
+    personalTimetableAttachments.length > 0 && !wantsExam && !explicitPureQuestion
+      ? [...personalTimetableAttachments, ...nonImageGenericDocs]
+      : explicitCourseImportIntent && nonImageGenericDocs.length > 0
+        ? nonImageGenericDocs
+        : [];
+
+  if (personalImportDocs.length > 0) {
+    let parsedDrafts: ParsedCourseDraft[] = [];
+    let detectedPeriods: PeriodTime[] = [];
+    let usedSource: 'ai' | 'local' = 'local';
+
+    for (const att of personalImportDocs) {
+      const res = autoParseTimetable(
+        att.doc.html || att.doc.text,
+        att.fileName,
+        data.timetableSettings,
+      );
+      if (res.courses.length > 0) {
+        parsedDrafts.push(...res.courses);
+        if (detectedPeriods.length === 0 && res.detectedPeriods.length > 0) {
+          detectedPeriods = res.detectedPeriods;
+        }
+      }
+    }
+
+    if (parsedDrafts.length === 0 && hasAiApiKey(config)) {
+      const combinedDocText = personalImportDocs
+        .map((a) => `=== 文件：${a.fileName} ===\n${a.doc.text}`)
+        .join('\n\n');
+      try {
+        const aiRes = await parseTimetableWithAi(config, {
+          text: combinedDocText.slice(0, 24000),
+        });
+        parsedDrafts = aiRes.courses;
+        detectedPeriods = aiRes.detectedPeriods;
+        usedSource = 'ai';
+      } catch {
+        // fall through to empty handling
+      }
+    }
+
+    if (parsedDrafts.length === 0) {
+      return {
+        content: hasAiApiKey(config)
+          ? `已读取 **${personalImportDocs[0].fileName}**，但未能从中识别出有效排课，请确认文件内容清晰完整或试试「课表 → 导入课表」。`
+          : `已读取 **${personalImportDocs[0].fileName}**，本地规则暂未识别到标准课表格式。配置 AI 密钥后再发给我，即可用 AI 自动解析任意版式课表。`,
+        source: usedSource,
+      };
+    }
+
+    // Optional subset filter if user explicitly asks e.g. "只导入周三的课" / "不要体育课"
+    const asksSubsetFilter =
+      hasExplicitQuestion &&
+      /(?:只|仅|不要|除了|排除)/.test(userTypedQuestion) &&
+      !/全部|整学期|所有/.test(userTypedQuestion);
+
+    if (asksSubsetFilter && hasAiApiKey(config)) {
+      const candidateLines = parsedDrafts
+        .map((c, idx) => {
+          const wd = WEEKDAY_NAMES_MON[(c.dayOfWeek - 1) % 7];
+          const wLabel =
+            c.weeks && c.weeks.length > 0
+              ? `${c.weeks.join(',')}周`
+              : `${c.startWeek}-${c.endWeek}周${c.weekType === 'odd' ? '(单)' : c.weekType === 'even' ? '(双)' : ''}`;
+          return `[#${idx}] 《${c.name}》 | ${wd} 第${c.startPeriod}-${c.endPeriod}节 | ${wLabel} | 教室:${c.location || '未填'} | 老师:${c.teacher || '未填'}`;
+        })
+        .join('\n');
+      try {
+        const rawFilter = await callOpenAiCompatible(
+          config,
+          [
+            {
+              role: 'system',
+              content:
+                '根据用户筛选要求，从已精准解析出的课表候选条目中选出符合条件的索引数组。严格只返回纯 JSON：{"matchedIndices":[0,1]}',
+            },
+            {
+              role: 'user',
+              content: `用户要求：${userTypedQuestion}\n\n候选排课：\n${candidateLines}`,
+            },
+          ],
+          0.1,
+        );
+        const parsedFilter = JSON.parse(extractJsonBlock(rawFilter)) as {
+          matchedIndices?: unknown[];
+        };
+        if (Array.isArray(parsedFilter.matchedIndices)) {
+          const picked = Array.from(
+            new Set(
+              parsedFilter.matchedIndices
+                .map(Number)
+                .filter((n) => Number.isInteger(n) && n >= 0 && n < parsedDrafts.length),
+            ),
+          );
+          if (picked.length > 0) {
+            parsedDrafts = picked.map((i) => parsedDrafts[i]);
+            usedSource = 'ai';
+          }
+        }
+      } catch {
+        // fallback to full parsedDrafts
+      }
+    }
+
+    const { items, replaceAll, dupCount, newCount } = draftsToBatchCourseItems(
+      parsedDrafts,
+      data.courses,
+      wantsReplace,
+    );
+    const uniqueCourseNames = new Set(items.map((c) => c.name)).size;
+    const periodNote =
+      detectedPeriods.length > 0
+        ? `，并同步识别出学校作息时间（共 **${detectedPeriods.length} 节**，第 1 节 ${detectedPeriods[0].start}-${detectedPeriods[0].end}）`
+        : '';
+
+    let dupNote = '';
+    if (data.courses.length > 0) {
+      if (newCount === 0) {
+        dupNote = '\n\n检测到这些课程均已在当前课表中，已为你默认勾选 **「替换现有课表」** 方便覆盖重导（取消勾选可改为追加）。';
+      } else if (dupCount > 0 && !replaceAll) {
+        dupNote = `\n\n已自动对比现有课表：**${newCount} 条新排课**默认勾选，${dupCount} 条已有课程默认取消勾选以防重（如需整学期覆盖可勾选下方「替换现有课表」）。`;
+      }
+    }
+
+    const fileLabel = personalImportDocs.map((a) => a.fileName).join('、');
+    return {
+      content: `已从 **${fileLabel}** 精准解析出 **${items.length} 条排课**（涵盖 ${uniqueCourseNames} 门课程）${periodNote}。${dupNote}\n\n核对下方清单后，点一下 **「${replaceAll ? '覆盖导入' : '一键导入'}」** 即可全部写入课表：`,
+      source: usedSource,
+      actions: [
+        {
+          id: generateId(),
+          kind: 'batch_import_courses',
+          label: `整学期课表（共 ${items.length} 条排课）`,
+          courses: items,
+          detectedPeriods: detectedPeriods.length > 0 ? detectedPeriods : undefined,
+          replaceAll,
+          status: 'pending',
+        },
+      ],
+    };
+  }
+
+  // =========================================================================
+  // Route 3: Multimodal Photo / Screenshot Recognition (Online Open-Window Exams, Notices, Tasks)
+  // =========================================================================
+  if (!hasAiApiKey(config)) {
+    return {
+      content:
+        '已读取你上传的文件/图片，智能识别图片和文档需要调用 AI 模型。请先点右上角 ⚙ 填好支持识图的 API Key（如通义千问 `qwen-vl-plus`、智谱 `glm-4v-flash`、Gemini 或 OpenAI），再发给我即可自动提取并生成一键添加卡片！',
+      source: 'local',
+    };
+  }
+
+  const imageAtts = genericOrImage.filter((a) => Boolean(a.doc.imageDataUrl)).slice(0, 4);
+  const combinedText = [...personalTimetableAttachments, ...genericOrImage]
+    .map((a) => (a.doc.text ? `=== 文件：${a.fileName} ===\n${a.doc.text}` : ''))
+    .filter(Boolean)
+    .join('\n\n');
+
+  if (imageAtts.length > 0) {
+    // Direct timetable screenshot import when user asks to import timetable from image
+    if (explicitCourseImportIntent || (hasExplicitQuestion && /课表|课程表|排课|全部课/.test(userTypedQuestion) && !/考试|考场|期末|期中/.test(userTypedQuestion))) {
+      const res = await parseTimetableWithAi(config, {
+        text: combinedText ? combinedText.slice(0, 12000) : undefined,
+        imageDataUrl: imageAtts[0].doc.imageDataUrl,
+      });
+      if (res.courses.length === 0) {
+        return {
+          content: '未能从图片中识别出课程排课，请确认课表截图清晰完整后重试。',
+          source: 'ai',
+        };
+      }
+      const { items, replaceAll } = draftsToBatchCourseItems(res.courses, data.courses, wantsReplace);
+      const periodNote =
+        res.detectedPeriods.length > 0
+          ? `，并识别出作息时间表（共 ${res.detectedPeriods.length} 节）`
+          : '';
+      return {
+        content: `AI 识图共提取出 **${items.length} 条排课**${periodNote}，核对下方清单后点一下即可批量导入课表：`,
+        source: 'ai',
+        actions: [
+          {
+            id: generateId(),
+            kind: 'batch_import_courses',
+            label: `识图课表（共 ${items.length} 条排课）`,
+            courses: items,
+            detectedPeriods: res.detectedPeriods.length > 0 ? res.detectedPeriods : undefined,
+            replaceAll,
+            status: 'pending',
+          },
+        ],
+      };
+    }
+
+    const todayYmd = formatDateYMD(new Date());
+    const visionSystemPrompt = `你是用户的私人日程、课表与考试识图助手。用户上传了截图或照片（可能是在线考试页面如学习通/雨课堂/智慧树/职熵、作业截止通知、教务考试安排表、每周课程表截图、微信群通知等）。
+当前日期：${todayYmd}，本学期第 1 周周一：${data.timetableSettings.semesterStartDate}。
+
+请你仔细读取图片中的全部关键文字，完成两件事：
+1. 用自然、极简的中文列出你从图中识别到的核心信息（如果是考试/任务列出标题、开放与截止时间、时长/地点；如果是课程表列出共识别到几门课与关键信息），不要说废话；
+2. 根据图片内容，在回复最末尾附上严格合法的 JSON 数组包裹在 <ACTIONS_JSON>...</ACTIONS_JSON> 标签中，让用户可以一键导入！
+
+<ACTIONS_JSON> 支持两种动作格式：
+A) 考试 / 限时开放作业 / 待办通知 -> kind = "create_task"（图中有多项时可放多个对象）：
+{
+  "kind": "create_task",
+  "isExam": true,
+  "title": "清晰完整的考试或任务名称（例如：职熵——大学生职业素质与能力提升教程考试）",
+  "notes": "把图中的关键补充信息浓缩成一行（如：在线考试 · 考试时长 90 分钟 · 60 题 / 总分 100）",
+  "startDate": "YYYY-MM-DD 或 null（重要：只要图里出现『开放时间/开始时间』与『截止时间/结束时间』组成的开放区间，如 2027-01-04 00:00:00 ~ 2027-01-10 23:59:59，务必填开始日期 YYYY-MM-DD！）",
+  "startTime": "HH:mm 或 null（去掉秒数，如 00:00:00 写成 00:00）",
+  "dueDate": "YYYY-MM-DD 或 null（截止日期或固定考试日期；若图里只有月日如 12月30日，请结合当前日期 ${todayYmd} 补全年份）",
+  "dueTime": "HH:mm 或 null（去掉秒数，如 23:59:59 写成 23:59；若为固定场次考试如 14:00-15:40，这里填 14:00）",
+  "endTime": "HH:mm 或 null（仅固定单日场次考试填结束时刻如 15:40；若是跨天/限时开放窗口，截止时刻已填在 dueDate/dueTime，这里填 null）",
+  "location": "线下考场或线上平台名称（如 在线考试 / 学习通 / 毓泰B106），没有则空字符串",
+  "tags": ["优先选 考试 / 作业 / 限时任务 / 课程，例如在线限时考填 [\"考试\",\"限时任务\"]"],
+  "repeatRule": "none",
+  "isStarred": true,
+  "listNameHint": "考试类填 考试安排，其他填空字符串",
+  "addReviewDaysBefore": 3
+}
+
+B) 每周课程表截图 -> kind = "batch_import_courses"（务必使用此格式，绝不要把课程写成 create_task！）：
+{
+  "kind": "batch_import_courses",
+  "label": "识图课表（共 N 条排课）",
+  "replaceAll": false,
+  "periods": [{ "period": 1, "start": "08:00", "end": "08:45" }],
+  "courses": [
+    {
+      "name": "课程名称",
+      "teacher": "教师姓名，无则空字符串",
+      "location": "教室，无则空字符串",
+      "dayOfWeek": 1,
+      "startPeriod": 1,
+      "endPeriod": 2,
+      "startWeek": 1,
+      "endWeek": 16,
+      "weekType": "all",
+      "weeks": [],
+      "category": "theory",
+      "notes": ""
+    }
+  ]
+}
+
+严格要求：
+- 仔细核对图片中的年份、月、日与时分，绝不编造或漏读（例如 2027-01-04 00:00:00 -> startDate:"2027-01-04", startTime:"00:00"；2027-01-10 23:59:59 -> dueDate:"2027-01-10", dueTime:"23:59"）；
+- 只要存在「从某时间开放到某时间截止、期间完成即可」的线上考试/作业，务必同时填写 startDate + startTime + dueDate + dueTime，系统会自动创建为带倒计时进度条与跨天月历的「限时窗口任务」；
+- 如果图片里完全不是考试/作业/课表/日程安排（只是普通问答），则只回复文字，不要输出 <ACTIONS_JSON>。`;
+
+    const promptText = userTypedQuestion
+      ? `${userTypedQuestion}${combinedText ? `\n\n附带文档内容：\n${prefilterGenericScheduleText(combinedText, userTypedQuestion)}` : ''}`
+      : '请仔细识别图片中的考试、限时开放任务或日程安排，提取起止时间、时长等全部关键信息，并生成一键添加卡片。';
+
+    const userContent: Array<{ type: string; text?: string; image_url?: { url: string } }> = [
+      { type: 'text', text: promptText },
+      ...imageAtts.map((a) => ({
+        type: 'image_url',
+        image_url: { url: a.doc.imageDataUrl! },
+      })),
+    ];
+
+    const raw = await callOpenAiCompatible(
+      config,
+      [
+        { role: 'system', content: visionSystemPrompt },
+        { role: 'user', content: userContent },
+      ],
+      0.15,
+    );
+
+    const { cleanContent, actions } = extractActionsFromReply(raw, data);
+    return {
+      content: cleanContent || '已识别图片内容，请核对下方卡片后一键添加：',
+      source: 'ai',
+      actions: actions.length > 0 ? actions : undefined,
+    };
+  }
+
+  // =========================================================================
+  // Route 4: Generic Non-Image Document / PDF / Word
+  // =========================================================================
+  if (wantsExam) {
+    const res = await parseExamsWithAi(config, {
+      text: combinedText || undefined,
+      filterKeyword: q,
+      onlyMatchMyCourses: /匹配我课表|我的课表/.test(q),
+      myCourses: data.courses,
+      settings: data.timetableSettings,
+    });
+
+    if (res.exams.length === 0) {
+      return {
+        content: 'AI 已分析这份文件，但按你当前的条件没有匹配到考试记录。你可以试试补充更明确的班级号、专业名或放宽条件再发一次。',
+        source: 'ai',
+      };
+    }
+
+    const items: AiBatchExamItem[] = res.exams.map((e) => ({
+      id: e.id,
+      courseName: e.courseName,
+      weekNumber: e.weekNumber,
+      dayOfWeek: e.dayOfWeek,
+      startDate: e.startDate ?? null,
+      examDate: e.examDate,
+      startTime: e.startTime,
+      endTime: e.endTime,
+      location: e.location,
+      targetClass: e.targetClass,
+      notes: e.notes,
+      sourceSheet: e.sourceSheet,
+      selected: true,
+    }));
+
+    return {
+      content: `AI 已从 **${genericOrImage[0]?.fileName || '上传文件'}** 中识别出 **${items.length} 场考试**，并结合你的开学第 1 周换算好了日期。核对下方卡片后点一下就能全部导入到「考试安排」和月历：`,
+      source: 'ai',
+      actions: [
+        {
+          id: generateId(),
+          kind: 'batch_import_exams',
+          label: `AI 识别考试（共 ${items.length} 场）`,
+          exams: items,
+          addReviewDaysBefore: 3,
+          starExams: true,
+          status: 'pending',
+        },
+      ],
+    };
+  }
+
+  // General document Q&A + action extraction via chat
+  const snippet = prefilterGenericScheduleText(combinedText, q);
+  const userMessageWithDoc = snippet
+    ? `${q}\n\n【用户随消息上传的文件内容】\n${snippet}`
+    : q;
+
+  return askAiAssistant(config, data, history, userMessageWithDoc);
+}

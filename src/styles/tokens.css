@@ -1,0 +1,146 @@
+/* ==========================================================================
+   Google Material Design 3 / Workspace Design Tokens (2025–2026)
+   极简通透的 Google Tasks & Google Calendar 视觉系统（亮色 + 暗色双主题）
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* App Shell & Tonal Surfaces (Google Workspace Blue-Tinted Alabaster) */
+  --bg-shell: #f8fafd;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #f3f6fc;
+  --bg-surface-active: #e8f0fe;
+  --bg-search: #e9eef6;
+  --bg-search-focus: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-chip: #f0f4f9;
+  --bg-chip-hover: #e3eaf4;
+  --bg-overlay: rgba(32, 33, 36, 0.28);
+
+  /* Google M3 Active Navigation Pill */
+  --nav-active-bg: #c2e7ff;
+  --nav-active-text: #001d35;
+  --nav-hover-bg: #e7eef8;
+
+  /* Primary Brand Accent (Google Blue) */
+  --primary: #0b57d0;
+  --primary-hover: #0842a0;
+  --primary-soft: #d3e3fd;
+  --primary-tint: #edf3fc;
+  --on-primary: #ffffff;
+
+  /* FAB / Compose Elevated Squircle */
+  --fab-bg: #ffffff;
+  --fab-hover: #edf2fa;
+  --fab-text: #1f1f1f;
+  --mobile-fab-bg: #c2e7ff;
+  --mobile-fab-text: #001d35;
+
+  /* Typography Colors (Google Ink Scale) */
+  --text-primary: #1f1f1f;
+  --text-secondary: #444746;
+  --text-muted: #747775;
+  --text-disabled: #9aa0a6;
+
+  /* Semantic Status */
+  --danger: #b3261e;
+  --danger-bg: #fce8e6;
+  --success: #137333;
+  --success-bg: #e6f4ea;
+  --warning: #b06000;
+  --warning-bg: #fef7e0;
+  --star-active: #f9ab00;
+
+  /* Hairline Borders (Ultra-light Google Workspace Dividers) */
+  --border-subtle: #e1e5ea;
+  --border-light: #eff2f6;
+  --border-strong: #c4c7c5;
+
+  /* Shadows (Authentic Google M3 Elevation) */
+  --shadow-paper: 0 1px 2px rgba(60, 64, 67, 0.05), 0 0 0 1px rgba(60, 64, 67, 0.04);
+  --shadow-fab: 0 1px 2px 0 rgba(60, 64, 67, 0.28), 0 1px 3px 1px rgba(60, 64, 67, 0.14);
+  --shadow-fab-hover: 0 3px 8px 2px rgba(60, 64, 67, 0.16), 0 1px 2px 0 rgba(60, 64, 67, 0.28);
+  --shadow-search: 0 1px 2px rgba(60, 64, 67, 0.22), 0 2px 6px rgba(60, 64, 67, 0.12);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
+  --shadow-snackbar: 0 6px 20px rgba(0, 0, 0, 0.22);
+
+  /* Snackbar (M3 Inverse Surface) */
+  --snackbar-bg: #303030;
+  --snackbar-text: #f2f2f2;
+  --snackbar-action: #a8c7fa;
+
+  /* Layout Metrics */
+  --topbar-height: 64px;
+  --sidebar-width: 256px;
+  --detail-width: 360px;
+  --mobile-nav-height: 68px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-pill: 9999px;
+
+  /* Font Family */
+  --font-sans: 'Google Sans', 'Google Sans Text', 'Inter', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei UI', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    sans-serif;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-shell: #131314;
+  --bg-surface: #1b1c1d;
+  --bg-surface-hover: #242628;
+  --bg-surface-active: #273242;
+  --bg-search: #282a2c;
+  --bg-search-focus: #303235;
+  --bg-elevated: #232527;
+  --bg-chip: #282a2c;
+  --bg-chip-hover: #333639;
+  --bg-overlay: rgba(0, 0, 0, 0.56);
+
+  --nav-active-bg: #004a77;
+  --nav-active-text: #c2e7ff;
+  --nav-hover-bg: #232527;
+
+  --primary: #a8c7fa;
+  --primary-hover: #c2d7fb;
+  --primary-soft: #0842a0;
+  --primary-tint: rgba(168, 199, 250, 0.12);
+  --on-primary: #062e6f;
+
+  --fab-bg: #282a2c;
+  --fab-hover: #33363a;
+  --fab-text: #e3e3e3;
+  --mobile-fab-bg: #004a77;
+  --mobile-fab-text: #c2e7ff;
+
+  --text-primary: #e3e3e3;
+  --text-secondary: #c4c7c5;
+  --text-muted: #8e918f;
+  --text-disabled: #656867;
+
+  --danger: #f2b8b5;
+  --danger-bg: rgba(242, 184, 181, 0.14);
+  --success: #81c995;
+  --success-bg: rgba(129, 201, 149, 0.14);
+  --warning: #fdd663;
+  --warning-bg: rgba(253, 214, 99, 0.14);
+  --star-active: #fdd663;
+
+  --border-subtle: #313335;
+  --border-light: #26282a;
+  --border-strong: #474a4d;
+
+  --shadow-paper: 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.04);
+  --shadow-fab: 0 2px 6px rgba(0, 0, 0, 0.45);
+  --shadow-fab-hover: 0 4px 12px rgba(0, 0, 0, 0.55);
+  --shadow-search: 0 2px 8px rgba(0, 0, 0, 0.42);
+  --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.6);
+
+  --snackbar-bg: #e3e3e3;
+  --snackbar-text: #1f1f1f;
+  --snackbar-action: #0b57d0;
+}
