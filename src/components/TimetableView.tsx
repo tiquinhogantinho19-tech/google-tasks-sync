@@ -137,7 +137,27 @@ export function TimetableView({
   const [viewWeek, setViewWeek] = useState(realCurrentWeek);
   const [showInactive, setShowInactive] = useState(false);
   const [mobileDay, setMobileDay] = useState(() => getDayOfWeekMon1(todayYmd));
-  const [mobileViewMode, setMobileViewMode] = useState<'day' | 'grid'>('day');
+  const [mobileViewMode, setMobileViewMode] = useState<'day' | 'grid'>(() => {
+    try {
+      const saved = localStorage.getItem('gts_tt_mobile_mode');
+      if (saved === 'day' || saved === 'grid') return saved;
+    } catch {
+      // ignore
+    }
+    return 'grid';
+  });
+
+  const toggleMobileViewMode = () => {
+    setMobileViewMode((m) => {
+      const next = m === 'day' ? 'grid' : 'day';
+      try {
+        localStorage.setItem('gts_tt_mobile_mode', next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   // 当用户重新设置了开学第 1 周或总周数时，课表视图自动跟随切到新的本周
   useEffect(() => {
@@ -213,7 +233,7 @@ export function TimetableView({
         <div className="calendar-nav">
           <button
             type="button"
-            className="chip-btn"
+            className={`chip-btn tt-today-chip ${viewWeek === realCurrentWeek ? 'is-current-week' : ''}`}
             style={{ height: 32 }}
             onClick={() => setViewWeek(realCurrentWeek)}
           >
@@ -229,14 +249,6 @@ export function TimetableView({
           </button>
           <button
             type="button"
-            className="icon-btn icon-btn-sm"
-            onClick={() => setViewWeek((w) => Math.min(settings.totalWeeks, w + 1))}
-            aria-label="下一周"
-          >
-            <ChevronRight size={18} />
-          </button>
-          <button
-            type="button"
             className="tt-week-heading"
             onClick={() => setFirstWeekOpen(true)}
             title={`第 ${viewWeek} 周（第 1 周周一：${normalizeToMondayYMD(settings.semesterStartDate)}，点击校准）`}
@@ -244,13 +256,21 @@ export function TimetableView({
             第 {viewWeek} 周
             {viewWeek === realCurrentWeek && <span className="week-now-tag">本周</span>}
           </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            onClick={() => setViewWeek((w) => Math.min(settings.totalWeeks, w + 1))}
+            aria-label="下一周"
+          >
+            <ChevronRight size={18} />
+          </button>
         </div>
 
         <div className="view-actions">
           {duplicateGroups.length > 0 && (
             <button
               type="button"
-              className="chip-btn dedupe-trigger-btn"
+              className="chip-btn dedupe-trigger-btn tt-desktop-only-btn"
               style={{ height: 32 }}
               onClick={onOpenDedupe}
               title={`检测到 ${duplicateGroups.length} 组重复课程，点击 AI 一键去重`}
@@ -262,24 +282,37 @@ export function TimetableView({
 
           <button
             type="button"
-            className="btn-tonal"
+            className="chip-btn tt-mode-toggle-btn"
+            style={{ height: 30 }}
+            onClick={toggleMobileViewMode}
+            title={mobileViewMode === 'grid' ? '切换为按天卡片视图' : '切换为全周网格视图'}
+          >
+            {mobileViewMode === 'grid' ? '按天' : '全周'}
+          </button>
+
+          <button
+            type="button"
+            className="btn-tonal tt-add-course-btn"
             style={{ height: 32 }}
             onClick={() => setCourseModal({ open: true, editing: null })}
+            aria-label="排课"
+            title="添加课程"
           >
             <Plus size={15} />
-            排课
+            <span className="tt-add-course-label">排课</span>
           </button>
 
           <div className="g-menu-wrap" ref={moreMenuRef}>
             <button
               type="button"
-              className={`icon-btn icon-btn-sm ${moreMenuOpen ? 'active' : ''}`}
+              className={`icon-btn icon-btn-sm tt-more-btn ${moreMenuOpen ? 'active' : ''}`}
               onClick={() => setMoreMenuOpen((o) => !o)}
               aria-label="更多课表操作"
               aria-expanded={moreMenuOpen}
               title="导入与设置"
             >
               <MoreVertical size={18} />
+              {duplicateGroups.length > 0 && <span className="tt-more-alert-dot" aria-hidden="true" />}
             </button>
 
             {moreMenuOpen && (
@@ -364,39 +397,33 @@ export function TimetableView({
         </div>
       </div>
 
-      {/* Mobile Day Bar */}
-      <div className="tt-mobile-bar">
-        <div className="tt-mobile-days">
-          {WEEKDAY_NAMES_MON.map((label, idx) => {
-            const day = idx + 1;
-            const ymd = weekDates[idx];
-            const isToday = ymd === todayYmd;
-            const hasClass = visibleCourses.some((c) => c.dayOfWeek === day);
-            return (
-              <button
-                key={label}
-                type="button"
-                className={`tt-mobile-day-btn ${mobileDay === day ? 'active' : ''} ${
-                  isToday ? 'today' : ''
-                }`}
-                onClick={() => setMobileDay(day)}
-              >
-                <span className="tt-mobile-wd">{label.replace('周', '')}</span>
-                <span className="tt-mobile-date">{ymd.slice(8)}</span>
-                {hasClass && <span className="tt-mobile-dot" />}
-              </button>
-            );
-          })}
+      {/* Mobile Day Bar (only shown in single-day card mode, hidden in full-week grid mode) */}
+      {mobileViewMode === 'day' && (
+        <div className="tt-mobile-bar">
+          <div className="tt-mobile-days">
+            {WEEKDAY_NAMES_MON.map((label, idx) => {
+              const day = idx + 1;
+              const ymd = weekDates[idx];
+              const isToday = ymd === todayYmd;
+              const hasClass = visibleCourses.some((c) => c.dayOfWeek === day);
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  className={`tt-mobile-day-btn ${mobileDay === day ? 'active' : ''} ${
+                    isToday ? 'today' : ''
+                  }`}
+                  onClick={() => setMobileDay(day)}
+                >
+                  <span className="tt-mobile-wd">{label.replace('周', '')}</span>
+                  <span className="tt-mobile-date">{ymd.slice(8)}</span>
+                  {hasClass && <span className="tt-mobile-dot" />}
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <button
-          type="button"
-          className="chip-btn"
-          style={{ height: 30, flexShrink: 0 }}
-          onClick={() => setMobileViewMode((m) => (m === 'day' ? 'grid' : 'day'))}
-        >
-          {mobileViewMode === 'day' ? '看全周' : '按天看'}
-        </button>
-      </div>
+      )}
 
       {/* Mobile Day List View */}
       {mobileViewMode === 'day' && (
@@ -452,17 +479,24 @@ export function TimetableView({
         </div>
       )}
 
-      {/* Desktop Weekly Grid */}
+      {/* Desktop & Mobile Full-Week Grid */}
       <div className={`tt-grid-scroll ${mobileViewMode === 'day' ? 'hide-on-mobile' : ''}`}>
         <div className="tt-grid-head">
-          <div className="tt-time-col-head">节次/时间</div>
+          <div className="tt-time-col-head">
+            <span className="tt-head-desktop-label">节次/时间</span>
+            <span className="tt-head-mobile-label">
+              {weekDates[0] ? `${Number(weekDates[0].slice(5, 7))}月` : '节次'}
+            </span>
+          </div>
           {WEEKDAY_NAMES_MON.map((wd, idx) => {
             const ymd = weekDates[idx];
             const isToday = ymd === todayYmd;
             return (
               <div key={wd} className={`tt-day-head ${isToday ? 'today' : ''}`}>
-                <span>{wd}</span>
-                <span className="tt-day-sub">{ymd.slice(5)}</span>
+                <span className="tt-head-desktop-label">{wd}</span>
+                <span className="tt-head-mobile-label">{wd.replace('周', '')}</span>
+                <span className="tt-day-sub tt-head-desktop-label">{ymd.slice(5)}</span>
+                <span className="tt-day-sub tt-head-mobile-label">{Number(ymd.slice(8))}</span>
               </div>
             );
           })}

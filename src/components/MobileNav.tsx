@@ -26,14 +26,16 @@ export function MobileNav({
 
   return (
     <>
-      <button
-        type="button"
-        className="mobile-fab"
-        onClick={onOpenQuickAdd}
-        aria-label="新建任务"
-      >
-        <Plus size={25} strokeWidth={2.4} />
-      </button>
+      {!isTimetable && (
+        <button
+          type="button"
+          className="mobile-fab"
+          onClick={onOpenQuickAdd}
+          aria-label="新建任务"
+        >
+          <Plus size={25} strokeWidth={2.4} />
+        </button>
+      )}
 
       <nav className="mobile-nav" aria-label="底部导航">
         <button

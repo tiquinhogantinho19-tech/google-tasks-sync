@@ -18,8 +18,8 @@ exports.default = async function afterPack(context) {
       OriginalFilename: '日程清单.exe',
       InternalName: '日程清单',
     },
-    'file-version': '1.0.4.0',
-    'product-version': '1.0.4.0',
+    'file-version': '1.0.5.0',
+    'product-version': '1.0.5.0',
   });
   console.log('Stamped icon and metadata on', exePath);
 };
