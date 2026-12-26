@@ -1,26 +1,35 @@
 import {
+  COURSE_COLORS,
+  LIST_COLORS,
+  REPEAT_LABELS,
   WEEKDAY_NAMES_MON,
   type AiAssistantAction,
   type AiBatchCourseItem,
   type AiCreateTaskAction,
   type AiRescheduleCourseAction,
+  type AiUpdateCourseAction,
+  type AiUpdateTaskAction,
   type AppDataSnapshot,
   type CourseItem,
   type PeriodTime,
   type RepeatRule,
   type TaskItem,
+  type TaskList,
   type TimetableSettings,
   type WeekParity,
 } from '../types';
-import { formatDateYMD } from './date';
+import { formatDateYMD, getTodayYMD } from './date';
 import { generateId, nowIso } from './id';
 import {
   DEFAULT_PERIODS,
+  computeSemesterStartFromWeek,
+  formatCourseWeeksLabel,
   getCourseTimeRange,
   getDatesForWeek,
   getDayOfWeekMon1,
   getSemesterWeekForDate,
   isCourseActiveInWeek,
+  normalizeToMondayYMD,
   timeToMinutes,
 } from './timetable';
 import { findExistingDuplicateCourse, getCourseWeeksSet } from './courseDedupe';
@@ -507,6 +516,136 @@ export function computeRescheduleCourseMutation(
   };
 }
 
+function normalizeLookupText(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[【】[\]（）()《》*★·\s:：\-—_]/g, '')
+    .trim();
+}
+
+function stripExamPrefixNoise(s: string): string {
+  return normalizeLookupText(s).replace(/^(期末考试|期中考试|考前复习|在线考试|考试)/g, '').replace(/(期末考试|期中考试|在线考试|考试)$/g, '');
+}
+
+function findTaskByIdOrTitle(
+  rawId: unknown,
+  rawTitle: unknown,
+  tasks: TaskItem[],
+): TaskItem | undefined {
+  const idStr = typeof rawId === 'string' ? rawId.trim() : '';
+  if (idStr) {
+    const exact = tasks.find((t) => t.id === idStr);
+    if (exact) return exact;
+  }
+  const titleStr = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+  if (!titleStr) return undefined;
+
+  // Prefer incomplete tasks first when matching by name
+  const ordered = [...tasks].sort((a, b) => Number(a.isCompleted) - Number(b.isCompleted));
+  const normQuery = normalizeLookupText(titleStr);
+  const coreQuery = stripExamPrefixNoise(titleStr);
+  const wantsExam = /考试|期末|期中|考场/.test(titleStr);
+  const wantsReview = /复习/.test(titleStr);
+
+  // 1. Exact normalized title match
+  const exactNorm = ordered.find((t) => normalizeLookupText(t.title) === normQuery);
+  if (exactNorm) return exactNorm;
+
+  // 2. Core subject match (respecting exam vs review intent)
+  if (coreQuery.length >= 2) {
+    const candidates = ordered.filter((t) => {
+      const tNorm = normalizeLookupText(t.title);
+      const tCore = stripExamPrefixNoise(t.title);
+      return (
+        tCore === coreQuery ||
+        tNorm.includes(coreQuery) ||
+        (tCore.length >= 2 && coreQuery.includes(tCore))
+      );
+    });
+    if (candidates.length > 0) {
+      if (wantsExam && !wantsReview) {
+        const examOnly = candidates.find(
+          (t) =>
+            !t.title.includes('复习') &&
+            ((t.tags || []).includes('考试') || /考试|期末|期中/.test(t.title)),
+        );
+        if (examOnly) return examOnly;
+      }
+      if (wantsReview) {
+        const rev = candidates.find((t) => t.title.includes('复习'));
+        if (rev) return rev;
+      }
+      return candidates[0];
+    }
+  }
+
+  return ordered.find(
+    (t) =>
+      normalizeLookupText(t.title).includes(normQuery) ||
+      normQuery.includes(normalizeLookupText(t.title)),
+  );
+}
+
+function findCourseByIdOrName(
+  rawId: unknown,
+  rawName: unknown,
+  courses: CourseItem[],
+): CourseItem | undefined {
+  const idStr = typeof rawId === 'string' ? rawId.trim() : '';
+  if (idStr) {
+    const exact = courses.find((c) => c.id === idStr);
+    if (exact) return exact;
+  }
+  const nameStr = typeof rawName === 'string' ? rawName.trim() : '';
+  if (!nameStr) return undefined;
+  const norm = normalizeLookupText(nameStr);
+  return (
+    courses.find((c) => normalizeLookupText(c.name) === norm) ||
+    courses.find(
+      (c) => normalizeLookupText(c.name).includes(norm) || norm.includes(normalizeLookupText(c.name)),
+    )
+  );
+}
+
+function findListByIdOrName(
+  rawId: unknown,
+  rawName: unknown,
+  lists: TaskList[],
+): TaskList | undefined {
+  const idStr = typeof rawId === 'string' ? rawId.trim() : '';
+  if (idStr) {
+    const exact = lists.find((l) => l.id === idStr);
+    if (exact) return exact;
+  }
+  const nameStr = typeof rawName === 'string' ? rawName.trim() : '';
+  if (!nameStr) return undefined;
+  const norm = normalizeLookupText(nameStr);
+  return (
+    lists.find((l) => normalizeLookupText(l.name) === norm) ||
+    lists.find((l) => normalizeLookupText(l.name).includes(norm) || norm.includes(normalizeLookupText(l.name)))
+  );
+}
+
+function parseFlexibleDate(v: unknown): string | null | undefined {
+  if (v === null) return null;
+  if (typeof v !== 'string') return undefined;
+  const s = v.trim();
+  if (!s) return null;
+  const dm = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+  if (!dm) return undefined;
+  return `${dm[1]}-${String(Number(dm[2])).padStart(2, '0')}-${String(Number(dm[3])).padStart(2, '0')}`;
+}
+
+function parseFlexibleTime(v: unknown): string | null | undefined {
+  if (v === null) return null;
+  if (typeof v !== 'string') return undefined;
+  const s = v.trim();
+  if (!s) return null;
+  const m = s.match(/(\d{1,2})[:：](\d{2})(?:[:：]\d{2})?/);
+  if (!m) return undefined;
+  return `${String(Number(m[1])).padStart(2, '0')}:${m[2]}`;
+}
+
 /**
  * 校验并补全 AI 返回的动作 JSON，将日期与周次双向精准补齐
  */
@@ -523,16 +662,7 @@ export function normalizeAiActions(
     const kind = String(raw.kind || '').trim();
 
     if (kind === 'reschedule_course') {
-      const courseId = String(raw.courseId || '').trim();
-      const matchedCourse =
-        data.courses.find((c) => c.id === courseId) ||
-        (typeof raw.courseName === 'string'
-          ? data.courses.find(
-              (c) =>
-                c.name.includes(raw.courseName as string) ||
-                (raw.courseName as string).includes(c.name),
-            )
-          : undefined);
+      const matchedCourse = findCourseByIdOrName(raw.courseId, raw.courseName, data.courses);
 
       if (!matchedCourse) continue;
 
@@ -834,9 +964,503 @@ export function normalizeAiActions(
         replaceAll: finalReplace,
         status: 'pending',
       });
+    } else if (kind === 'update_task') {
+      const matched = findTaskByIdOrTitle(
+        raw.taskId,
+        raw.originalTitle || raw.taskTitle || raw.targetTitle || raw.title,
+        data.tasks,
+      );
+      if (!matched) continue;
+
+      const src =
+        raw.patch && typeof raw.patch === 'object'
+          ? (raw.patch as Record<string, unknown>)
+          : raw;
+
+      const patch: AiUpdateTaskAction['patch'] = {};
+      const summaryLines: string[] = [];
+
+      if (typeof src.title === 'string' && src.title.trim()) {
+        const nextTitle = src.title.trim();
+        // Avoid treating lookup title as a rename when flat format was used and nothing changed
+        if (nextTitle !== matched.title && (raw.patch || src.newTitle || src.title !== raw.originalTitle)) {
+          patch.title = nextTitle;
+          summaryLines.push(`标题：${matched.title} → ${nextTitle}`);
+        }
+      }
+      if (typeof src.newTitle === 'string' && src.newTitle.trim() && src.newTitle.trim() !== matched.title) {
+        patch.title = src.newTitle.trim();
+        summaryLines.push(`标题：${matched.title} → ${patch.title}`);
+      }
+      if (typeof src.location === 'string') {
+        const nextLoc = src.location.trim();
+        if (nextLoc !== (matched.location || '')) {
+          patch.location = nextLoc;
+          summaryLines.push(`地点/考场：${matched.location || '未填'} → ${nextLoc || '已清除'}`);
+        }
+      }
+      if (typeof src.notes === 'string') {
+        const nextNotes = src.notes.trim();
+        if (nextNotes !== (matched.notes || '')) {
+          patch.notes = nextNotes;
+          summaryLines.push(`备注：${nextNotes ? nextNotes.slice(0, 60) : '已清空'}`);
+        }
+      }
+
+      if ('startDate' in src) {
+        const parsed = parseFlexibleDate(src.startDate);
+        if (parsed !== undefined && parsed !== (matched.startDate || null)) {
+          patch.startDate = parsed;
+          summaryLines.push(`开放日期：${matched.startDate || '无'} → ${parsed || '清除'}`);
+        }
+      }
+      if ('startTime' in src) {
+        const parsed = parseFlexibleTime(src.startTime);
+        if (parsed !== undefined && parsed !== (matched.startTime || null)) {
+          patch.startTime = parsed;
+          summaryLines.push(`开放时间：${matched.startTime || '无'} → ${parsed || '清除'}`);
+        }
+      }
+      if ('dueDate' in src) {
+        const parsed = parseFlexibleDate(src.dueDate);
+        if (parsed !== undefined && parsed !== (matched.dueDate || null)) {
+          patch.dueDate = parsed;
+          summaryLines.push(`日期：${matched.dueDate || '未设'} → ${parsed || '清除'}`);
+        }
+      }
+      if ('dueTime' in src) {
+        const parsed = parseFlexibleTime(src.dueTime);
+        if (parsed !== undefined && parsed !== (matched.dueTime || null)) {
+          patch.dueTime = parsed;
+          summaryLines.push(`时间：${matched.dueTime || '未设'} → ${parsed || '清除'}`);
+        }
+      }
+      if (Array.isArray(src.tags)) {
+        const nextTags = normalizeTagsList(src.tags.map(String));
+        patch.tags = nextTags;
+        summaryLines.push(`标签：${nextTags.length > 0 ? nextTags.join('、') : '清除标签'}`);
+      }
+      const validRepeats: RepeatRule[] = ['none', 'daily', 'weekdays', 'weekly', 'monthly'];
+      if (typeof src.repeatRule === 'string' && validRepeats.includes(src.repeatRule as RepeatRule)) {
+        const nextRep = src.repeatRule as RepeatRule;
+        if (nextRep !== matched.repeatRule) {
+          patch.repeatRule = nextRep;
+          summaryLines.push(`重复：${REPEAT_LABELS[matched.repeatRule]} → ${REPEAT_LABELS[nextRep]}`);
+        }
+      }
+      if (typeof src.isStarred === 'boolean' && src.isStarred !== matched.isStarred) {
+        patch.isStarred = src.isStarred;
+        summaryLines.push(`星标：${src.isStarred ? '加星标' : '取消星标'}`);
+      }
+      if (typeof src.isCompleted === 'boolean' && src.isCompleted !== matched.isCompleted) {
+        patch.isCompleted = src.isCompleted;
+        summaryLines.push(`状态：${src.isCompleted ? '标记为已完成' : '恢复为未完成'}`);
+      }
+      if (src.listId || src.listNameHint || src.listName) {
+        const targetList = findListByIdOrName(src.listId, src.listNameHint || src.listName, data.lists);
+        if (targetList && targetList.id !== matched.listId) {
+          patch.listId = targetList.id;
+          patch.listNameHint = targetList.name;
+          summaryLines.push(`移动到列表：${targetList.name}`);
+        }
+      }
+
+      const taskSubs = data.subtasks.filter((s) => s.taskId === matched.id);
+      const addSubtasks = Array.isArray(raw.addSubtasks)
+        ? raw.addSubtasks.map((s) => String(s).trim()).filter(Boolean).slice(0, 12)
+        : undefined;
+      if (addSubtasks && addSubtasks.length > 0) {
+        summaryLines.push(`新增子任务：${addSubtasks.join('、')}`);
+      }
+
+      const toggleSubtasks: NonNullable<AiUpdateTaskAction['toggleSubtasks']> = [];
+      if (Array.isArray(raw.toggleSubtasks)) {
+        for (const ts of raw.toggleSubtasks) {
+          if (!ts || typeof ts !== 'object') continue;
+          const obj = ts as Record<string, unknown>;
+          const sub =
+            taskSubs.find((s) => s.id === String(obj.subtaskId || '').trim()) ||
+            (typeof obj.title === 'string'
+              ? taskSubs.find((s) =>
+                  normalizeLookupText(s.title).includes(normalizeLookupText(String(obj.title))),
+                )
+              : undefined);
+          if (sub && typeof obj.isCompleted === 'boolean') {
+            toggleSubtasks.push({
+              subtaskId: sub.id,
+              title: sub.title,
+              isCompleted: obj.isCompleted,
+            });
+            summaryLines.push(`子任务「${sub.title}」→ ${obj.isCompleted ? '已完成' : '未完成'}`);
+          }
+        }
+      }
+
+      const deleteSubtaskIds: string[] = [];
+      if (Array.isArray(raw.deleteSubtaskIds)) {
+        for (const idOrTitle of raw.deleteSubtaskIds) {
+          const val = String(idOrTitle || '').trim();
+          const sub =
+            taskSubs.find((s) => s.id === val) ||
+            taskSubs.find((s) => normalizeLookupText(s.title).includes(normalizeLookupText(val)));
+          if (sub && !deleteSubtaskIds.includes(sub.id)) {
+            deleteSubtaskIds.push(sub.id);
+            summaryLines.push(`删除子任务：${sub.title}`);
+          }
+        }
+      }
+
+      if (
+        Object.keys(patch).length === 0 &&
+        (!addSubtasks || addSubtasks.length === 0) &&
+        toggleSubtasks.length === 0 &&
+        deleteSubtaskIds.length === 0
+      ) {
+        continue;
+      }
+
+      out.push({
+        id: generateId(),
+        kind: 'update_task',
+        taskId: matched.id,
+        originalTitle: matched.title,
+        patch,
+        addSubtasks: addSubtasks && addSubtasks.length > 0 ? addSubtasks : undefined,
+        toggleSubtasks: toggleSubtasks.length > 0 ? toggleSubtasks : undefined,
+        deleteSubtaskIds: deleteSubtaskIds.length > 0 ? deleteSubtaskIds : undefined,
+        summaryLines,
+        status: 'pending',
+      });
+    } else if (kind === 'delete_task') {
+      const matched = findTaskByIdOrTitle(
+        raw.taskId,
+        raw.taskTitle || raw.title,
+        data.tasks,
+      );
+      if (!matched) continue;
+      const hintParts = [
+        matched.dueDate ? `${matched.dueDate}${matched.dueTime ? ' ' + matched.dueTime : ''}` : '',
+        matched.location || '',
+      ].filter(Boolean);
+      out.push({
+        id: generateId(),
+        kind: 'delete_task',
+        taskId: matched.id,
+        taskTitle: matched.title,
+        detailHint: hintParts.join(' · ') || undefined,
+        status: 'pending',
+      });
+    } else if (kind === 'update_course') {
+      const matched = findCourseByIdOrName(
+        raw.courseId,
+        raw.originalName || raw.courseName || raw.name,
+        data.courses,
+      );
+      if (!matched) continue;
+
+      const src =
+        raw.patch && typeof raw.patch === 'object'
+          ? (raw.patch as Record<string, unknown>)
+          : raw;
+      const patch: AiUpdateCourseAction['patch'] = {};
+      const summaryLines: string[] = [];
+
+      if (typeof src.newName === 'string' && src.newName.trim() && src.newName.trim() !== matched.name) {
+        patch.name = src.newName.trim();
+        summaryLines.push(`课程名：${matched.name} → ${patch.name}`);
+      } else if (
+        raw.patch &&
+        typeof src.name === 'string' &&
+        src.name.trim() &&
+        src.name.trim() !== matched.name
+      ) {
+        patch.name = src.name.trim();
+        summaryLines.push(`课程名：${matched.name} → ${patch.name}`);
+      }
+      if (typeof src.location === 'string' && src.location.trim() !== matched.location) {
+        patch.location = src.location.trim();
+        summaryLines.push(`教室：${matched.location || '未填'} → ${patch.location || '清除'}`);
+      }
+      if (typeof src.teacher === 'string' && src.teacher.trim() !== matched.teacher) {
+        patch.teacher = src.teacher.trim();
+        summaryLines.push(`教师：${matched.teacher || '未填'} → ${patch.teacher || '清除'}`);
+      }
+      if (typeof src.dayOfWeek === 'number' && src.dayOfWeek >= 1 && src.dayOfWeek <= 7) {
+        const dow = Math.round(src.dayOfWeek);
+        if (dow !== matched.dayOfWeek) {
+          patch.dayOfWeek = dow;
+          summaryLines.push(`星期：${WEEKDAY_NAMES_MON[matched.dayOfWeek - 1]} → ${WEEKDAY_NAMES_MON[dow - 1]}`);
+        }
+      }
+      if (typeof src.startPeriod === 'number' && src.startPeriod >= 1 && src.startPeriod <= 14) {
+        patch.startPeriod = Math.round(src.startPeriod);
+      }
+      if (typeof src.endPeriod === 'number' && src.endPeriod >= 1 && src.endPeriod <= 14) {
+        patch.endPeriod = Math.max(patch.startPeriod ?? matched.startPeriod, Math.round(src.endPeriod));
+      }
+      if (patch.startPeriod !== undefined || patch.endPeriod !== undefined) {
+        const sp = patch.startPeriod ?? matched.startPeriod;
+        const ep = patch.endPeriod ?? Math.max(sp, matched.endPeriod);
+        summaryLines.push(`节次：第${matched.startPeriod}-${matched.endPeriod}节 → 第${sp}-${ep}节`);
+      }
+      if ('startTime' in src) {
+        const t = parseFlexibleTime(src.startTime);
+        if (t !== undefined) {
+          patch.startTime = t || '';
+          summaryLines.push(`上课时间：${t || '跟随节次'}`);
+        }
+      }
+      if ('endTime' in src) {
+        const t = parseFlexibleTime(src.endTime);
+        if (t !== undefined) {
+          patch.endTime = t || '';
+          summaryLines.push(`下课时间：${t || '跟随节次'}`);
+        }
+      }
+      if (typeof src.startWeek === 'number' && src.startWeek >= 1 && src.startWeek <= 25) {
+        patch.startWeek = Math.round(src.startWeek);
+      }
+      if (typeof src.endWeek === 'number' && src.endWeek >= 1 && src.endWeek <= 25) {
+        patch.endWeek = Math.max(patch.startWeek ?? matched.startWeek, Math.round(src.endWeek));
+      }
+      if (src.weekType === 'all' || src.weekType === 'odd' || src.weekType === 'even') {
+        patch.weekType = src.weekType;
+      }
+      if (Array.isArray(src.weeks)) {
+        const cleanWeeks = Array.from(
+          new Set(src.weeks.map((n) => Math.round(Number(n))).filter((n) => n >= 1 && n <= 25)),
+        ).sort((a, b) => a - b);
+        patch.weeks = cleanWeeks;
+        if (cleanWeeks.length > 0) {
+          patch.startWeek = cleanWeeks[0];
+          patch.endWeek = cleanWeeks[cleanWeeks.length - 1];
+          summaryLines.push(`周次：第 ${cleanWeeks.join(', ')} 周`);
+        }
+      } else if (patch.startWeek !== undefined || patch.endWeek !== undefined || patch.weekType !== undefined) {
+        const sw = patch.startWeek ?? matched.startWeek;
+        const ew = patch.endWeek ?? Math.max(sw, matched.endWeek);
+        const wt = patch.weekType ?? matched.weekType;
+        summaryLines.push(`周次：第${sw}-${ew}周${wt === 'odd' ? '(单)' : wt === 'even' ? '(双)' : ''}`);
+      }
+      if (typeof src.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.color.trim())) {
+        patch.color = src.color.trim();
+        summaryLines.push(`色标：${patch.color}`);
+      }
+      if (typeof src.notes === 'string' && src.notes.trim() !== matched.notes) {
+        patch.notes = src.notes.trim();
+        summaryLines.push(`备注：${patch.notes || '已清空'}`);
+      }
+
+      if (Object.keys(patch).length === 0) continue;
+
+      out.push({
+        id: generateId(),
+        kind: 'update_course',
+        courseId: matched.id,
+        originalName: matched.name,
+        patch,
+        summaryLines,
+        status: 'pending',
+      });
+    } else if (kind === 'delete_course') {
+      const matched = findCourseByIdOrName(raw.courseId, raw.courseName || raw.name, data.courses);
+      if (!matched) continue;
+      const removeWeeks = Array.isArray(raw.removeWeeks)
+        ? Array.from(
+            new Set(raw.removeWeeks.map((n) => Math.round(Number(n))).filter((n) => n >= 1 && n <= 25)),
+          ).sort((a, b) => a - b)
+        : undefined;
+      const mode: 'delete_all' | 'remove_weeks' =
+        raw.mode === 'remove_weeks' && removeWeeks && removeWeeks.length > 0
+          ? 'remove_weeks'
+          : 'delete_all';
+      const wd = WEEKDAY_NAMES_MON[(matched.dayOfWeek - 1) % 7];
+      out.push({
+        id: generateId(),
+        kind: 'delete_course',
+        courseId: matched.id,
+        courseName: matched.name,
+        mode,
+        removeWeeks: mode === 'remove_weeks' ? removeWeeks : undefined,
+        detailHint: `${wd} 第${matched.startPeriod}-${matched.endPeriod}节 · ${formatCourseWeeksLabel(matched)}${
+          matched.location ? ` · ${matched.location}` : ''
+        }`,
+        status: 'pending',
+      });
+    } else if (kind === 'manage_list') {
+      const op = String(raw.operation || '').trim();
+      if (op === 'create') {
+        const name = String(raw.name || '').trim();
+        if (!name) continue;
+        const color =
+          typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.color.trim())
+            ? raw.color.trim()
+            : LIST_COLORS[0].value;
+        out.push({
+          id: generateId(),
+          kind: 'manage_list',
+          operation: 'create',
+          name,
+          color,
+          status: 'pending',
+        });
+      } else if (op === 'update' || op === 'delete') {
+        const matched = findListByIdOrName(raw.listId, raw.originalName || raw.name, data.lists);
+        if (!matched) continue;
+        if (op === 'delete' && data.lists.length <= 1) continue;
+        const nextName =
+          typeof raw.newName === 'string' && raw.newName.trim()
+            ? raw.newName.trim()
+            : typeof raw.name === 'string' && raw.name.trim() && raw.name.trim() !== matched.name
+              ? raw.name.trim()
+              : undefined;
+        const nextColor =
+          typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.color.trim())
+            ? raw.color.trim()
+            : undefined;
+        if (op === 'update' && !nextName && !nextColor) continue;
+        out.push({
+          id: generateId(),
+          kind: 'manage_list',
+          operation: op,
+          listId: matched.id,
+          originalName: matched.name,
+          name: nextName || matched.name,
+          color: nextColor,
+          status: 'pending',
+        });
+      }
+    } else if (kind === 'update_timetable_settings') {
+      const summaryLines: string[] = [];
+      const semesterName =
+        typeof raw.semesterName === 'string' && raw.semesterName.trim()
+          ? raw.semesterName.trim()
+          : undefined;
+      if (semesterName && semesterName !== settings.semesterName) {
+        summaryLines.push(`学期名称：${settings.semesterName} → ${semesterName}`);
+      }
+
+      const currentWeekNumber =
+        typeof raw.currentWeekNumber === 'number' && raw.currentWeekNumber >= 1 && raw.currentWeekNumber <= 25
+          ? Math.round(raw.currentWeekNumber)
+          : undefined;
+      let semesterStartDate = parseFlexibleDate(raw.semesterStartDate) || undefined;
+      if (!semesterStartDate && currentWeekNumber) {
+        semesterStartDate = computeSemesterStartFromWeek(currentWeekNumber, getTodayYMD());
+        summaryLines.push(`本周校准：设为第 ${currentWeekNumber} 周（第1周周一：${semesterStartDate}）`);
+      } else if (semesterStartDate) {
+        semesterStartDate = normalizeToMondayYMD(semesterStartDate);
+        summaryLines.push(`第1周周一日期：${settings.semesterStartDate} → ${semesterStartDate}`);
+      }
+
+      const totalWeeks =
+        typeof raw.totalWeeks === 'number' && raw.totalWeeks >= 1 && raw.totalWeeks <= 30
+          ? Math.round(raw.totalWeeks)
+          : undefined;
+      if (totalWeeks && totalWeeks !== settings.totalWeeks) {
+        summaryLines.push(`总周数：${settings.totalWeeks} 周 → ${totalWeeks} 周`);
+      }
+
+      let periods: PeriodTime[] | undefined;
+      if (Array.isArray(raw.periods) && raw.periods.length > 0) {
+        const parsedPeriods = raw.periods
+          .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+          .map((p, idx) => ({
+            period: Math.max(1, Math.min(14, Math.round(Number(p.period) || idx + 1))),
+            start: parseFlexibleTime(p.start) || '',
+            end: parseFlexibleTime(p.end) || '',
+          }))
+          .filter((p) => p.start && p.end);
+        if (parsedPeriods.length > 0) {
+          // Support partial patch (e.g. only updating period 1 & 2) by merging into existing periods
+          const merged = (settings.periods.length > 0 ? settings.periods : DEFAULT_PERIODS).map((p) => ({
+            ...p,
+          }));
+          for (const upd of parsedPeriods) {
+            const idx = merged.findIndex((m) => m.period === upd.period);
+            if (idx >= 0) merged[idx] = upd;
+            else merged.push(upd);
+          }
+          merged.sort((a, b) => a.period - b.period);
+          periods = merged;
+          summaryLines.push(
+            `作息时间更新：${parsedPeriods.map((p) => `第${p.period}节 ${p.start}-${p.end}`).join('、')}`,
+          );
+        }
+      }
+
+      if (summaryLines.length === 0) continue;
+
+      out.push({
+        id: generateId(),
+        kind: 'update_timetable_settings',
+        semesterName,
+        semesterStartDate,
+        currentWeekNumber,
+        totalWeeks,
+        periods,
+        summaryLines,
+        status: 'pending',
+      });
+    } else if (kind === 'update_app_preference') {
+      const summaryLines: string[] = [];
+      const theme = raw.theme === 'light' || raw.theme === 'dark' ? raw.theme : undefined;
+      if (theme) summaryLines.push(`主题外观：切换为${theme === 'dark' ? '深色模式' : '浅色模式'}`);
+
+      const mobileDockMode =
+        raw.mobileDockMode === 'split' ||
+        raw.mobileDockMode === 'google-fab' ||
+        raw.mobileDockMode === 'unified'
+          ? raw.mobileDockMode
+          : undefined;
+      if (mobileDockMode) {
+        const labelMap = {
+          split: '分离双胶囊',
+          'google-fab': 'Google 悬浮球',
+          unified: '一体四格',
+        };
+        summaryLines.push(`手机底栏方案：${labelMap[mobileDockMode]}`);
+      }
+
+      const appIcon =
+        raw.appIcon === 'porcelain' ||
+        raw.appIcon === 'sapphire' ||
+        raw.appIcon === 'midnight' ||
+        raw.appIcon === 'acrylic'
+          ? raw.appIcon
+          : undefined;
+      if (appIcon) {
+        const iconMap = {
+          porcelain: '02 悬浮磨砂白瓷',
+          sapphire: '01 液态玻璃蓝宝石',
+          midnight: '03 深空磨砂钛蓝',
+          acrylic: '04 立体叠层卡片',
+        };
+        summaryLines.push(`应用图标：${iconMap[appIcon]}`);
+      }
+
+      const uiSoundEnabled =
+        typeof raw.uiSoundEnabled === 'boolean' ? raw.uiSoundEnabled : undefined;
+      if (uiSoundEnabled !== undefined) {
+        summaryLines.push(`交互音效：${uiSoundEnabled ? '开启' : '静音'}`);
+      }
+
+      if (summaryLines.length === 0) continue;
+
+      out.push({
+        id: generateId(),
+        kind: 'update_app_preference',
+        theme,
+        mobileDockMode,
+        appIcon,
+        uiSoundEnabled,
+        summaryLines,
+        status: 'pending',
+      });
     }
   }
 
+  void COURSE_COLORS;
   return out;
 }
 
@@ -880,21 +1504,77 @@ export function buildUpcomingCalendarContextForAi(
   }
 
   if (data.courses.length > 0) {
-    lines.push('\n【全部课程索引（用于跨周/永久调课匹配 courseId）】');
+    lines.push('\n【全部课程索引（用于调课/修改课程/删课匹配 courseId）】');
     for (const c of data.courses) {
       const wd = WEEKDAY_NAMES_MON[(c.dayOfWeek - 1) % 7];
       const wLabel =
         c.weeks && c.weeks.length > 0
           ? `${c.weeks.join(',')}周`
           : `${c.startWeek}-${c.endWeek}周${c.weekType === 'odd' ? '(单)' : c.weekType === 'even' ? '(双)' : ''}`;
+      const customClock = c.startTime && c.endTime ? ` | 自定义时间:${c.startTime}-${c.endTime}` : '';
       lines.push(
-        `- courseId="${c.id}" | 《${c.name}》 | ${wd} 第${c.startPeriod}-${c.endPeriod}节 | ${wLabel} | 教室:${c.location || '未填'} | 老师:${c.teacher || '未填'}`,
+        `- courseId="${c.id}" | 《${c.name}》 | ${wd} 第${c.startPeriod}-${c.endPeriod}节 | ${wLabel} | 教室:"${c.location || ''}" | 老师:"${c.teacher || ''}"${customClock}${c.notes ? ` | 备注:"${c.notes.slice(0, 60)}"` : ''}`,
       );
     }
   }
 
+  const listNameById = new Map(data.lists.map((l) => [l.id, l.name]));
+  const subsByTask = new Map<string, typeof data.subtasks>();
+  for (const s of data.subtasks) {
+    const arr = subsByTask.get(s.taskId) || [];
+    arr.push(s);
+    subsByTask.set(s.taskId, arr);
+  }
+
+  const activeTasks = [...data.tasks]
+    .filter((t) => !t.isCompleted)
+    .sort((a, b) => (a.startDate || a.dueDate || '9999-99-99').localeCompare(b.startDate || b.dueDate || '9999-99-99'));
+  const recentCompleted = [...data.tasks]
+    .filter((t) => t.isCompleted)
+    .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+    .slice(0, 30);
+
+  const formatTaskIndexLine = (t: TaskItem): string => {
+    const timeStr =
+      t.startDate && t.dueDate
+        ? `限时窗口 ${t.startDate}${t.startTime ? ' ' + t.startTime : ''} ~ ${t.dueDate}${t.dueTime ? ' ' + t.dueTime : ''}`
+        : t.dueDate
+          ? `${t.dueDate}${t.dueTime ? ' ' + t.dueTime : ''}`
+          : '无日期';
+    const subs = subsByTask.get(t.id) || [];
+    const subStr =
+      subs.length > 0
+        ? ` | 子任务:[${subs.map((s) => `${s.isCompleted ? '✓' : '○'}"${s.title}"(id="${s.id}")`).join(', ')}]`
+        : '';
+    return `- taskId="${t.id}" | [${t.isCompleted ? '已完成' : '未完成'}${t.isStarred ? ',★' : ''}] 标题:"${t.title}" | 列表:"${listNameById.get(t.listId) || '默认'}"(listId="${t.listId}") | 时间:${timeStr} | 地点:"${t.location || ''}" | 标签:[${(t.tags || []).join(',')}] | 重复:${t.repeatRule}${t.notes ? ` | 备注:"${t.notes.slice(0, 80)}"` : ''}${subStr}`;
+  };
+
+  lines.push(`\n【全部未完成任务与考试完整索引（共 ${activeTasks.length} 条，包含远期考试与全部日程；修改/完成/删除必须复制真实 taskId）】`);
+  if (activeTasks.length === 0) {
+    lines.push('- 无未完成任务');
+  } else {
+    for (const t of activeTasks.slice(0, 150)) {
+      lines.push(formatTaskIndexLine(t));
+    }
+  }
+
+  if (recentCompleted.length > 0) {
+    lines.push(`\n【最近已完成任务/考试索引（最近 ${recentCompleted.length} 条，可用于恢复未完成或修改信息）】`);
+    for (const t of recentCompleted) {
+      lines.push(formatTaskIndexLine(t));
+    }
+  }
+
+  lines.push('\n【全部任务列表索引（listId）】');
+  for (const l of data.lists) {
+    lines.push(`- listId="${l.id}" | 名称:"${l.name}" | 颜色:${l.color}${l.isDefault ? ' (默认)' : ''}`);
+  }
+
+  const periodsStr = (settings.periods.length > 0 ? settings.periods : DEFAULT_PERIODS)
+    .map((p) => `第${p.period}节(${p.start}-${p.end})`)
+    .join(' ');
   lines.push(
-    `\n【任务列表名称】${data.lists.map((l) => l.name).join('、')}（考试类会自动归入「考试安排」）`,
+    `\n【学期与作息配置】学期:"${settings.semesterName}" | 第1周周一:${settings.semesterStartDate} | 总周数:${settings.totalWeeks} | 作息:${periodsStr}`,
   );
 
   return lines.join('\n');

@@ -3,23 +3,27 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  Bell,
   BookOpen,
   CalendarClock,
+  CalendarCog,
   Check,
   CheckCircle2,
   CloudDownload,
   Eye,
   EyeOff,
   FileSpreadsheet,
+  Folder,
   GraduationCap,
   KeyRound,
   ListPlus,
   MapPin,
+  Palette,
   Paperclip,
+  Pencil,
   RefreshCw,
   Send,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
@@ -52,19 +56,29 @@ import {
   checkRescheduleConflicts,
 } from '../utils/aiActions';
 import { generateId, nowIso } from '../utils/id';
+import type { MobileDockMode } from '../utils/dockMode';
+import { APP_VERSION } from '../utils/version';
+import type { AiTransitionPhase } from './AiTransitionOverlay';
+import { DockModePicker } from './DockModePicker';
+import { GeminiStarIcon } from './GeminiStarIcon';
 
 interface AiAssistantDrawerProps {
   open: boolean;
+  transitionPhase?: AiTransitionPhase;
   initialTab?: 'chat' | 'config';
   data: AppDataSnapshot;
   aiConfig: AiConfig;
-  onUpdateAiConfig: (next: AiConfig) => void;
+  cloudUserEmail?: string | null;
+  mobileDockMode: MobileDockMode;
+  onChangeMobileDockMode: (mode: MobileDockMode) => void;
+  onUpdateAiConfig: (next: AiConfig) => Promise<{ synced: boolean; error?: string }>;
   onRefreshNextPlan: () => Promise<void>;
   onExecuteReschedule: (action: AiRescheduleCourseAction) => boolean;
   onExecuteCreateTask: (action: AiCreateTaskAction) => boolean;
   onExecuteCreateTasksBatch: (actions: AiCreateTaskAction[]) => boolean;
   onExecuteBatchExams: (action: AiBatchExamsAction) => boolean;
   onExecuteBatchCourses: (action: AiBatchCoursesAction) => boolean;
+  onExecuteAction: (action: AiAssistantAction) => boolean;
   onClose: () => void;
 }
 
@@ -87,9 +101,13 @@ function renderSimpleBold(text: string): React.ReactNode {
 
 export function AiAssistantDrawer({
   open,
+  transitionPhase = 'open',
   initialTab = 'chat',
   data,
   aiConfig,
+  cloudUserEmail,
+  mobileDockMode,
+  onChangeMobileDockMode,
   onUpdateAiConfig,
   onRefreshNextPlan,
   onExecuteReschedule,
@@ -97,6 +115,7 @@ export function AiAssistantDrawer({
   onExecuteCreateTasksBatch,
   onExecuteBatchExams,
   onExecuteBatchCourses,
+  onExecuteAction,
   onClose,
 }: AiAssistantDrawerProps) {
   const [tab, setTab] = useState<'chat' | 'config'>(initialTab);
@@ -359,18 +378,40 @@ export function AiAssistantDrawer({
     }
   };
 
-  const handleSaveConfig = () => {
-    onUpdateAiConfig(draftConfig);
-    setConfigFeedback({ type: 'success', text: 'AI 模型与密钥配置已保存在本地。' });
+  const handleSaveConfig = async () => {
+    const res = await onUpdateAiConfig(draftConfig);
+    if (cloudUserEmail) {
+      if (res.synced) {
+        setConfigFeedback({
+          type: 'success',
+          text: `已保存并同步到云端账号（${cloudUserEmail}），同账号的手机与电脑将自动生效。`,
+        });
+      } else {
+        setConfigFeedback({
+          type: 'error',
+          text: `已保存在本机，但云端同步失败：${res.error || '请检查网络连接后重新点击保存'}`,
+        });
+      }
+    } else {
+      setConfigFeedback({
+        type: 'success',
+        text: 'AI 配置已保存在本机（当前未登录云端账号；在手机和电脑登录同一邮箱后即可自动多端同步）。',
+      });
+    }
   };
 
   const handleTest = async () => {
-    onUpdateAiConfig(draftConfig);
+    const saveRes = await onUpdateAiConfig(draftConfig);
     setTesting(true);
     setConfigFeedback(null);
     try {
       const res = await testAiConnection(draftConfig);
-      setConfigFeedback({ type: 'success', text: `连接测试通过！模型回复：${res}` });
+      const syncHint = cloudUserEmail
+        ? saveRes.synced
+          ? `（已同步至云端账号 ${cloudUserEmail}）`
+          : `（本机已保存，云端同步失败：${saveRes.error || '网络异常'}）`
+        : '（未登录云端账号，仅本机保存）';
+      setConfigFeedback({ type: 'success', text: `连接测试通过！模型回复：${res}${syncHint}` });
       await onRefreshNextPlan();
     } catch (err) {
       setConfigFeedback({
@@ -380,19 +421,6 @@ export function AiAssistantDrawer({
     } finally {
       setTesting(false);
     }
-  };
-
-  const toggleNotify = async (checked: boolean) => {
-    if (checked && typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
-      const perm = await Notification.requestPermission();
-      if (perm !== 'granted') {
-        setConfigFeedback({ type: 'error', text: '浏览器未授予通知权限，无法开启系统弹窗提醒。' });
-        return;
-      }
-    }
-    const next = { ...draftConfig, browserNotifyEnabled: checked };
-    setDraftConfig(next);
-    onUpdateAiConfig(next);
   };
 
   const updateMessageAction = (
@@ -414,16 +442,7 @@ export function AiAssistantDrawer({
 
   const handleConfirmAction = (msgId: string, act: AiAssistantAction) => {
     if (act.status !== 'pending') return;
-    let ok = false;
-    if (act.kind === 'reschedule_course') {
-      ok = onExecuteReschedule(act);
-    } else if (act.kind === 'create_task') {
-      ok = onExecuteCreateTask(act);
-    } else if (act.kind === 'batch_import_exams') {
-      ok = onExecuteBatchExams(act);
-    } else if (act.kind === 'batch_import_courses') {
-      ok = onExecuteBatchCourses(act);
-    }
+    const ok = onExecuteAction(act);
     if (ok) {
       updateMessageAction(msgId, act.id, (a) => ({ ...a, status: 'executed' }));
     }
@@ -433,11 +452,29 @@ export function AiAssistantDrawer({
     updateMessageAction(msgId, actionId, (a) => ({ ...a, status: 'dismissed' }));
   };
 
-  const handleConfirmAllCreateTasks = (msgId: string, pendingTasks: AiCreateTaskAction[]) => {
-    if (pendingTasks.length === 0) return;
-    const ok = onExecuteCreateTasksBatch(pendingTasks);
-    if (ok) {
-      const idSet = new Set(pendingTasks.map((a) => a.id));
+  const handleConfirmAllPendingActions = (msgId: string, pendingList: AiAssistantAction[]) => {
+    if (pendingList.length === 0) return;
+    const createTasks = pendingList.filter(
+      (a): a is AiCreateTaskAction => a.kind === 'create_task',
+    );
+    const others = pendingList.filter((a) => a.kind !== 'create_task');
+    const executedIds = new Set<string>();
+
+    if (createTasks.length >= 2) {
+      if (onExecuteCreateTasksBatch(createTasks)) {
+        for (const t of createTasks) executedIds.add(t.id);
+      }
+    } else {
+      for (const t of createTasks) {
+        if (onExecuteCreateTask(t)) executedIds.add(t.id);
+      }
+    }
+
+    for (const act of others) {
+      if (onExecuteAction(act)) executedIds.add(act.id);
+    }
+
+    if (executedIds.size > 0) {
       setMessages((prev) =>
         prev.map((m) =>
           m.id !== msgId || !m.actions
@@ -445,7 +482,7 @@ export function AiAssistantDrawer({
             : {
                 ...m,
                 actions: m.actions.map((a) =>
-                  idSet.has(a.id) ? { ...a, status: 'executed' } : a,
+                  executedIds.has(a.id) ? { ...a, status: 'executed' } : a,
                 ),
               },
         ),
@@ -453,9 +490,9 @@ export function AiAssistantDrawer({
     }
   };
 
-  const handleDismissAllCreateTasks = (msgId: string, pendingTasks: AiCreateTaskAction[]) => {
-    if (pendingTasks.length === 0) return;
-    const idSet = new Set(pendingTasks.map((a) => a.id));
+  const handleDismissAllPendingActions = (msgId: string, pendingList: AiAssistantAction[]) => {
+    if (pendingList.length === 0) return;
+    const idSet = new Set(pendingList.map((a) => a.id));
     setMessages((prev) =>
       prev.map((m) =>
         m.id !== msgId || !m.actions
@@ -470,6 +507,10 @@ export function AiAssistantDrawer({
     );
   };
 
+  void onExecuteReschedule;
+  void onExecuteBatchExams;
+  void onExecuteBatchCourses;
+
   const fillPromptDraft = (template: string) => {
     setQuestion(template);
     setTimeout(() => chatInputRef.current?.focus(), 20);
@@ -478,9 +519,14 @@ export function AiAssistantDrawer({
   const apiReady = hasAiApiKey(aiConfig);
 
   return (
-    <div className="modal-backdrop ai-drawer-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
+    <div
+      className={`modal-backdrop ai-drawer-backdrop ai-transition-${transitionPhase}`}
+      role="dialog"
+      aria-modal="true"
+      onClick={onClose}
+    >
       <aside
-        className={`ai-drawer ${isDraggingFile ? 'dragging-file' : ''}`}
+        className={`ai-drawer ai-transition-${transitionPhase} ${isDraggingFile ? 'dragging-file' : ''}`}
         onClick={(e) => e.stopPropagation()}
         onPaste={handlePaste}
         onDragOver={(e) => {
@@ -516,7 +562,7 @@ export function AiAssistantDrawer({
               </>
             ) : (
               <>
-                <Sparkles size={16} color="var(--primary)" style={{ flexShrink: 0 }} />
+                <GeminiStarIcon size={17} variant="gemini" style={{ flexShrink: 0 }} />
                 <span>AI 助手</span>
                 {apiReady && quickChatModels.length > 0 ? (
                   <select
@@ -591,11 +637,11 @@ export function AiAssistantDrawer({
                 <div className="ai-gemini-empty">
                   <div className="ai-gemini-hero">
                     <div className="ai-gemini-orb">
-                      <Sparkles size={20} />
+                      <GeminiStarIcon size={22} variant="gemini" />
                     </div>
                     <h3 className="ai-gemini-title">有什么可以帮你？</h3>
                     <p className="ai-gemini-sub">
-                      可直接拖入课表 / 考试表识别导入，或用自然语言调课、记任务。
+                      一句话增删改任务、改考场、调课、管列表或切换外观，也支持直接传文件识图导入。
                     </p>
                   </div>
 
@@ -708,16 +754,21 @@ export function AiAssistantDrawer({
                     <div className="ai-bubble-text">{renderSimpleBold(m.content)}</div>
 
                     {m.role === 'assistant' && m.actions && m.actions.length > 0 && (() => {
-                      const pendingCreateTasks = m.actions.filter(
-                        (a): a is AiCreateTaskAction =>
-                          a.kind === 'create_task' && a.status === 'pending',
+                      const pendingActions = m.actions.filter(
+                        (a) =>
+                          a.status === 'pending' &&
+                          a.kind !== 'batch_import_exams' &&
+                          a.kind !== 'batch_import_courses',
                       );
+                      const allCreate =
+                        pendingActions.length > 0 &&
+                        pendingActions.every((a) => a.kind === 'create_task');
                       return (
                       <div className="ai-action-list">
-                        {pendingCreateTasks.length >= 2 && (
+                        {pendingActions.length >= 2 && (
                           <div className="ai-action-batch-bar">
                             <span className="ai-action-batch-count">
-                              共 {pendingCreateTasks.length} 项待导入
+                              共 {pendingActions.length} 项待执行
                             </span>
                             <div className="ai-action-batch-btns">
                               <button
@@ -725,7 +776,7 @@ export function AiAssistantDrawer({
                                 className="btn-text"
                                 style={{ height: 28, fontSize: 12, padding: '0 8px' }}
                                 onClick={() =>
-                                  handleDismissAllCreateTasks(m.id, pendingCreateTasks)
+                                  handleDismissAllPendingActions(m.id, pendingActions)
                                 }
                               >
                                 全部取消
@@ -735,11 +786,11 @@ export function AiAssistantDrawer({
                                 className="btn-primary"
                                 style={{ height: 28, fontSize: 12, padding: '0 12px' }}
                                 onClick={() =>
-                                  handleConfirmAllCreateTasks(m.id, pendingCreateTasks)
+                                  handleConfirmAllPendingActions(m.id, pendingActions)
                                 }
                               >
                                 <Check size={13} />
-                                一键全部导入
+                                {allCreate ? '一键全部导入' : '一键全部执行'}
                               </button>
                             </div>
                           </div>
@@ -1224,6 +1275,361 @@ export function AiAssistantDrawer({
                             );
                           }
 
+                          if (act.kind === 'update_task') {
+                            return (
+                              <div key={act.id} className={`ai-action-card ${act.status}`}>
+                                <div className="ai-action-head">
+                                  <span className="ai-action-tag edit">
+                                    <Pencil size={12} />
+                                    修改任务 / 考试
+                                  </span>
+                                  <strong className="ai-action-title">{act.originalTitle}</strong>
+                                </div>
+                                <ul className="ai-diff-list">
+                                  {act.summaryLines.map((line, i) => (
+                                    <li key={i}>{line}</li>
+                                  ))}
+                                </ul>
+                                <div className="ai-action-foot">
+                                  {act.status === 'executed' ? (
+                                    <span className="ai-action-done">
+                                      <CheckCircle2 size={13} />
+                                      已更新并同步
+                                    </span>
+                                  ) : act.status === 'dismissed' ? (
+                                    <span className="ai-action-dismissed">已取消</span>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn-text"
+                                        style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                                        onClick={() => handleDismissAction(m.id, act.id)}
+                                      >
+                                        取消
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn-primary"
+                                        style={{ height: 28, fontSize: 12, padding: '0 12px' }}
+                                        onClick={() => handleConfirmAction(m.id, act)}
+                                      >
+                                        <Check size={13} />
+                                        确认修改
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          if (act.kind === 'delete_task') {
+                            return (
+                              <div key={act.id} className={`ai-action-card ${act.status}`}>
+                                <div className="ai-action-head">
+                                  <span className="ai-action-tag danger">
+                                    <Trash2 size={12} />
+                                    删除任务 / 考试
+                                  </span>
+                                  <strong className="ai-action-title">{act.taskTitle}</strong>
+                                </div>
+                                {act.detailHint && (
+                                  <div className="ai-action-notes">{act.detailHint}</div>
+                                )}
+                                <div className="ai-action-foot">
+                                  {act.status === 'executed' ? (
+                                    <span className="ai-action-done">
+                                      <CheckCircle2 size={13} />
+                                      已删除
+                                    </span>
+                                  ) : act.status === 'dismissed' ? (
+                                    <span className="ai-action-dismissed">已取消</span>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn-text"
+                                        style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                                        onClick={() => handleDismissAction(m.id, act.id)}
+                                      >
+                                        保留
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn-primary btn-danger-fill"
+                                        style={{ height: 28, fontSize: 12, padding: '0 12px' }}
+                                        onClick={() => handleConfirmAction(m.id, act)}
+                                      >
+                                        <Trash2 size={12} />
+                                        确认删除
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          if (act.kind === 'update_course') {
+                            return (
+                              <div key={act.id} className={`ai-action-card ${act.status}`}>
+                                <div className="ai-action-head">
+                                  <span className="ai-action-tag edit">
+                                    <BookOpen size={12} />
+                                    修改课程信息
+                                  </span>
+                                  <strong className="ai-action-title">《{act.originalName}》</strong>
+                                </div>
+                                <ul className="ai-diff-list">
+                                  {act.summaryLines.map((line, i) => (
+                                    <li key={i}>{line}</li>
+                                  ))}
+                                </ul>
+                                <div className="ai-action-foot">
+                                  {act.status === 'executed' ? (
+                                    <span className="ai-action-done">
+                                      <CheckCircle2 size={13} />
+                                      已更新课表
+                                    </span>
+                                  ) : act.status === 'dismissed' ? (
+                                    <span className="ai-action-dismissed">已取消</span>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn-text"
+                                        style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                                        onClick={() => handleDismissAction(m.id, act.id)}
+                                      >
+                                        取消
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn-primary"
+                                        style={{ height: 28, fontSize: 12, padding: '0 12px' }}
+                                        onClick={() => handleConfirmAction(m.id, act)}
+                                      >
+                                        <Check size={13} />
+                                        确认修改
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          if (act.kind === 'delete_course') {
+                            return (
+                              <div key={act.id} className={`ai-action-card ${act.status}`}>
+                                <div className="ai-action-head">
+                                  <span className="ai-action-tag danger">
+                                    <Trash2 size={12} />
+                                    {act.mode === 'remove_weeks' ? '删指定周课程' : '删除整门课程'}
+                                  </span>
+                                  <strong className="ai-action-title">《{act.courseName}》</strong>
+                                </div>
+                                <div className="ai-action-notes">
+                                  {act.detailHint}
+                                  {act.mode === 'remove_weeks' && act.removeWeeks
+                                    ? ` · 仅移出第 ${act.removeWeeks.join(', ')} 周`
+                                    : ''}
+                                </div>
+                                <div className="ai-action-foot">
+                                  {act.status === 'executed' ? (
+                                    <span className="ai-action-done">
+                                      <CheckCircle2 size={13} />
+                                      已执行删除
+                                    </span>
+                                  ) : act.status === 'dismissed' ? (
+                                    <span className="ai-action-dismissed">已取消</span>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn-text"
+                                        style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                                        onClick={() => handleDismissAction(m.id, act.id)}
+                                      >
+                                        保留
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn-primary btn-danger-fill"
+                                        style={{ height: 28, fontSize: 12, padding: '0 12px' }}
+                                        onClick={() => handleConfirmAction(m.id, act)}
+                                      >
+                                        <Trash2 size={12} />
+                                        确认删除
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          if (act.kind === 'manage_list') {
+                            const opLabel =
+                              act.operation === 'create'
+                                ? '新建列表'
+                                : act.operation === 'delete'
+                                  ? '删除列表'
+                                  : '修改列表';
+                            return (
+                              <div key={act.id} className={`ai-action-card ${act.status}`}>
+                                <div className="ai-action-head">
+                                  <span
+                                    className={`ai-action-tag ${
+                                      act.operation === 'delete' ? 'danger' : 'edit'
+                                    }`}
+                                  >
+                                    <Folder size={12} />
+                                    {opLabel}
+                                  </span>
+                                  <strong className="ai-action-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                    {act.color && (
+                                      <span
+                                        className="list-dot"
+                                        style={{ width: 9, height: 9, background: act.color }}
+                                      />
+                                    )}
+                                    {act.operation === 'update' && act.originalName && act.name && act.originalName !== act.name
+                                      ? `${act.originalName} → ${act.name}`
+                                      : act.name || act.originalName}
+                                  </strong>
+                                </div>
+                                <div className="ai-action-foot">
+                                  {act.status === 'executed' ? (
+                                    <span className="ai-action-done">
+                                      <CheckCircle2 size={13} />
+                                      已完成列表操作
+                                    </span>
+                                  ) : act.status === 'dismissed' ? (
+                                    <span className="ai-action-dismissed">已取消</span>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn-text"
+                                        style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                                        onClick={() => handleDismissAction(m.id, act.id)}
+                                      >
+                                        取消
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`btn-primary ${act.operation === 'delete' ? 'btn-danger-fill' : ''}`}
+                                        style={{ height: 28, fontSize: 12, padding: '0 12px' }}
+                                        onClick={() => handleConfirmAction(m.id, act)}
+                                      >
+                                        <Check size={13} />
+                                        确认{opLabel}
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          if (act.kind === 'update_timetable_settings') {
+                            return (
+                              <div key={act.id} className={`ai-action-card ${act.status}`}>
+                                <div className="ai-action-head">
+                                  <span className="ai-action-tag pref">
+                                    <CalendarCog size={12} />
+                                    更新学期与作息设置
+                                  </span>
+                                </div>
+                                <ul className="ai-diff-list">
+                                  {act.summaryLines.map((line, i) => (
+                                    <li key={i}>{line}</li>
+                                  ))}
+                                </ul>
+                                <div className="ai-action-foot">
+                                  {act.status === 'executed' ? (
+                                    <span className="ai-action-done">
+                                      <CheckCircle2 size={13} />
+                                      已更新学期与作息
+                                    </span>
+                                  ) : act.status === 'dismissed' ? (
+                                    <span className="ai-action-dismissed">已取消</span>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn-text"
+                                        style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                                        onClick={() => handleDismissAction(m.id, act.id)}
+                                      >
+                                        取消
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn-primary"
+                                        style={{ height: 28, fontSize: 12, padding: '0 12px' }}
+                                        onClick={() => handleConfirmAction(m.id, act)}
+                                      >
+                                        <Check size={13} />
+                                        确认应用
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          if (act.kind === 'update_app_preference') {
+                            return (
+                              <div key={act.id} className={`ai-action-card ${act.status}`}>
+                                <div className="ai-action-head">
+                                  <span className="ai-action-tag pref">
+                                    <Palette size={12} />
+                                    修改外观与偏好
+                                  </span>
+                                </div>
+                                <ul className="ai-diff-list">
+                                  {act.summaryLines.map((line, i) => (
+                                    <li key={i}>{line}</li>
+                                  ))}
+                                </ul>
+                                <div className="ai-action-foot">
+                                  {act.status === 'executed' ? (
+                                    <span className="ai-action-done">
+                                      <CheckCircle2 size={13} />
+                                      已应用设置
+                                    </span>
+                                  ) : act.status === 'dismissed' ? (
+                                    <span className="ai-action-dismissed">已取消</span>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn-text"
+                                        style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                                        onClick={() => handleDismissAction(m.id, act.id)}
+                                      >
+                                        取消
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn-primary"
+                                        style={{ height: 28, fontSize: 12, padding: '0 12px' }}
+                                        onClick={() => handleConfirmAction(m.id, act)}
+                                      >
+                                        <Check size={13} />
+                                        立即应用
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+
                           // Create task / exam card
                           const taskConflict =
                             act.status === 'pending'
@@ -1498,12 +1904,14 @@ export function AiAssistantDrawer({
           </>
         ) : (
           <div className="detail-body">
-            <div className="info-banner">
+            <div className={`info-banner ${cloudUserEmail ? 'success' : ''}`}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, marginBottom: 2 }}>
                 <KeyRound size={14} />
-                安全说明
+                {cloudUserEmail ? `云同步账号：${cloudUserEmail}` : '当前未登录云端账号（仅本机生效）'}
               </div>
-              API 密钥仅保存在你当前浏览器的本地存储中，直连你选择的模型服务商，不会上传到任何第三方中转。
+              {cloudUserEmail
+                ? '点击下方「保存配置」后，密钥会按账号隔离同步到同一邮箱登录的手机与电脑端；所有模型请求仍由客户端直连服务商，不经过第三方中转。'
+                : '密钥目前仅保存在本机。在电脑和手机右上角头像处登录同一个邮箱账号，即可自动互通 API 配置。'}
             </div>
 
             {configFeedback && (
@@ -1630,20 +2038,25 @@ export function AiAssistantDrawer({
               />
             </label>
 
-            <label className="toggle-row">
-              <span>
-                <div style={{ fontWeight: 500, display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <Bell size={14} />
-                  课前 15 分钟 / 日程前 10 分钟浏览器通知
-                </div>
-                <div className="view-subtitle">网页打开期间自动弹出上课教室和待办提醒</div>
-              </span>
-              <input
-                type="checkbox"
-                checked={draftConfig.browserNotifyEnabled}
-                onChange={(e) => toggleNotify(e.target.checked)}
+            <div className="nav-divider" style={{ margin: '4px 0' }} />
+
+            <div className="detail-field">
+              <div
+                className="detail-label"
+                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <SlidersHorizontal size={13} color="var(--primary)" />
+                  手机端底栏与 AI 入口方案
+                </span>
+                <span className="version-tag-pill">v{APP_VERSION}</span>
+              </div>
+              <DockModePicker
+                compact
+                value={mobileDockMode}
+                onChange={onChangeMobileDockMode}
               />
-            </label>
+            </div>
           </div>
         )}
       </aside>

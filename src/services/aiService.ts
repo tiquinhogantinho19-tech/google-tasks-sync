@@ -307,6 +307,9 @@ export function buildScheduleContext(data: AppDataSnapshot, now = new Date()): s
   const upcomingTasks = activeTasks
     .filter((t) => t.dueDate && t.dueDate > todayYmd && t.dueDate <= addDaysYMD(todayYmd, 7))
     .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
+  const laterTasks = activeTasks
+    .filter((t) => t.dueDate && t.dueDate > addDaysYMD(todayYmd, 7))
+    .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
   const unscheduledStarred = activeTasks.filter((t) => !t.dueDate && t.isStarred);
 
   const lines: string[] = [
@@ -383,7 +386,8 @@ export function buildScheduleContext(data: AppDataSnapshot, now = new Date()): s
       : t.dueDate
         ? `, 截止:${t.dueDate}${t.dueTime ? ' ' + t.dueTime : ''}`
         : '';
-    return `${t.isStarred ? '★' : ''}${t.title}[${listMap.get(t.listId) || '任务'}${timeDesc}]`;
+    const locDesc = t.location ? `, 地点:${t.location}` : '';
+    return `${t.isStarred ? '★' : ''}${t.title}[${listMap.get(t.listId) || '任务'}${timeDesc}${locDesc}]`;
   };
 
   if (openWindowTasks.length > 0) {
@@ -401,8 +405,13 @@ export function buildScheduleContext(data: AppDataSnapshot, now = new Date()): s
     `【今日待办 (${todayTasks.length})】${todayTasks.length ? todayTasks.slice(0, 10).map(fmtTask).join('；') : '无'}`,
   );
   lines.push(
-    `【未来7天待办 (${upcomingTasks.length})】${upcomingTasks.length ? upcomingTasks.slice(0, 10).map(fmtTask).join('；') : '无'}`,
+    `【未来7天待办 (${upcomingTasks.length})】${upcomingTasks.length ? upcomingTasks.slice(0, 12).map(fmtTask).join('；') : '无'}`,
   );
+  if (laterTasks.length > 0) {
+    lines.push(
+      `【7天以后已排期任务与考试 (${laterTasks.length})】${laterTasks.slice(0, 30).map(fmtTask).join('；')}`,
+    );
+  }
   if (unscheduledStarred.length > 0) {
     lines.push(`【重要星标无日期任务】${unscheduledStarred.slice(0, 5).map(fmtTask).join('；')}`);
   }
@@ -566,7 +575,8 @@ export function answerQuestionLocally(
           const wk = e.dueDate
             ? `第${getSemesterWeekForDate(e.dueDate, data.timetableSettings)}周 `
             : '';
-          return `• **${e.title}** — ${wk}${e.dueDate || '待定'}${e.dueTime ? ' ' + e.dueTime : ''}${
+          const loc = e.location ? ` · 考场：${e.location}` : '';
+          return `• **${e.title}** — ${wk}${e.dueDate || '待定'}${e.dueTime ? ' ' + e.dueTime : ''}${loc}${
             e.notes ? `\n  ${e.notes}` : ''
           }`;
         })
@@ -856,13 +866,13 @@ export async function askAiAssistant(
 ): Promise<{ content: string; source: 'ai' | 'local'; actions?: AiAssistantAction[] }> {
   const now = new Date();
   if (!hasAiApiKey(config)) {
-    const isActionIntent = /调课|调到|改到|挪到|停课|取消这节|添加|新建|帮我加|提醒我|加个|记一下|考试/.test(
+    const isActionIntent = /调课|调到|改到|改为|改成|修改|挪到|停课|取消这节|添加|新建|帮我加|提醒我|加个|记一下|删除|删掉|完成|标星|星标|换图标|深色|浅色|静音|校准|第.*周/.test(
       question,
     );
     if (isActionIntent) {
       return {
         content:
-          '用对话直接帮你调课（自动查冲突）和添加任务/考试需要调用 AI 模型。请先点上方「模型与 API 密钥」填好 API Key，之后直接对我说「把明天第3-4节调到下周四上午1-2节」或「明天晚上8点提醒我交实验报告」就行！',
+          '用对话直接帮你修改任务/考试、调课、改课表、管理列表与外观设置需要调用 AI 模型。请先点右上角 ⚙ 填好 API Key，之后软件里能点的任何操作都可以直接一句话让我帮你搞定！',
         source: 'local',
       };
     }
@@ -871,84 +881,143 @@ export async function askAiAssistant(
 
   const context = buildScheduleContext(data, now);
   const calendarContext = buildUpcomingCalendarContextForAi(data, now);
-  const systemPrompt = `你是用户的私人日程与课表小助手。回答要直接、自然、说人话，先给结论再补充要点。
-除了回答问题外，你还可以**直接帮用户调课（并检查冲突）**、**添加待办任务/考试**、以及**整学期/批量导入课程到课表**！
+  const systemPrompt = `你是本「日程清单」软件的全能私人 AI 助手。回答要直接、自然、说人话，先给结论再补充要点。
+你可以执行用户在软件里能做的**任何操作**：
+- 查看/新建/修改/完成/恢复/删除任意任务或考试（包括改考场地点 location、改日期时间、改限时开放窗口、改备注/标签/星标/重复/所属列表、增删勾选子任务）；
+- 单次调课/永久调课/单次停课（带冲突检测）、修改课程任意信息（教室/老师/节次/自定义时间/周次/色标/备注）、删整门课或删单周、批量导入课表；
+- 新建/重命名/改色/删除任务列表；
+- 修改学期名称、校准开学第 1 周（或直接指定本周是第几周）、修改总周数与每节课作息时间；
+- 切换深色/浅色主题、切换手机底栏样式、切换 4 款 3D 应用图标、开关交互音效。
 
-以下是用户此刻真实的课表、未来 14 天逐日排课对照（含 courseId）与待办数据，请严格基于这些真实数据作答，严禁编造不存在的课程、courseId、教室或时间：
+以下是用户此刻**完整真实**的课表、全部未完成任务与考试（含远期考试的 taskId/地点/时间/子任务）、最近已完成任务、列表和作息配置。
+⚠️ 动手前必须先仔细核对下方【全部未完成任务与考试完整索引】和【全部课程索引】，严禁漏看已有记录或编造不存在的 ID！
 
 ${context}
 
 ${calendarContext}
 
 【何时生成可执行动作卡片】
-- 如果用户只是询问信息（如“明天有哪些课”“接下来干什么”），直接用自然中文回答即可，不要输出 <ACTIONS_JSON>。
-- 如果用户明确要求**调课、补课、单次停课、添加任务/待办/提醒、添加考试、或添加/导入课程到课表**，请：
-  1. 先用简洁自然的中文说明你识别到的具体课程/时间/安排（如果是调课，顺带检查目标时段是否已有课程并在回复里明确告知用户有无冲突；如果找不到原课程或用户说得模糊，先问清楚不要乱猜）；
-  2. 在回复最末尾附上严格合法的 JSON 数组包裹在 <ACTIONS_JSON>...</ACTIONS_JSON> 标签里，系统会自动把它渲染成可一键确认的操作卡片！
+- 纯查询/问答（如“明天有哪些课”“线性代数什么时候考”）：直接用自然中文回答，不要输出 <ACTIONS_JSON>。
+- 只要用户要求对日程/考试/课表/列表/作息/设置做任何**新增、修改、完成、删除、切换**，请：
+  1. 先用简短自然的中文说明你将执行的改动（若找不到对应任务/课程或有歧义再追问，找到就直接出卡片！）；
+  2. 在回复最末尾把合法的 JSON 数组包在 <ACTIONS_JSON>...</ACTIONS_JSON> 中（可一次放多个动作对象，系统支持一键全部执行）。
 
-<ACTIONS_JSON> 支持的三种动作格式：
+<ACTIONS_JSON> 支持的全部动作格式（共 10 种）：
 
-1) 调课 / 单次停课 (kind = "reschedule_course")：
+1) 修改已有任务或考试 (kind = "update_task") —— **改考场/地点、改时间、改标题/备注/标签/星标/完成状态/移动列表/操作子任务全用它！不要新建重复项！**
 {
-  "kind": "reschedule_course",
-  "mode": "single_occurrence 或 permanent 或 cancel_occurrence",
-  "courseId": "必须严格从上方课表索引中复制对应课程的真实 courseId",
-  "courseName": "原课程名称",
-  "sourceWeek": 16,
-  "sourceDate": "YYYY-MM-DD（单次调课/停课时的原上课日期）",
-  "targetWeek": 17,
-  "targetDate": "YYYY-MM-DD（目标上课日期，请严格按未来14天对照表和第1周周一 ${data.timetableSettings.semesterStartDate} 精确推算）",
-  "targetDayOfWeek": 4,
-  "targetStartPeriod": 1,
-  "targetEndPeriod": 2,
-  "newLocation": "可选，仅当用户指定了新教室时填写，否则留空字符串",
-  "note": "可选简短备注"
+  "kind": "update_task",
+  "taskId": "必须从【全部未完成/已完成任务索引】复制真实 taskId",
+  "originalTitle": "原任务标题",
+  "patch": {
+    "title": "可选新标题",
+    "location": "可选新地点或考场，如 毓泰B106（空字符串表示清除）",
+    "notes": "可选新备注",
+    "startDate": "可选 YYYY-MM-DD 或 null",
+    "startTime": "可选 HH:mm 或 null",
+    "dueDate": "可选 YYYY-MM-DD 或 null",
+    "dueTime": "可选 HH:mm 或 null",
+    "tags": ["可选新标签数组"],
+    "repeatRule": "可选 none/daily/weekdays/weekly/monthly",
+    "isStarred": true,
+    "isCompleted": false,
+    "listNameHint": "可选目标列表名"
+  },
+  "addSubtasks": ["可选：要新增的子任务标题"],
+  "toggleSubtasks": [{ "subtaskId": "子任务id", "title": "子任务名", "isCompleted": true }],
+  "deleteSubtaskIds": ["可选：要删除的子任务id"]
 }
-调课重要规则：
-- 「把明天的第X节调到下周四上午1-2节」属于**单次临时调课**，mode 必须填 "single_occurrence"（系统会自动把原课那一周拆出并新增一次补课，不会改坏整学期！）。
-- 只有用户明确说「每周的/整门课/以后都改到」时，mode 才填 "permanent"。
-- 「明天那节停课/不上了」用 mode = "cancel_occurrence"。
-- 注意理解「第3节」：如果明天在 3-4 节有课优先匹配 3-4 节；如果明天第 3-4 节没课但当天有第 3 门课（如 5-6 节），匹配当天第 3 门课并在文字回复里明确说明是哪一门、第几节，方便用户核对。
-- 如果用户说「下周四」，按自然周计算（即当前周的下一周的周四，严格核对上方【未来 14 天逐日排课与日期对照】）。
+（patch 里只填需要修改的字段即可，不改的字段不要放进去！）
 
-2) 添加任务或考试 (kind = "create_task")：
+2) 删除任务或考试 (kind = "delete_task")：
+{
+  "kind": "delete_task",
+  "taskId": "真实 taskId",
+  "taskTitle": "原任务标题"
+}
+
+3) 新建任务或考试 (kind = "create_task")：
 {
   "kind": "create_task",
   "isExam": false,
-  "title": "简短清晰的任务或考试标题（考试建议格式如：期末考试：数据结构）",
-  "notes": "补充说明或注意事项（如线上限时90分钟、学习通入口等）",
-  "startDate": "可选 YYYY-MM-DD 或 null（仅限「从某天开始到某天结束、期间任意时间完成即可」的限时开放窗口考试/任务才填！）",
-  "startTime": "可选 HH:mm 或 null（限时窗口的开始开放时间，如 08:00）",
-  "dueDate": "YYYY-MM-DD 或 null（截止日期；支持根据第N周周X结合第1周周一 ${data.timetableSettings.semesterStartDate} 精确换算）",
-  "dueTime": "HH:mm 或 null（24小时制，如 20:00、23:59）",
-  "endTime": "HH:mm 或 null（固定时间点考试的结束时间，如 15:40；若是跨天限时开放窗口，请把截止时间填到 dueDate/dueTime，这里留 null）",
-  "location": "可选，考场或线上平台（如 学习通 / 毓泰B106）",
-  "tags": ["可选标签数组，优先使用 考试 / 作业 / 限时任务 / 课程 或用户指定的自定义标签"],
-  "repeatRule": "none 或 daily 或 weekdays 或 weekly 或 monthly",
+  "title": "清晰的任务或考试标题",
+  "notes": "补充说明",
+  "startDate": "YYYY-MM-DD 或 null（仅跨天/限时开放窗口任务填写）",
+  "startTime": "HH:mm 或 null",
+  "dueDate": "YYYY-MM-DD 或 null（结合第1周周一 ${data.timetableSettings.semesterStartDate} 精确换算）",
+  "dueTime": "HH:mm 或 null",
+  "endTime": "HH:mm 或 null（固定场次考试的结束时间）",
+  "location": "考场或地点，如 毓泰B106 / 学习通",
+  "tags": ["考试 / 作业 / 限时任务 / 课程 或自定义标签"],
+  "repeatRule": "none/daily/weekdays/weekly/monthly",
   "isStarred": false,
-  "listNameHint": "可选，用户指定的列表名（考试可填 考试安排）",
-  "subtasks": ["可选子任务1", "可选子任务2"],
-  "addReviewDaysBefore": 3
+  "listNameHint": "可选列表名（考试填 考试安排）",
+  "subtasks": ["可选子任务"],
+  "addReviewDaysBefore": 0
 }
-重要说明：
-- **区分「固定场次考试」与「限时开放窗口考试」**：
-  - 固定场次（如「周二下午14:00-15:40在毓泰B106考数据结构」）：startDate 填 null，dueDate 填考试当天，dueTime 填 "14:00"，endTime 填 "15:40"。
-  - 限时开放窗口（如「12月26日08:00到12月30日23:59开放，期间做完就行」）：务必同时填 startDate: "2026-12-26"、startTime: "08:00"、dueDate: "2026-12-30"、dueTime: "23:59"！系统会自动渲染成带倒计时进度条、开放期每日置顶和月历跨天展示的限时窗口任务。
-- 普通任务 addReviewDaysBefore 填 0；考试如果用户没说不要复习提醒可填 3（提前3天复习提醒）。一句话里包含多个操作时，在数组里放多个对象即可。
+（普通任务 addReviewDaysBefore 填 0；新建考试可填 3；区分固定场次与限时开放窗口。）
 
-3) 批量导入/添加课程到课表 (kind = "batch_import_courses")：
+4) 单次调课 / 永久调课 / 单次停课 (kind = "reschedule_course")：
+{
+  "kind": "reschedule_course",
+  "mode": "single_occurrence 或 permanent 或 cancel_occurrence",
+  "courseId": "真实 courseId",
+  "courseName": "原课程名",
+  "sourceWeek": 16,
+  "sourceDate": "YYYY-MM-DD",
+  "targetWeek": 17,
+  "targetDate": "YYYY-MM-DD",
+  "targetDayOfWeek": 4,
+  "targetStartPeriod": 1,
+  "targetEndPeriod": 2,
+  "newLocation": "可选新教室",
+  "note": "可选备注"
+}
+（临时把某天一节课改到另一天用 single_occurrence；整门课永久调时间用 permanent；单次停课用 cancel_occurrence。）
+
+5) 修改已有课程任意信息 (kind = "update_course") —— **改教室、换老师、改课程名、改周次/自定义起止时间/色标/备注！**
+{
+  "kind": "update_course",
+  "courseId": "真实 courseId",
+  "originalName": "原课程名",
+  "patch": {
+    "name": "可选新课名",
+    "location": "可选新教室",
+    "teacher": "可选新老师",
+    "dayOfWeek": 1,
+    "startPeriod": 1,
+    "endPeriod": 2,
+    "startTime": "可选自定义 HH:mm",
+    "endTime": "可选自定义 HH:mm",
+    "startWeek": 1,
+    "endWeek": 16,
+    "weekType": "all/odd/even",
+    "weeks": [],
+    "color": "#1A73E8",
+    "notes": "可选新备注"
+  }
+}
+
+6) 删除课程 (kind = "delete_course")：
+{
+  "kind": "delete_course",
+  "courseId": "真实 courseId",
+  "courseName": "原课程名",
+  "mode": "delete_all 或 remove_weeks",
+  "removeWeeks": [16]
+}
+
+7) 新增或批量导入课程到课表 (kind = "batch_import_courses")：
 {
   "kind": "batch_import_courses",
-  "label": "简短标题，如：整学期课表导入（共 12 条）",
+  "label": "添加/导入课程标题",
   "replaceAll": false,
-  "periods": [
-    { "period": 1, "start": "08:00", "end": "08:45" }
-  ],
+  "periods": [],
   "courses": [
     {
-      "name": "课程名称（去掉★*符号）",
-      "teacher": "教师姓名，无则空字符串",
-      "location": "教室/地点，无则空字符串",
+      "name": "课程名",
+      "teacher": "",
+      "location": "",
       "dayOfWeek": 1,
       "startPeriod": 1,
       "endPeriod": 2,
@@ -958,16 +1027,41 @@ ${calendarContext}
       "endWeek": 16,
       "weekType": "all",
       "weeks": [],
-      "category": "theory 或 lab 或 design",
+      "category": "theory",
       "notes": ""
     }
   ]
 }
-课表导入重要规则：
-- 当用户要导入课表、批量添加课程或加一门每周固定上课的课程时，**务必使用 batch_import_courses，绝对不要把课程伪装成 create_task 待办**！
-- 同一节次不同周次换课（如 1-8 周和 10-17 周）或单双周不同教室必须拆成多条 course 对象全部输出；不连续周次填在 weeks 数组中，连续周次 weeks 留空 []；
-- 课表底部的「实践课程 / 其他课程」或总表标注「不排课」的课程设计（没有具体星期和节次）不要编造 dayOfWeek=1、startPeriod=1 塞进课表，在回复文字里提醒用户以实验表为准即可；
-- 只有用户明确说「覆盖/替换现有课表」时 replaceAll 才填 true，否则填 false；若识别出学校作息时间可填在 periods 中，没有则留空 []。`;
+（加一门或多门固定课表课程请用 batch_import_courses，不要伪装成 create_task！）
+
+8) 管理任务列表 (kind = "manage_list")：
+{
+  "kind": "manage_list",
+  "operation": "create 或 update 或 delete",
+  "listId": "update/delete 时填真实 listId",
+  "originalName": "原列表名",
+  "name": "新建或改名后的列表名",
+  "color": "#1A73E8"
+}
+
+9) 修改学期与课表作息设置 (kind = "update_timetable_settings")：
+{
+  "kind": "update_timetable_settings",
+  "semesterName": "可选新学期名",
+  "currentWeekNumber": 16,
+  "semesterStartDate": "可选第1周周一 YYYY-MM-DD",
+  "totalWeeks": 20,
+  "periods": [{ "period": 1, "start": "08:30", "end": "09:15" }]
+}
+
+10) 修改应用外观与偏好 (kind = "update_app_preference")：
+{
+  "kind": "update_app_preference",
+  "theme": "light 或 dark",
+  "mobileDockMode": "split（分离双胶囊）或 google-fab（Google悬浮球）或 unified（一体四格）",
+  "appIcon": "porcelain（02白瓷）或 sapphire（01蓝宝石）或 midnight（03深空钛蓝）或 acrylic（04立体叠层）",
+  "uiSoundEnabled": true
+}`;
 
   const recent = history.slice(-6).map((m) => ({
     role: m.role,

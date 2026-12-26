@@ -22,11 +22,13 @@ create table if not exists public.tasks (
   list_id uuid not null references public.task_lists(id) on delete cascade,
   title text not null,
   notes text not null default '',
+  location text not null default '', -- 可选：考场/教室/活动地点
   start_date text,               -- 可选：限时窗口开始日期 YYYY-MM-DD
   start_time text,               -- 可选：限时窗口开始时间 HH:mm
   due_date text,                 -- 格式 YYYY-MM-DD（本地日期，避免跨时区漂移）
   due_time text,                 -- 格式 HH:mm（可选）
   tags jsonb not null default '[]'::jsonb, -- 任务标签（如 ["考试","作业","限时任务"]）
+  reminders jsonb,               -- 可选：单任务独立提醒设置（覆写标签默认规则）
   repeat_rule text not null default 'none',
   is_starred boolean not null default false,
   is_completed boolean not null default false,
@@ -66,6 +68,7 @@ create table if not exists public.courses (
   weeks jsonb,
   color text not null default '#1A73E8',
   notes text not null default '',
+  reminders jsonb,               -- 可选：单课程独立提醒设置（覆写课表默认规则）
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -75,6 +78,7 @@ create table if not exists public.user_settings (
   user_id uuid primary key references auth.users(id) on delete cascade,
   timetable_settings jsonb not null,
   ai_config jsonb,
+  notification_settings jsonb,
   updated_at timestamptz not null default now()
 );
 
@@ -145,8 +149,11 @@ begin
       end if;
     end if;
   elsif tg_table_name = 'tasks' then
-    if length(coalesce(new.title, '')) > 500 or length(coalesce(new.notes, '')) > 10000 then
-      raise exception '任务标题或备注超出长度限制' using errcode = '22001';
+    if length(coalesce(new.title, '')) > 500
+       or length(coalesce(new.notes, '')) > 10000
+       or length(coalesce(new.location, '')) > 200
+       or octet_length(coalesce(new.reminders::text, '')) > 4096 then
+      raise exception '任务内容超出长度限制' using errcode = '22001';
     end if;
     if tg_op = 'INSERT' and not exists (select 1 from public.tasks where id = new.id) then
       select count(*) into current_count from public.tasks where user_id = new.user_id;
@@ -165,8 +172,10 @@ begin
       end if;
     end if;
   elsif tg_table_name = 'courses' then
-    if length(coalesce(new.name, '')) > 200 or length(coalesce(new.notes, '')) > 5000 then
-      raise exception '课程名称或备注超出长度限制' using errcode = '22001';
+    if length(coalesce(new.name, '')) > 200
+       or length(coalesce(new.notes, '')) > 5000
+       or octet_length(coalesce(new.reminders::text, '')) > 4096 then
+      raise exception '课程内容超出长度限制' using errcode = '22001';
     end if;
     if tg_op = 'INSERT' and not exists (select 1 from public.courses where id = new.id) then
       select count(*) into current_count from public.courses where user_id = new.user_id;
@@ -176,7 +185,8 @@ begin
     end if;
   elsif tg_table_name = 'user_settings' then
     if octet_length(coalesce(new.timetable_settings::text, '')) > 32768
-       or octet_length(coalesce(new.ai_config::text, '')) > 16384 then
+       or octet_length(coalesce(new.ai_config::text, '')) > 16384
+       or octet_length(coalesce(new.notification_settings::text, '')) > 16384 then
       raise exception '配置数据超出大小限制' using errcode = '22001';
     end if;
   end if;

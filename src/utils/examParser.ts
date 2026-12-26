@@ -874,6 +874,7 @@ export function examsToTaskInputs(
     inputs.push({
       title: `【考试】${exam.courseName}`,
       notes: metaParts.join(' · '),
+      location: exam.location || '',
       listId: options.listId,
       startDate: isOpenWindow ? exam.startDate : null,
       startTime: isOpenWindow ? exam.startTime || '00:00' : null,
@@ -892,6 +893,7 @@ export function examsToTaskInputs(
         notes: `距考试${isOpenWindow ? '开放' : ''}（${reviewAnchor}${exam.startTime ? ' ' + exam.startTime : ''}${
           exam.location ? ' · ' + exam.location : ''
         }）还有 ${options.addReviewDaysBefore} 天，整理重点与历年题。`,
+        location: exam.location || '',
         listId: options.listId,
         dueDate: reviewDate,
         dueTime: null,

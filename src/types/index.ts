@@ -33,6 +33,7 @@ export interface TaskItem {
   listId: string;
   title: string;
   notes: string;
+  location?: string; // Optional venue/classroom/exam room
   startDate?: string | null; // Optional YYYY-MM-DD (for time-window tasks/online exams)
   startTime?: string | null; // Optional HH:mm
   dueDate: string | null; // YYYY-MM-DD (local date, timezone-safe)
@@ -241,9 +242,122 @@ export interface AiBatchCoursesAction {
   status: 'pending' | 'executed' | 'dismissed';
 }
 
+export interface AiUpdateTaskAction {
+  id: string;
+  kind: 'update_task';
+  taskId: string;
+  originalTitle: string;
+  patch: {
+    title?: string;
+    notes?: string;
+    location?: string;
+    startDate?: string | null;
+    startTime?: string | null;
+    dueDate?: string | null;
+    dueTime?: string | null;
+    tags?: string[];
+    repeatRule?: RepeatRule;
+    isStarred?: boolean;
+    isCompleted?: boolean;
+    listId?: string;
+    listNameHint?: string;
+  };
+  addSubtasks?: string[];
+  toggleSubtasks?: Array<{ subtaskId: string; title: string; isCompleted: boolean }>;
+  deleteSubtaskIds?: string[];
+  summaryLines: string[];
+  status: 'pending' | 'executed' | 'dismissed';
+}
+
+export interface AiDeleteTaskAction {
+  id: string;
+  kind: 'delete_task';
+  taskId: string;
+  taskTitle: string;
+  detailHint?: string;
+  status: 'pending' | 'executed' | 'dismissed';
+}
+
+export interface AiUpdateCourseAction {
+  id: string;
+  kind: 'update_course';
+  courseId: string;
+  originalName: string;
+  patch: {
+    name?: string;
+    teacher?: string;
+    location?: string;
+    dayOfWeek?: number;
+    startPeriod?: number;
+    endPeriod?: number;
+    startTime?: string;
+    endTime?: string;
+    startWeek?: number;
+    endWeek?: number;
+    weekType?: WeekParity;
+    weeks?: number[];
+    color?: string;
+    notes?: string;
+  };
+  summaryLines: string[];
+  status: 'pending' | 'executed' | 'dismissed';
+}
+
+export interface AiDeleteCourseAction {
+  id: string;
+  kind: 'delete_course';
+  courseId: string;
+  courseName: string;
+  mode: 'delete_all' | 'remove_weeks';
+  removeWeeks?: number[];
+  detailHint?: string;
+  status: 'pending' | 'executed' | 'dismissed';
+}
+
+export interface AiManageListAction {
+  id: string;
+  kind: 'manage_list';
+  operation: 'create' | 'update' | 'delete';
+  listId?: string;
+  originalName?: string;
+  name?: string;
+  color?: string;
+  status: 'pending' | 'executed' | 'dismissed';
+}
+
+export interface AiUpdateTimetableSettingsAction {
+  id: string;
+  kind: 'update_timetable_settings';
+  semesterName?: string;
+  semesterStartDate?: string;
+  currentWeekNumber?: number;
+  totalWeeks?: number;
+  periods?: PeriodTime[];
+  summaryLines: string[];
+  status: 'pending' | 'executed' | 'dismissed';
+}
+
+export interface AiUpdateAppPreferenceAction {
+  id: string;
+  kind: 'update_app_preference';
+  theme?: 'light' | 'dark';
+  mobileDockMode?: 'split' | 'google-fab' | 'unified';
+  appIcon?: 'porcelain' | 'sapphire' | 'midnight' | 'acrylic';
+  uiSoundEnabled?: boolean;
+  summaryLines: string[];
+  status: 'pending' | 'executed' | 'dismissed';
+}
+
 export type AiAssistantAction =
   | AiRescheduleCourseAction
   | AiCreateTaskAction
+  | AiUpdateTaskAction
+  | AiDeleteTaskAction
+  | AiUpdateCourseAction
+  | AiDeleteCourseAction
+  | AiManageListAction
+  | AiUpdateTimetableSettingsAction
+  | AiUpdateAppPreferenceAction
   | AiBatchExamsAction
   | AiBatchCoursesAction;
 

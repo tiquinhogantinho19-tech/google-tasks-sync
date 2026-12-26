@@ -30,6 +30,7 @@ interface DbTask {
   list_id: string;
   title: string;
   notes: string;
+  location?: string | null;
   start_date: string | null;
   start_time: string | null;
   due_date: string | null;
@@ -118,6 +119,7 @@ function fromDbTask(row: DbTask): TaskItem {
     listId: row.list_id,
     title: row.title,
     notes: row.notes || '',
+    location: row.location || '',
     startDate: row.start_date || null,
     startTime: row.start_time || null,
     dueDate: row.due_date || null,
@@ -140,6 +142,7 @@ function toDbTask(task: TaskItem, userId: string): DbTask {
     list_id: task.listId,
     title: task.title,
     notes: task.notes,
+    location: (task.location || '').trim(),
     start_date: task.startDate || null,
     start_time: task.startTime || null,
     due_date: task.dueDate,

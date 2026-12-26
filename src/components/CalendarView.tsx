@@ -37,6 +37,7 @@ interface CalendarViewProps {
   onToggleComplete: (id: string) => void;
   onToggleStar: (id: string) => void;
   onQuickAddForDate: (ymd: string) => void;
+  onPreviewCourse: (course: CourseItem, dateYmd?: string) => void;
   onJumpTimetable: () => void;
   onOpenImportExams: () => void;
   onUpdateTimetableSettings: (next: TimetableSettings) => void;
@@ -55,6 +56,7 @@ export function CalendarView({
   onToggleComplete,
   onToggleStar,
   onQuickAddForDate,
+  onPreviewCourse,
   onJumpTimetable,
   onOpenImportExams,
   onUpdateTimetableSettings,
@@ -482,7 +484,7 @@ export function CalendarView({
                   key={s.course.id}
                   className="agenda-course-card"
                   style={{ borderLeftColor: s.course.color }}
-                  onClick={onJumpTimetable}
+                  onClick={() => onPreviewCourse(s.course, selectedYmd)}
                 >
                   <div className="agenda-course-name">{s.course.name}</div>
                   <div className="agenda-course-meta">

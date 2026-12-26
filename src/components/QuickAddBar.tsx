@@ -293,18 +293,20 @@ export function QuickAddBar({
                 ))}
               </select>
             </label>
-            <select
-              className="chip-input"
-              value={listId}
-              onChange={(e) => setListId(e.target.value)}
-              aria-label="所属列表"
-            >
-              {lists.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name}
-                </option>
-              ))}
-            </select>
+            {lists.length > 1 && (
+              <select
+                className="chip-input"
+                value={listId}
+                onChange={(e) => setListId(e.target.value)}
+                aria-label="所属列表"
+              >
+                {lists.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               className={`chip-btn ${isStarred ? 'star-on' : ''}`}

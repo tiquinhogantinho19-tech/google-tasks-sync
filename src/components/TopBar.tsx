@@ -1,35 +1,44 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Check,
   Cloud,
   CloudOff,
   Menu,
   Moon,
   RefreshCw,
   Search,
-  Sparkles,
   Sun,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type { AuthUserInfo, SyncState } from '../types';
+import { getAppIconUrl, type AppIconId } from '../utils/appIcon';
+import type { AiStarOrigin } from './AiTransitionOverlay';
+import { GeminiStarIcon } from './GeminiStarIcon';
 
 interface TopBarProps {
   theme: 'light' | 'dark';
+  appIcon: AppIconId;
   onToggleTheme: () => void;
+  uiSoundEnabled: boolean;
+  onToggleUiSound: () => void;
   onToggleSidebar: () => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   syncState: SyncState;
   user: AuthUserInfo | null;
   aiConfigured: boolean;
-  onOpenAi: () => void;
+  onOpenAi: (origin?: AiStarOrigin) => void;
   onOpenSyncModal: () => void;
   onManualSync: () => void;
 }
 
 export function TopBar({
   theme,
+  appIcon,
   onToggleTheme,
+  uiSoundEnabled,
+  onToggleUiSound,
   onToggleSidebar,
   searchQuery,
   onSearchChange,
@@ -81,7 +90,7 @@ export function TopBar({
       <div className="topbar-left">
         <button
           type="button"
-          className="icon-btn"
+          className="icon-btn sidebar-toggle-btn"
           onClick={onToggleSidebar}
           aria-label="切换导航栏"
           title="导航栏"
@@ -89,8 +98,8 @@ export function TopBar({
           <Menu size={20} />
         </button>
         <div className="brand-group">
-          <span className="brand-logo" aria-hidden="true">
-            <Check size={18} strokeWidth={3} />
+          <span className="brand-logo brand-logo-3d" aria-hidden="true">
+            <img src={getAppIconUrl(appIcon)} alt="" className="brand-logo-img" />
           </span>
           <span className="brand-title">日程清单</span>
         </div>
@@ -148,12 +157,35 @@ export function TopBar({
         <button
           type="button"
           className={`sync-pill ai-trigger-pill ${aiConfigured ? 'ai-on' : ''}`}
-          onClick={onOpenAi}
+          onClick={(e) => {
+            const starEl = e.currentTarget.querySelector('[data-ai-star-anchor="desktop"]') as HTMLElement | null;
+            const rect = (starEl || e.currentTarget).getBoundingClientRect();
+            onOpenAi({
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 2,
+              size: 16,
+            });
+          }}
           title="打开 AI 助手（对话调课、传文件导入考试或课表）"
           aria-label="打开 AI 助手"
         >
-          <Sparkles size={15} />
+          <span
+            data-ai-star-anchor="desktop"
+            style={{ display: 'inline-grid', placeItems: 'center' }}
+          >
+            <GeminiStarIcon size={15} variant="gemini" />
+          </span>
           <span className="sync-pill-text">AI</span>
+        </button>
+
+        <button
+          type="button"
+          className={`icon-btn sound-toggle-btn ${uiSoundEnabled ? 'sound-on' : 'sound-off'}`}
+          onClick={onToggleUiSound}
+          title={uiSoundEnabled ? '交互音效已开启 · 点击静音' : '交互音效已静音 · 点击开启'}
+          aria-label={uiSoundEnabled ? '静音交互音效' : '开启交互音效'}
+        >
+          {uiSoundEnabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
         </button>
 
         <button

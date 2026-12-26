@@ -5,12 +5,19 @@ import {
   Copy,
   Download,
   LogOut,
+  Palette,
   RefreshCw,
+  SlidersHorizontal,
   Upload,
   X,
 } from 'lucide-react';
 import type { AuthUserInfo, SupabaseConfig, SyncState } from '../types';
 import { buildShareableSetupUrl } from '../services/supabase';
+import type { MobileDockMode } from '../utils/dockMode';
+import type { AppIconId } from '../utils/appIcon';
+import { APP_VERSION } from '../utils/version';
+import { AppIconPicker } from './AppIconPicker';
+import { DockModePicker } from './DockModePicker';
 
 interface SyncModalProps {
   open: boolean;
@@ -29,6 +36,10 @@ interface SyncModalProps {
   onMigrateLocal: () => Promise<string | null>;
   onExportJson: () => void;
   onImportJson: (file: File) => Promise<string | null>;
+  mobileDockMode: MobileDockMode;
+  onChangeMobileDockMode: (mode: MobileDockMode) => void;
+  appIcon: AppIconId;
+  onChangeAppIcon: (id: AppIconId) => void;
 }
 
 export function SyncModal({
@@ -47,6 +58,10 @@ export function SyncModal({
   onManualSync,
   onExportJson,
   onImportJson,
+  mobileDockMode,
+  onChangeMobileDockMode,
+  appIcon,
+  onChangeAppIcon,
 }: SyncModalProps) {
   const [urlInput, setUrlInput] = useState(supabaseConfig?.url || '');
   const [keyInput, setKeyInput] = useState(supabaseConfig?.anonKey || '');
@@ -299,6 +314,45 @@ export function SyncModal({
               </div>
             </div>
           ) : null}
+
+          {/* App Icon Style Switcher */}
+          <div style={{ borderTop: '1px solid var(--border-light)', paddingTop: 12 }}>
+            <div
+              className="detail-label"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 8,
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Palette size={13} color="var(--primary)" />
+                应用图标样式（桌面与顶栏同步）
+              </span>
+              <span className="version-tag-pill">v{APP_VERSION}</span>
+            </div>
+            <AppIconPicker value={appIcon} onChange={onChangeAppIcon} />
+          </div>
+
+          {/* Mobile Dock Layout Switcher */}
+          <div style={{ borderTop: '1px solid var(--border-light)', paddingTop: 12 }}>
+            <div
+              className="detail-label"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 8,
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <SlidersHorizontal size={13} color="var(--primary)" />
+                手机端底栏与 AI 入口方案
+              </span>
+            </div>
+            <DockModePicker value={mobileDockMode} onChange={onChangeMobileDockMode} />
+          </div>
 
           {/* JSON Backup Section */}
           <div style={{ borderTop: '1px solid var(--border-light)', paddingTop: 12 }}>

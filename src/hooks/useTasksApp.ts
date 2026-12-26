@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActiveView,
+  AiAssistantAction,
   AiBatchCoursesAction,
   AiBatchExamsAction,
   AiConfig,
   AiCreateTaskAction,
+  AiDeleteCourseAction,
+  AiDeleteTaskAction,
+  AiManageListAction,
   AiNextPlan,
   AiRescheduleCourseAction,
+  AiUpdateAppPreferenceAction,
+  AiUpdateCourseAction,
+  AiUpdateTaskAction,
+  AiUpdateTimetableSettingsAction,
   AppDataSnapshot,
   AuthUserInfo,
   CourseItem,
@@ -58,6 +66,22 @@ import {
   upsertCloudAiConfig,
 } from '../services/syncEngine';
 import {
+  isUiSoundEnabled,
+  playSoftSwitchTick,
+  setUiSoundEnabled,
+} from '../utils/uiSound';
+import {
+  loadMobileDockMode,
+  saveMobileDockMode,
+  type MobileDockMode,
+} from '../utils/dockMode';
+import {
+  applyAppIconRuntime,
+  loadAppIcon,
+  saveAppIcon,
+  type AppIconId,
+} from '../utils/appIcon';
+import {
   buildLocalNextPlan,
   clearLegacyUnscopedAiConfig,
   createDefaultAiConfig,
@@ -77,7 +101,6 @@ import {
 } from '../utils/date';
 import { generateId, nowIso } from '../utils/id';
 import {
-  findNextCourseStatus,
   formatWeeksCompact,
   getCoursesForDateSorted,
   normalizeToMondayYMD,
@@ -99,6 +122,7 @@ import {
 export interface NewTaskInput {
   title: string;
   notes?: string;
+  location?: string;
   listId?: string;
   startDate?: string | null;
   startTime?: string | null;
@@ -209,8 +233,33 @@ export function useTasksApp() {
   const [aiPlanLoading, setAiPlanLoading] = useState(false);
   const [aiPlanError, setAiPlanError] = useState<string | null>(null);
 
+  // UI tactile sound preference (default on; quick toggle in TopBar)
+  const [uiSoundEnabled, setUiSoundEnabledState] = useState<boolean>(() => isUiSoundEnabled());
+  const toggleUiSound = useCallback(() => {
+    setUiSoundEnabledState((prev) => {
+      const next = !prev;
+      setUiSoundEnabled(next);
+      if (next) playSoftSwitchTick();
+      return next;
+    });
+  }, []);
+
+  // Selectable mobile dock layout mode (split | google-fab | unified)
+  const [mobileDockMode, setMobileDockModeState] = useState<MobileDockMode>(() =>
+    loadMobileDockMode(),
+  );
+  const setMobileDockMode = useCallback((next: MobileDockMode) => {
+    setMobileDockModeState(next);
+    saveMobileDockMode(next);
+  }, []);
+
+  // Selectable 3D app icon (default = 'porcelain' / 02 悬浮磨砂白瓷)
+  const [appIcon, setAppIconState] = useState<AppIconId>(() => loadAppIcon());
+  useEffect(() => {
+    applyAppIconRuntime(appIcon, false);
+  }, [appIcon]);
+
   const snackbarTimerRef = useRef<number | undefined>(undefined);
-  const notifiedKeysRef = useRef<Set<string>>(new Set());
   const dataRef = useRef(data);
   dataRef.current = data;
 
@@ -241,6 +290,22 @@ export function useTasksApp() {
     window.clearTimeout(snackbarTimerRef.current);
     setSnackbar(null);
   }, []);
+
+  const setAppIcon = useCallback(
+    (next: AppIconId) => {
+      setAppIconState(next);
+      saveAppIcon(next);
+      const res = applyAppIconRuntime(next, true);
+      if (res.androidSwitched) {
+        showSnackbar('已切换桌面图标，返回桌面稍候片刻即生效');
+      } else if (res.desktopSwitched) {
+        showSnackbar('已切换应用与任务栏图标');
+      } else {
+        showSnackbar('已切换应用图标样式');
+      }
+    },
+    [showSnackbar],
+  );
 
   // Keep time-sensitive badges (remaining today's courses, overdue status, local next-plan) live every minute
   useEffect(() => {
@@ -279,75 +344,24 @@ export function useTasksApp() {
       .finally(() => setAiPlanLoading(false));
   }, [aiConfig]);
 
-  // Optional browser notifications for upcoming courses (15m before) & timed tasks (10m before)
-  useEffect(() => {
-    if (!aiConfig.browserNotifyEnabled || typeof Notification === 'undefined') return;
-    if (Notification.permission !== 'granted') return;
-
-    const checkReminders = () => {
-      const now = new Date();
-      const todayYmd = getTodayYMD();
-      const nowMins = now.getHours() * 60 + now.getMinutes();
-
-      const nextCourse = findNextCourseStatus(
-        dataRef.current.courses,
-        dataRef.current.timetableSettings,
-        now,
-      );
-      if (
-        nextCourse.next &&
-        nextCourse.daysUntilNext === 0 &&
-        nextCourse.minutesUntilNext !== null &&
-        nextCourse.minutesUntilNext > 0 &&
-        nextCourse.minutesUntilNext <= 15
-      ) {
-        const key = `course:${nextCourse.next.course.id}:${todayYmd}:${nextCourse.next.startTime}`;
-        if (!notifiedKeysRef.current.has(key)) {
-          notifiedKeysRef.current.add(key);
-          new Notification(`即将上课：${nextCourse.next.course.name}`, {
-            body: `${nextCourse.next.startTime} · 教室：${nextCourse.next.course.location || '未填写'}（还有 ${nextCourse.minutesUntilNext} 分钟）`,
-            icon: `${import.meta.env.BASE_URL}icon-192.png`,
-          });
-        }
-      }
-
-      for (const t of dataRef.current.tasks) {
-        if (t.isCompleted || t.dueDate !== todayYmd || !t.dueTime) continue;
-        const [h, m] = t.dueTime.split(':').map(Number);
-        const diff = (h || 0) * 60 + (m || 0) - nowMins;
-        if (diff > 0 && diff <= 10) {
-          const key = `task:${t.id}:${todayYmd}:${t.dueTime}`;
-          if (!notifiedKeysRef.current.has(key)) {
-            notifiedKeysRef.current.add(key);
-            new Notification(`日程提醒：${t.title}`, {
-              body: `截止时间 ${t.dueTime}（还有 ${diff} 分钟）`,
-              icon: `${import.meta.env.BASE_URL}icon-192.png`,
-            });
-          }
-        }
-      }
-    };
-
-    checkReminders();
-    const timer = window.setInterval(checkReminders, 60 * 1000);
-    return () => window.clearInterval(timer);
-  }, [aiConfig.browserNotifyEnabled]);
-
   const updateAiConfig = useCallback(
-    (next: AiConfig) => {
+    async (next: AiConfig): Promise<{ synced: boolean; error?: string }> => {
       const uid = user?.id || null;
       setAiConfig(next);
       aiConfigRef.current = next;
       saveAiConfig(next, uid);
       if (client && user) {
-        upsertCloudAiConfig(client, user.id, dataRef.current.timetableSettings, next)
-          .then(() => {
-            showSnackbar('AI 配置已保存并同步到你的云端账号');
-          })
-          .catch(() => {
-            // Keep local per-account save working even if offline
-          });
+        try {
+          await upsertCloudAiConfig(client, user.id, dataRef.current.timetableSettings, next);
+          showSnackbar(`AI 配置已同步到云端账号（${user.email}）`);
+          return { synced: true };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '云端写入失败';
+          showSnackbar(`AI 配置已存本机，但云端同步失败：${msg}`);
+          return { synced: false, error: msg };
+        }
       }
+      return { synced: false };
     },
     [client, user, showSnackbar],
   );
@@ -588,6 +602,7 @@ export function useTasksApp() {
         listId: targetListId,
         title,
         notes: (input.notes || '').trim(),
+        location: (input.location || '').trim(),
         startDate: input.startDate ?? null,
         startTime: input.startDate ? input.startTime ?? null : null,
         dueDate: input.dueDate ?? null,
@@ -651,6 +666,7 @@ export function useTasksApp() {
           listId: resolvedListId,
           title: input.title.trim(),
           notes: (input.notes || '').trim(),
+          location: (input.location || '').trim(),
           startDate: input.startDate ?? null,
           startTime: input.startDate ? input.startTime ?? null : null,
           dueDate: input.dueDate ?? null,
@@ -1295,11 +1311,31 @@ export function useTasksApp() {
   );
 
   const importCoursesBatch = useCallback(
-    (newCourses: CourseItem[], replaceAll: boolean, detectedPeriods?: PeriodTime[]) => {
+    (
+      newCourses: CourseItem[],
+      replaceAll: boolean,
+      detectedPeriods?: PeriodTime[],
+      semesterPatch?: Partial<Pick<TimetableSettings, 'semesterName' | 'semesterStartDate' | 'totalWeeks'>>,
+    ) => {
       if (newCourses.length === 0) return;
+      const hasPeriods = Boolean(detectedPeriods && detectedPeriods.length > 0);
+      const hasSemesterPatch = Boolean(
+        semesterPatch &&
+          (semesterPatch.semesterName ||
+            semesterPatch.semesterStartDate ||
+            semesterPatch.totalWeeks),
+      );
       const nextSettings: TimetableSettings | null =
-        detectedPeriods && detectedPeriods.length > 0
-          ? { ...dataRef.current.timetableSettings, periods: detectedPeriods }
+        hasPeriods || hasSemesterPatch
+          ? {
+              ...dataRef.current.timetableSettings,
+              ...(semesterPatch?.semesterName ? { semesterName: semesterPatch.semesterName } : {}),
+              ...(semesterPatch?.semesterStartDate
+                ? { semesterStartDate: semesterPatch.semesterStartDate }
+                : {}),
+              ...(semesterPatch?.totalWeeks ? { totalWeeks: semesterPatch.totalWeeks } : {}),
+              ...(hasPeriods ? { periods: detectedPeriods! } : {}),
+            }
           : null;
 
       let coursesToWrite = newCourses;
@@ -1460,6 +1496,7 @@ export function useTasksApp() {
           {
             title,
             notes: mergedNotes,
+            location: action.location || '',
             listId: targetListId,
             startDate: action.startDate ?? null,
             startTime: action.startDate ? action.startTime ?? null : null,
@@ -1514,6 +1551,7 @@ export function useTasksApp() {
       const created = addTask({
         title,
         notes: mergedNotes,
+        location: action.location || '',
         listId: matchedList?.id || defaultListId,
         startDate: action.startDate ?? null,
         startTime: action.startDate ? action.startTime ?? null : null,
@@ -1618,6 +1656,7 @@ export function useTasksApp() {
           listId: targetListId,
           title,
           notes: mergedNotes,
+          location: action.location || '',
           startDate: action.startDate ?? null,
           startTime: action.startDate ? action.startTime ?? null : null,
           dueDate: action.dueDate ?? null,
@@ -1786,6 +1825,217 @@ export function useTasksApp() {
       showSnackbar(`已保存第 1 周（${normalized.semesterStartDate}）与作息设置`);
     },
     [commitAndSync, client, user, showSnackbar],
+  );
+
+  const applyAiUpdateTaskAction = useCallback(
+    (action: AiUpdateTaskAction): boolean => {
+      const existing = dataRef.current.tasks.find((t) => t.id === action.taskId);
+      if (!existing) {
+        showSnackbar('未找到对应任务，可能已被删除');
+        return false;
+      }
+
+      const { isCompleted, listNameHint, ...restPatch } = action.patch;
+      const taskPatch: Partial<Omit<TaskItem, 'id' | 'createdAt'>> = {};
+      if (restPatch.title !== undefined) taskPatch.title = restPatch.title;
+      if (restPatch.notes !== undefined) taskPatch.notes = restPatch.notes;
+      if (restPatch.location !== undefined) taskPatch.location = restPatch.location;
+      if (restPatch.startDate !== undefined) taskPatch.startDate = restPatch.startDate;
+      if (restPatch.startTime !== undefined) taskPatch.startTime = restPatch.startTime;
+      if (restPatch.dueDate !== undefined) taskPatch.dueDate = restPatch.dueDate;
+      if (restPatch.dueTime !== undefined) taskPatch.dueTime = restPatch.dueTime;
+      if (restPatch.tags !== undefined) taskPatch.tags = normalizeTagsList(restPatch.tags);
+      if (restPatch.repeatRule !== undefined) taskPatch.repeatRule = restPatch.repeatRule;
+      if (restPatch.isStarred !== undefined) taskPatch.isStarred = restPatch.isStarred;
+      if (restPatch.listId) {
+        taskPatch.listId = restPatch.listId;
+      } else if (listNameHint) {
+        const matchedList = dataRef.current.lists.find(
+          (l) => l.name === listNameHint || l.name.includes(listNameHint),
+        );
+        if (matchedList) taskPatch.listId = matchedList.id;
+      }
+
+      if (Object.keys(taskPatch).length > 0) {
+        updateTask(existing.id, taskPatch);
+      }
+
+      if (typeof isCompleted === 'boolean' && isCompleted !== existing.isCompleted) {
+        toggleTaskComplete(existing.id);
+      }
+
+      if (action.addSubtasks && action.addSubtasks.length > 0) {
+        for (const stTitle of action.addSubtasks) {
+          addSubtask(existing.id, stTitle);
+        }
+      }
+      if (action.toggleSubtasks && action.toggleSubtasks.length > 0) {
+        for (const ts of action.toggleSubtasks) {
+          updateSubtask(ts.subtaskId, { isCompleted: ts.isCompleted });
+        }
+      }
+      if (action.deleteSubtaskIds && action.deleteSubtaskIds.length > 0) {
+        for (const sid of action.deleteSubtaskIds) {
+          deleteSubtask(sid);
+        }
+      }
+
+      if (!(typeof isCompleted === 'boolean' && isCompleted !== existing.isCompleted)) {
+        showSnackbar(`已更新「${taskPatch.title || existing.title}」`);
+      }
+      return true;
+    },
+    [updateTask, toggleTaskComplete, addSubtask, updateSubtask, deleteSubtask, showSnackbar],
+  );
+
+  const applyAiDeleteTaskAction = useCallback(
+    (action: AiDeleteTaskAction): boolean => {
+      const existing = dataRef.current.tasks.find((t) => t.id === action.taskId);
+      if (!existing) {
+        showSnackbar('该任务已不存在');
+        return false;
+      }
+      deleteTask(existing.id);
+      return true;
+    },
+    [deleteTask, showSnackbar],
+  );
+
+  const applyAiUpdateCourseAction = useCallback(
+    (action: AiUpdateCourseAction): boolean => {
+      const existing = dataRef.current.courses.find((c) => c.id === action.courseId);
+      if (!existing) {
+        showSnackbar('未找到对应课程，可能已被删除');
+        return false;
+      }
+      const patch: Partial<Omit<CourseItem, 'id' | 'createdAt'>> = { ...action.patch };
+      if (patch.startTime === '') patch.startTime = undefined;
+      if (patch.endTime === '') patch.endTime = undefined;
+      updateCourse(existing.id, patch);
+      showSnackbar(`已更新课程《${patch.name || existing.name}》`);
+      return true;
+    },
+    [updateCourse, showSnackbar],
+  );
+
+  const applyAiDeleteCourseAction = useCallback(
+    (action: AiDeleteCourseAction): boolean => {
+      const existing = dataRef.current.courses.find((c) => c.id === action.courseId);
+      if (!existing) {
+        showSnackbar('该课程已不存在');
+        return false;
+      }
+      if (action.mode === 'remove_weeks' && action.removeWeeks && action.removeWeeks.length > 0) {
+        removeCourseWeeks(existing.id, action.removeWeeks);
+      } else {
+        deleteCourse(existing.id);
+      }
+      return true;
+    },
+    [removeCourseWeeks, deleteCourse, showSnackbar],
+  );
+
+  const applyAiManageListAction = useCallback(
+    (action: AiManageListAction): boolean => {
+      if (action.operation === 'create' && action.name) {
+        addList(action.name, action.color || '#1A73E8');
+        showSnackbar(`已新建列表「${action.name}」`);
+        return true;
+      }
+      if (action.operation === 'update' && action.listId) {
+        const patch: Partial<Pick<TaskList, 'name' | 'color'>> = {};
+        if (action.name) patch.name = action.name;
+        if (action.color) patch.color = action.color;
+        updateList(action.listId, patch);
+        showSnackbar(`已更新列表「${action.name || action.originalName || ''}」`);
+        return true;
+      }
+      if (action.operation === 'delete' && action.listId) {
+        if (dataRef.current.lists.length <= 1) {
+          showSnackbar('至少需要保留一个任务列表');
+          return false;
+        }
+        deleteList(action.listId);
+        return true;
+      }
+      return false;
+    },
+    [addList, updateList, deleteList, showSnackbar],
+  );
+
+  const applyAiUpdateTimetableSettingsAction = useCallback(
+    (action: AiUpdateTimetableSettingsAction): boolean => {
+      const cur = dataRef.current.timetableSettings;
+      const next: TimetableSettings = {
+        ...cur,
+        semesterName: action.semesterName ?? cur.semesterName,
+        semesterStartDate: action.semesterStartDate ?? cur.semesterStartDate,
+        totalWeeks: action.totalWeeks ?? cur.totalWeeks,
+        periods: action.periods && action.periods.length > 0 ? action.periods : cur.periods,
+      };
+      updateTimetableSettings(next);
+      return true;
+    },
+    [updateTimetableSettings],
+  );
+
+  const applyAiUpdateAppPreferenceAction = useCallback(
+    (action: AiUpdateAppPreferenceAction): boolean => {
+      if (action.theme) setTheme(action.theme);
+      if (action.mobileDockMode) setMobileDockMode(action.mobileDockMode);
+      if (action.appIcon) setAppIcon(action.appIcon);
+      if (typeof action.uiSoundEnabled === 'boolean') {
+        setUiSoundEnabledState(action.uiSoundEnabled);
+        setUiSoundEnabled(action.uiSoundEnabled);
+      }
+      showSnackbar('已应用新的外观与偏好设置');
+      return true;
+    },
+    [setMobileDockMode, setAppIcon, showSnackbar],
+  );
+
+  const executeAiAction = useCallback(
+    (action: AiAssistantAction): boolean => {
+      switch (action.kind) {
+        case 'reschedule_course':
+          return applyAiRescheduleAction(action);
+        case 'create_task':
+          return applyAiCreateTaskAction(action);
+        case 'update_task':
+          return applyAiUpdateTaskAction(action);
+        case 'delete_task':
+          return applyAiDeleteTaskAction(action);
+        case 'update_course':
+          return applyAiUpdateCourseAction(action);
+        case 'delete_course':
+          return applyAiDeleteCourseAction(action);
+        case 'manage_list':
+          return applyAiManageListAction(action);
+        case 'update_timetable_settings':
+          return applyAiUpdateTimetableSettingsAction(action);
+        case 'update_app_preference':
+          return applyAiUpdateAppPreferenceAction(action);
+        case 'batch_import_exams':
+          return applyAiBatchExamsAction(action);
+        case 'batch_import_courses':
+          return applyAiBatchCoursesAction(action);
+        default:
+          return false;
+      }
+    },
+    [
+      applyAiRescheduleAction,
+      applyAiCreateTaskAction,
+      applyAiUpdateTaskAction,
+      applyAiDeleteTaskAction,
+      applyAiUpdateCourseAction,
+      applyAiDeleteCourseAction,
+      applyAiManageListAction,
+      applyAiUpdateTimetableSettingsAction,
+      applyAiUpdateAppPreferenceAction,
+      applyAiBatchExamsAction,
+      applyAiBatchCoursesAction,
+    ],
   );
 
   // =========================================================================
@@ -2036,6 +2286,14 @@ export function useTasksApp() {
     dismissSnackbar,
     showSnackbar,
 
+    // UI Tactile Sound, Mobile Dock Layout & App Icon
+    uiSoundEnabled,
+    toggleUiSound,
+    mobileDockMode,
+    setMobileDockMode,
+    appIcon,
+    setAppIcon,
+
     // AI Assistant
     aiConfig,
     updateAiConfig,
@@ -2089,6 +2347,7 @@ export function useTasksApp() {
     applyAiCreateTasksBatch,
     applyAiBatchExamsAction,
     applyAiBatchCoursesAction,
+    executeAiAction,
     updateTimetableSettings,
   };
 }

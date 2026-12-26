@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, protocol, net, shell, session } = require('electron');
+const { app, BrowserWindow, Menu, protocol, net, shell, session, ipcMain, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -6,8 +6,6 @@ const { pathToFileURL } = require('url');
 const APP_SCHEME = 'app';
 const APP_HOST = 'tasks';
 
-// Register custom privileged scheme BEFORE app is ready so ES modules, localStorage,
-// crypto.randomUUID(), PDF.js workers, and Supabase Realtime work identically to HTTPS.
 protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
@@ -21,7 +19,6 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-// Enforce single instance so clicking the icon focuses the existing window
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -31,7 +28,6 @@ if (!gotLock) {
 let mainWindow = null;
 
 function getWebRoot() {
-  // Packaged inside asar: <app>/web ; dev fallback: ../dist
   const packagedWeb = path.join(__dirname, 'web');
   if (fs.existsSync(path.join(packagedWeb, 'index.html'))) {
     return packagedWeb;
@@ -79,10 +75,8 @@ function createWindow() {
     },
   });
 
-  // Remove default Electron menu bar for clean Google-style look
   Menu.setApplicationMenu(null);
 
-  // Open external http(s) links in user's default browser instead of spawning Electron popups
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) {
       shell.openExternal(url).catch(() => {});
@@ -100,7 +94,6 @@ function createWindow() {
     }
   });
 
-  // Useful keyboard shortcuts (Ctrl+R reload, F12 DevTools)
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     if ((input.control || input.meta) && input.key.toLowerCase() === 'r' && !input.shift) {
@@ -130,9 +123,8 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(() => {
-  // Allow desktop notification permission cleanly
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    if (permission === 'notifications' || permission === 'clipboard-read' || permission === 'clipboard-sanitized-write') {
+    if (permission === 'clipboard-read' || permission === 'clipboard-sanitized-write') {
       callback(true);
     } else {
       callback(false);
@@ -141,6 +133,19 @@ app.whenReady().then(() => {
 
   registerAppProtocol();
   createWindow();
+
+  ipcMain.on('app:set-icon', (_event, iconId) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const allowed = ['porcelain', 'sapphire', 'midnight', 'acrylic'];
+    const safeId = allowed.includes(iconId) ? iconId : 'porcelain';
+    const pngPath = path.join(__dirname, 'build', 'icons', `${safeId}.png`);
+    if (fs.existsSync(pngPath)) {
+      const img = nativeImage.createFromPath(pngPath);
+      if (!img.isEmpty()) {
+        mainWindow.setIcon(img);
+      }
+    }
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

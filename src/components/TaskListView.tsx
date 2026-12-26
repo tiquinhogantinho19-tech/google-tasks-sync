@@ -32,6 +32,7 @@ import {
 } from '../utils/date';
 import { getCoursesForDateSorted } from '../utils/timetable';
 import { getTagColorStyle, normalizeTagName } from '../utils/tags';
+import { playSoftSwitchTick } from '../utils/uiSound';
 import { QuickAddBar } from './QuickAddBar';
 import { TaskRow } from './TaskRow';
 
@@ -58,8 +59,11 @@ interface TaskListViewProps {
   onReorderTasks: (draggedId: string, targetId: string) => void;
   onRescheduleOverdue: () => void;
   onClearCompleted: (ids: string[]) => void;
+  onSelectView?: (view: ActiveView) => void;
+  viewCounts?: { today: number; all: number; starred: number };
   onJumpScheduled?: () => void;
   onJumpTimetable?: () => void;
+  onPreviewCourse?: (course: CourseItem, dateYmd?: string) => void;
   onEditCurrentList?: (list: TaskList) => void;
 }
 
@@ -86,8 +90,11 @@ export function TaskListView({
   onReorderTasks,
   onRescheduleOverdue,
   onClearCompleted,
+  onSelectView,
+  viewCounts,
   onJumpScheduled,
   onJumpTimetable,
+  onPreviewCourse,
   onEditCurrentList,
 }: TaskListViewProps) {
   const [showCompleted, setShowCompleted] = useState(false);
@@ -383,7 +390,7 @@ export function TaskListView({
     return { title: '任务', subtitle: '' };
   })();
 
-  const showListBadge = activeView.kind !== 'list';
+  const showListBadge = activeView.kind !== 'list' && lists.length > 1;
   const canDrag = sortMode === 'manual' && !normalizedQuery;
   const quickDefaultDate =
     activeView.kind === 'smart' && (activeView.id === 'today' || activeView.id === 'scheduled')
@@ -487,6 +494,56 @@ export function TaskListView({
 
       <div className="task-scroll">
         <div className="task-container">
+          {!normalizedQuery && onSelectView && (
+            <div className="mobile-view-switcher" role="tablist" aria-label="任务视图切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView.kind === 'smart' && activeView.id === 'today'}
+                className={`mobile-view-pill ${activeView.kind === 'smart' && activeView.id === 'today' ? 'active' : ''}`}
+                onClick={() => {
+                  playSoftSwitchTick();
+                  onSelectView({ kind: 'smart', id: 'today' });
+                }}
+              >
+                <span>今日</span>
+                {viewCounts && viewCounts.today > 0 && (
+                  <span className="mobile-view-count">{viewCounts.today}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView.kind === 'smart' && activeView.id === 'all'}
+                className={`mobile-view-pill ${activeView.kind === 'smart' && activeView.id === 'all' ? 'active' : ''}`}
+                onClick={() => {
+                  playSoftSwitchTick();
+                  onSelectView({ kind: 'smart', id: 'all' });
+                }}
+              >
+                <span>全部</span>
+                {viewCounts && viewCounts.all > 0 && (
+                  <span className="mobile-view-count">{viewCounts.all}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView.kind === 'smart' && activeView.id === 'starred'}
+                className={`mobile-view-pill ${activeView.kind === 'smart' && activeView.id === 'starred' ? 'active' : ''}`}
+                onClick={() => {
+                  playSoftSwitchTick();
+                  onSelectView({ kind: 'smart', id: 'starred' });
+                }}
+              >
+                <span>星标</span>
+                {viewCounts && viewCounts.starred > 0 && (
+                  <span className="mobile-view-count">{viewCounts.starred}</span>
+                )}
+              </button>
+            </div>
+          )}
+
           {!normalizedQuery && activeView.kind === 'smart' && activeView.id === 'today' && todayBanner}
 
           {isAllTasksView && (
@@ -730,8 +787,11 @@ export function TaskListView({
                             key={`${day.ymd}-${s.course.id}`}
                             type="button"
                             className="upcoming-preview-row upcoming-course-row"
-                            onClick={() => onJumpTimetable?.()}
-                            title={`课程：${s.course.name} · ${s.startTime}-${s.endTime}${s.course.location ? ' · ' + s.course.location : ''}`}
+                            onClick={() => {
+                              if (onPreviewCourse) onPreviewCourse(s.course, day.ymd);
+                              else onJumpTimetable?.();
+                            }}
+                            title={`查看课程详情：${s.course.name} · ${s.startTime}-${s.endTime}${s.course.location ? ' · ' + s.course.location : ''}`}
                           >
                             <span
                               className="upcoming-course-dot"

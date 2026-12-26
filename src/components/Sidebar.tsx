@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Calendar,
-  CalendarClock,
   CheckSquare,
   ChevronDown,
   FileSpreadsheet,
@@ -10,11 +9,13 @@ import {
   ListPlus,
   Pencil,
   Plus,
+  QrCode,
   Star,
   Sun,
   Upload,
 } from 'lucide-react';
 import type { ActiveView, SmartViewType, TaskList } from '../types';
+import type { ImportTimetableMode } from './ImportTimetableModal';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -32,7 +33,7 @@ interface SidebarProps {
     byList: Record<string, number>;
   };
   onQuickCreate: () => void;
-  onImportTimetable: () => void;
+  onImportTimetable: (mode?: ImportTimetableMode) => void;
   onOpenSmartQuery: () => void;
   onImportExams: () => void;
   onOpenNewList: () => void;
@@ -53,9 +54,8 @@ const PRIMARY_VIEWS: NavDef[] = [
   { id: 'timetable', label: '课表', icon: BookOpen, countKey: 'todayCourses' },
 ];
 
-// Group 2: Task filters
+// Group 2: Task filters (keep minimal & high-value; Scheduled is covered by Today + 7-day preview + Calendar)
 const TASK_VIEWS: NavDef[] = [
-  { id: 'scheduled', label: '已计划', icon: CalendarClock, countKey: 'scheduled' },
   { id: 'starred', label: '已加星标', icon: Star, countKey: 'starred' },
   { id: 'all', label: '全部任务', icon: CheckSquare, countKey: 'all' },
 ];
@@ -182,10 +182,19 @@ export function Sidebar({
                 type="button"
                 className="g-menu-item"
                 role="menuitem"
-                onClick={() => runCreateAction(onImportTimetable)}
+                onClick={() => runCreateAction(() => onImportTimetable('file'))}
               >
                 <Upload size={16} />
                 <span className="g-menu-text">导入个人课表</span>
+              </button>
+              <button
+                type="button"
+                className="g-menu-item"
+                role="menuitem"
+                onClick={() => runCreateAction(() => onImportTimetable('qr'))}
+              >
+                <QrCode size={16} />
+                <span className="g-menu-text">二维码导入课表</span>
               </button>
               <button
                 type="button"

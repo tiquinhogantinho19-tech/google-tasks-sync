@@ -1,23 +1,31 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Clock } from 'lucide-react';
-import type { TaskList } from './types';
+import type { CourseItem, TaskList } from './types';
 import { useTasksApp } from './hooks/useTasksApp';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { TaskListView } from './components/TaskListView';
 import { CalendarView } from './components/CalendarView';
 import { TimetableView } from './components/TimetableView';
-import { ImportTimetableModal } from './components/ImportTimetableModal';
+import { CourseEditModal, CoursePreviewModal } from './components/CourseModals';
+import { ImportTimetableModal, type ImportTimetableMode } from './components/ImportTimetableModal';
 import { ImportExamModal } from './components/ImportExamModal';
 import { SmartScheduleQueryModal } from './components/SmartScheduleQueryModal';
 import { CourseDedupeModal } from './components/CourseDedupeModal';
 import { AiAssistantDrawer } from './components/AiAssistantDrawer';
+import {
+  AiTransitionOverlay,
+  type AiStarOrigin,
+  type AiTransitionPhase,
+} from './components/AiTransitionOverlay';
 import { TaskDetailPanel } from './components/TaskDetailPanel';
 import { MobileNav, QuickAddSheet } from './components/MobileNav';
 import { SyncModal } from './components/SyncModal';
 import { ListModal } from './components/ListModal';
-import { evaluateTaskTimeGuard, getTodayYMD, type TaskTimeGuardResult } from './utils/date';
+import { evaluateTaskTimeGuard, formatFullDateCN, getTodayYMD, type TaskTimeGuardResult } from './utils/date';
+import { DEFAULT_PERIODS, getSemesterWeekForDate } from './utils/timetable';
 import { hasAiApiKey } from './services/aiService';
+import { playAiEnterSound, playAiExitSound } from './utils/uiSound';
 
 export function App() {
   const app = useTasksApp();
@@ -25,14 +33,107 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
-  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importModalState, setImportModalState] = useState<{
+    open: boolean;
+    mode: ImportTimetableMode;
+  }>({ open: false, mode: 'file' });
   const [importExamOpen, setImportExamOpen] = useState(false);
   const [smartQueryOpen, setSmartQueryOpen] = useState(false);
   const [dedupeModalOpen, setDedupeModalOpen] = useState(false);
-  const [aiDrawer, setAiDrawer] = useState<{ open: boolean; tab: 'chat' | 'config' }>({
-    open: false,
-    tab: 'chat',
+  const [aiDrawerTab, setAiDrawerTab] = useState<'chat' | 'config'>('chat');
+  const [aiPhase, setAiPhase] = useState<AiTransitionPhase>('idle');
+  const [aiDrawerVisible, setAiDrawerVisible] = useState(false);
+  const [aiFxRunId, setAiFxRunId] = useState(0);
+  const [aiStarOrigin, setAiStarOrigin] = useState<AiStarOrigin>({
+    x: 300,
+    y: 780,
+    size: 20,
   });
+  const aiTimersRef = useRef<number[]>([]);
+
+  const clearAiTimers = () => {
+    for (const id of aiTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    aiTimersRef.current = [];
+  };
+
+  useEffect(() => () => clearAiTimers(), []);
+
+  const measureLiveAiOrigin = (explicit?: AiStarOrigin): AiStarOrigin => {
+    if (explicit && Number.isFinite(explicit.x) && Number.isFinite(explicit.y)) {
+      return explicit;
+    }
+    const candidates = [
+      document.querySelector('[data-ai-star-anchor="active"]') as HTMLElement | null,
+      document.querySelector('[data-ai-star-anchor="desktop"]') as HTMLElement | null,
+    ];
+    for (const el of candidates) {
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const computedColor = window.getComputedStyle(el).color;
+        return {
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+          size: Math.max(16, Math.min(28, Math.round(Math.min(rect.width, rect.height) || 20))),
+          defaultColor: computedColor || undefined,
+        };
+      }
+    }
+    return {
+      x: Math.max(40, window.innerWidth - 52),
+      y: Math.max(40, window.innerHeight - 44),
+      size: 20,
+    };
+  };
+
+  const openAiWithTransition = (tab: 'chat' | 'config' = 'chat', origin?: AiStarOrigin) => {
+    setAiDrawerTab(tab);
+    if (aiPhase === 'open' || aiPhase === 'entering') {
+      return;
+    }
+    clearAiTimers();
+    const resolvedOrigin = measureLiveAiOrigin(origin);
+    setAiStarOrigin(resolvedOrigin);
+    setAiFxRunId((n) => n + 1);
+    setAiPhase('entering');
+    setAiDrawerVisible(false);
+    playAiEnterSound();
+
+    // Mount AI drawer invisibly during the solid-blue curtain hold (265..345ms) so
+    // zero React/WebView layout happens while the star is expanding!
+    const tReveal = window.setTimeout(() => {
+      setAiDrawerVisible(true);
+    }, 280);
+    // Finish once the solid-blue curtain completes its pure GPU opacity fade-out
+    const tDone = window.setTimeout(() => {
+      setAiPhase('open');
+    }, 530);
+    aiTimersRef.current = [tReveal, tDone];
+  };
+
+  const closeAiWithTransition = () => {
+    if (aiPhase === 'idle' || aiPhase === 'exiting') return;
+    clearAiTimers();
+    // Re-measure live anchor so if dock mode changed in Settings, star shrinks into the NEW button!
+    const resolvedOrigin = measureLiveAiOrigin();
+    setAiStarOrigin(resolvedOrigin);
+    setAiFxRunId((n) => n + 1);
+    setAiPhase('exiting');
+    playAiExitSound();
+
+    // Unmount AI drawer invisibly during the solid-blue curtain hold (135..205ms) so
+    // the reverse star contraction runs at 120fps with an idle main thread!
+    const tHide = window.setTimeout(() => {
+      setAiDrawerVisible(false);
+    }, 150);
+    // Clean handoff back to resting dock icon once blue -> default fade completes
+    const tDone = window.setTimeout(() => {
+      setAiPhase('idle');
+    }, 530);
+    aiTimersRef.current = [tHide, tDone];
+  };
   const [timeGuardDialog, setTimeGuardDialog] = useState<{
     taskId: string;
     guard: TaskTimeGuardResult;
@@ -69,6 +170,15 @@ export function App() {
   const [quickSheetDate, setQuickSheetDate] = useState<string | null>(null);
   const [focusQuickAddTrigger, setFocusQuickAddTrigger] = useState(0);
   const [emailVerifiedNotice, setEmailVerifiedNotice] = useState(false);
+  const [courseInspect, setCourseInspect] = useState<{
+    mode: 'preview' | 'edit';
+    course: CourseItem;
+    dateYmd?: string;
+  } | null>(null);
+
+  const openCoursePreview = (course: CourseItem, dateYmd?: string) => {
+    setCourseInspect({ mode: 'preview', course, dateYmd });
+  };
 
   useEffect(() => {
     const hash = window.location.hash || '';
@@ -85,8 +195,12 @@ export function App() {
       setTimeGuardDialog(null);
       return true;
     }
-    if (aiDrawer.open) {
-      setAiDrawer((s) => ({ ...s, open: false }));
+    if (courseInspect) {
+      setCourseInspect(null);
+      return true;
+    }
+    if (aiPhase === 'open' || aiPhase === 'entering') {
+      closeAiWithTransition();
       return true;
     }
     if (dedupeModalOpen) {
@@ -101,8 +215,8 @@ export function App() {
       setImportExamOpen(false);
       return true;
     }
-    if (importModalOpen) {
-      setImportModalOpen(false);
+    if (importModalState.open) {
+      setImportModalState((prev) => ({ ...prev, open: false }));
       return true;
     }
     if (syncModalOpen) {
@@ -167,11 +281,12 @@ export function App() {
 
       if (e.key === 'Escape') {
         if (timeGuardDialog) setTimeGuardDialog(null);
-        else if (aiDrawer.open) setAiDrawer((s) => ({ ...s, open: false }));
+        else if (courseInspect) setCourseInspect(null);
+        else if (aiPhase === 'open' || aiPhase === 'entering') closeAiWithTransition();
         else if (dedupeModalOpen) setDedupeModalOpen(false);
         else if (smartQueryOpen) setSmartQueryOpen(false);
         else if (importExamOpen) setImportExamOpen(false);
-        else if (importModalOpen) setImportModalOpen(false);
+        else if (importModalState.open) setImportModalState((prev) => ({ ...prev, open: false }));
         else if (syncModalOpen) setSyncModalOpen(false);
         else if (listModalState.open) setListModalState({ open: false, editing: null });
         else if (quickSheetOpen) setQuickSheetOpen(false);
@@ -196,11 +311,12 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     timeGuardDialog,
-    aiDrawer.open,
+    courseInspect,
+    aiPhase,
     dedupeModalOpen,
     smartQueryOpen,
     importExamOpen,
-    importModalOpen,
+    importModalState.open,
     syncModalOpen,
     listModalState.open,
     quickSheetOpen,
@@ -252,7 +368,7 @@ export function App() {
               key={s.course.id}
               type="button"
               className="today-course-chip"
-              onClick={() => app.setActiveView({ kind: 'smart', id: 'timetable' })}
+              onClick={() => openCoursePreview(s.course, getTodayYMD())}
             >
               <span className="list-dot" style={{ width: 6, height: 6, background: s.course.color }} />
               <span className="today-course-time">{s.startTime}</span>
@@ -270,14 +386,17 @@ export function App() {
     <div className="app-shell">
       <TopBar
         theme={app.theme}
+        appIcon={app.appIcon}
         onToggleTheme={app.toggleTheme}
+        uiSoundEnabled={app.uiSoundEnabled}
+        onToggleUiSound={app.toggleUiSound}
         onToggleSidebar={handleToggleSidebar}
         searchQuery={app.searchQuery}
         onSearchChange={app.setSearchQuery}
         syncState={app.syncState}
         user={app.user}
         aiConfigured={hasAiApiKey(app.aiConfig)}
-        onOpenAi={() => setAiDrawer({ open: true, tab: 'chat' })}
+        onOpenAi={(origin) => openAiWithTransition('chat', origin)}
         onOpenSyncModal={() => setSyncModalOpen(true)}
         onManualSync={() => app.refreshCloudData(false)}
       />
@@ -295,7 +414,7 @@ export function App() {
           lists={app.data.lists}
           counts={app.counts}
           onQuickCreate={handleComposeClick}
-          onImportTimetable={() => setImportModalOpen(true)}
+          onImportTimetable={(mode = 'file') => setImportModalState({ open: true, mode })}
           onOpenSmartQuery={() => setSmartQueryOpen(true)}
           onImportExams={() => setImportExamOpen(true)}
           onOpenNewList={() => setListModalState({ open: true, editing: null })}
@@ -312,7 +431,7 @@ export function App() {
               onDeleteCourse={app.deleteCourse}
               onRemoveCourseWeeks={app.removeCourseWeeks}
               onUpdateSettings={app.updateTimetableSettings}
-              onOpenImport={() => setImportModalOpen(true)}
+              onOpenImport={(mode = 'file') => setImportModalState({ open: true, mode })}
               onOpenSmartQuery={() => setSmartQueryOpen(true)}
               onOpenDedupe={() => setDedupeModalOpen(true)}
             />
@@ -331,6 +450,7 @@ export function App() {
                 setQuickSheetDate(ymd);
                 setQuickSheetOpen(true);
               }}
+              onPreviewCourse={openCoursePreview}
               onJumpTimetable={() => app.setActiveView({ kind: 'smart', id: 'timetable' })}
               onOpenImportExams={() => setImportExamOpen(true)}
               onUpdateTimetableSettings={app.updateTimetableSettings}
@@ -359,8 +479,18 @@ export function App() {
               onReorderTasks={app.reorderTasks}
               onRescheduleOverdue={app.rescheduleOverdueToToday}
               onClearCompleted={app.clearCompletedTasks}
-              onJumpScheduled={() => app.setActiveView({ kind: 'smart', id: 'scheduled' })}
+              onSelectView={(view) => {
+                app.setActiveView(view);
+                app.setSearchQuery('');
+              }}
+              viewCounts={{
+                today: app.counts.today,
+                all: app.counts.all,
+                starred: app.counts.starred,
+              }}
+              onJumpScheduled={() => app.setActiveView({ kind: 'smart', id: 'all' })}
               onJumpTimetable={() => app.setActiveView({ kind: 'smart', id: 'timetable' })}
+              onPreviewCourse={openCoursePreview}
               onEditCurrentList={(list) => setListModalState({ open: true, editing: list })}
             />
           )}
@@ -387,13 +517,16 @@ export function App() {
 
       <MobileNav
         activeView={app.activeView}
-        aiOpen={aiDrawer.open}
+        aiPhase={aiPhase}
+        dockMode={app.mobileDockMode}
         onSelectView={(view) => {
-          setAiDrawer((s) => (s.open ? { ...s, open: false } : s));
+          if (aiPhase === 'open' || aiPhase === 'entering') {
+            closeAiWithTransition();
+          }
           app.setActiveView(view);
           app.setSearchQuery('');
         }}
-        onOpenAi={() => setAiDrawer({ open: true, tab: 'chat' })}
+        onOpenAi={(origin) => openAiWithTransition('chat', origin)}
         onOpenQuickAdd={() => {
           const defaultDate =
             app.activeView.kind === 'smart' &&
@@ -418,14 +551,16 @@ export function App() {
       />
 
       <ImportTimetableModal
-        open={importModalOpen}
+        open={importModalState.open}
+        initialMode={importModalState.mode}
+        courses={app.data.courses}
         settings={app.data.timetableSettings}
         aiConfig={app.aiConfig}
-        onClose={() => setImportModalOpen(false)}
+        onClose={() => setImportModalState((prev) => ({ ...prev, open: false }))}
         onImport={app.importCoursesBatch}
         onOpenAiSettings={() => {
-          setImportModalOpen(false);
-          setAiDrawer({ open: true, tab: 'config' });
+          setImportModalState((prev) => ({ ...prev, open: false }));
+          openAiWithTransition('config');
         }}
       />
 
@@ -440,7 +575,7 @@ export function App() {
         onUpdateSettings={app.updateTimetableSettings}
         onOpenAiSettings={() => {
           setImportExamOpen(false);
-          setAiDrawer({ open: true, tab: 'config' });
+          openAiWithTransition('config');
         }}
       />
 
@@ -453,7 +588,7 @@ export function App() {
         onImportCourses={(courses, replaceAll) => app.importCoursesBatch(courses, replaceAll)}
         onOpenAiSettings={() => {
           setSmartQueryOpen(false);
-          setAiDrawer({ open: true, tab: 'config' });
+          openAiWithTransition('config');
         }}
       />
 
@@ -465,16 +600,20 @@ export function App() {
         onApplyPlan={app.applyCourseDedupePlan}
         onOpenAiSettings={() => {
           setDedupeModalOpen(false);
-          setAiDrawer({ open: true, tab: 'config' });
+          openAiWithTransition('config');
         }}
       />
 
       <AiAssistantDrawer
         key={app.user?.id || 'local'}
-        open={aiDrawer.open}
-        initialTab={aiDrawer.tab}
+        open={aiDrawerVisible}
+        transitionPhase={aiPhase}
+        initialTab={aiDrawerTab}
         data={app.data}
         aiConfig={app.aiConfig}
+        cloudUserEmail={app.user?.email || null}
+        mobileDockMode={app.mobileDockMode}
+        onChangeMobileDockMode={app.setMobileDockMode}
         onUpdateAiConfig={app.updateAiConfig}
         onRefreshNextPlan={app.refreshAiNextPlan}
         onExecuteReschedule={app.applyAiRescheduleAction}
@@ -482,8 +621,11 @@ export function App() {
         onExecuteCreateTasksBatch={app.applyAiCreateTasksBatch}
         onExecuteBatchExams={app.applyAiBatchExamsAction}
         onExecuteBatchCourses={app.applyAiBatchCoursesAction}
-        onClose={() => setAiDrawer((s) => ({ ...s, open: false }))}
+        onExecuteAction={app.executeAiAction}
+        onClose={closeAiWithTransition}
       />
+
+      <AiTransitionOverlay phase={aiPhase} origin={aiStarOrigin} runId={aiFxRunId} />
 
       <SyncModal
         open={syncModalOpen}
@@ -502,7 +644,75 @@ export function App() {
         onMigrateLocal={app.migrateLocalToCloud}
         onExportJson={app.exportBackupJson}
         onImportJson={app.importBackupJson}
+        mobileDockMode={app.mobileDockMode}
+        onChangeMobileDockMode={app.setMobileDockMode}
+        appIcon={app.appIcon}
+        onChangeAppIcon={app.setAppIcon}
       />
+
+      {/* Course Preview -> Edit Modal triggered from Home / Today Banner / Calendar (no forced timetable jump) */}
+      {courseInspect && (() => {
+        const liveCourse =
+          app.data.courses.find((c) => c.id === courseInspect.course.id) || courseInspect.course;
+        const refDate = courseInspect.dateYmd || getTodayYMD();
+        const contextWeek = Math.max(
+          1,
+          Math.min(
+            app.data.timetableSettings.totalWeeks,
+            getSemesterWeekForDate(refDate, app.data.timetableSettings),
+          ),
+        );
+        const rawPeriods =
+          app.data.timetableSettings.periods.length > 0
+            ? app.data.timetableSettings.periods
+            : DEFAULT_PERIODS;
+        const maxP = Math.max(rawPeriods.length, liveCourse.endPeriod, 1);
+        const periods = Array.from({ length: Math.min(14, maxP) }, (_, idx) => {
+          const p = idx + 1;
+          return rawPeriods.find((item) => item.period === p) || { period: p, start: '', end: '' };
+        });
+
+        if (courseInspect.mode === 'preview') {
+          return (
+            <CoursePreviewModal
+              course={liveCourse}
+              settings={app.data.timetableSettings}
+              contextWeek={contextWeek}
+              contextDateLabel={courseInspect.dateYmd ? formatFullDateCN(courseInspect.dateYmd) : undefined}
+              onClose={() => setCourseInspect(null)}
+              onEdit={() =>
+                setCourseInspect((prev) => (prev ? { ...prev, mode: 'edit', course: liveCourse } : null))
+              }
+              onOpenTimetable={() => {
+                setCourseInspect(null);
+                app.setActiveView({ kind: 'smart', id: 'timetable' });
+              }}
+            />
+          );
+        }
+
+        return (
+          <CourseEditModal
+            editing={liveCourse}
+            viewWeek={contextWeek}
+            periods={periods}
+            defaultDay={liveCourse.dayOfWeek}
+            defaultPeriod={liveCourse.startPeriod}
+            onClose={() => setCourseInspect(null)}
+            onSave={(input) => {
+              app.updateCourse(liveCourse.id, input);
+            }}
+            onRemoveSingleWeek={(weekNum) => {
+              app.removeCourseWeeks(liveCourse.id, [weekNum]);
+              setCourseInspect(null);
+            }}
+            onDelete={() => {
+              app.deleteCourse(liveCourse.id);
+              setCourseInspect(null);
+            }}
+          />
+        );
+      })()}
 
       <ListModal
         open={listModalState.open}

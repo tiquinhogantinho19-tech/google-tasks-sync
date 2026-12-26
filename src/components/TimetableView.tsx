@@ -5,25 +5,26 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Eye,
   FileSpreadsheet,
   MapPin,
   Minus,
   MoreVertical,
+  Pencil,
   Plus,
+  QrCode,
   Settings,
+  Share2,
   Sparkles,
-  Trash2,
   Upload,
   User,
   X,
 } from 'lucide-react';
 import {
-  COURSE_COLORS,
   WEEKDAY_NAMES_MON,
   type CourseItem,
   type PeriodTime,
   type TimetableSettings,
-  type WeekParity,
 } from '../types';
 import type { CourseInput } from '../hooks/useTasksApp';
 import { getTodayYMD } from '../utils/date';
@@ -32,8 +33,6 @@ import {
   SCHEDULE_PRESETS,
   computeSemesterStartFromWeek,
   formatCourseWeeksLabel,
-  formatWeeksCompact,
-  getCourseActiveWeeks,
   getCourseTimeRange,
   getDatesForWeek,
   getDayOfWeekMon1,
@@ -41,9 +40,11 @@ import {
   getWeekDateRange,
   isCourseActiveInWeek,
   normalizeToMondayYMD,
-  pickCourseColor,
 } from '../utils/timetable';
+import { playSoftSwitchTick } from '../utils/uiSound';
+import { CourseEditModal, CoursePreviewModal } from './CourseModals';
 import { FirstWeekModal } from './FirstWeekModal';
+import type { ImportTimetableMode } from './ImportTimetableModal';
 import { detectDuplicateCourseGroups } from '../utils/courseDedupe';
 
 interface TimetableViewProps {
@@ -54,7 +55,7 @@ interface TimetableViewProps {
   onDeleteCourse: (id: string) => void;
   onRemoveCourseWeeks: (id: string, weeks: number[]) => void;
   onUpdateSettings: (next: TimetableSettings) => void;
-  onOpenImport: () => void;
+  onOpenImport: (mode?: ImportTimetableMode) => void;
   onOpenSmartQuery: () => void;
   onOpenDedupe: () => void;
 }
@@ -148,6 +149,7 @@ export function TimetableView({
   });
 
   const toggleMobileViewMode = () => {
+    playSoftSwitchTick();
     setMobileViewMode((m) => {
       const next = m === 'day' ? 'grid' : 'day';
       try {
@@ -158,6 +160,30 @@ export function TimetableView({
       return next;
     });
   };
+
+  // Read-only mode (default) vs Edit mode so tapping a course previews details instead of opening edit form
+  const [editMode, setEditMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('gts_tt_edit_mode_v1') === 'edit';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleEditMode = () => {
+    playSoftSwitchTick();
+    setEditMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('gts_tt_edit_mode_v1', next ? 'edit' : 'readonly');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const [previewCourse, setPreviewCourse] = useState<CourseItem | null>(null);
 
   // 当用户重新设置了开学第 1 周或总周数时，课表视图自动跟随切到新的本周
   useEffect(() => {
@@ -282,6 +308,21 @@ export function TimetableView({
 
           <button
             type="button"
+            className={`chip-btn tt-edit-mode-btn ${editMode ? 'active' : ''}`}
+            style={{ height: 30 }}
+            onClick={toggleEditMode}
+            title={
+              editMode
+                ? '当前为编辑模式（点击课程/空格直接编辑）· 点击切回只读模式'
+                : '当前为只读模式（点击课程放大查看详情）· 点击切换编辑模式'
+            }
+          >
+            {editMode ? <Pencil size={12} /> : <Eye size={12} />}
+            <span>{editMode ? '编辑' : '只读'}</span>
+          </button>
+
+          <button
+            type="button"
             className="chip-btn tt-mode-toggle-btn"
             style={{ height: 30 }}
             onClick={toggleMobileViewMode}
@@ -323,11 +364,35 @@ export function TimetableView({
                   role="menuitem"
                   onClick={() => {
                     setMoreMenuOpen(false);
-                    onOpenImport();
+                    onOpenImport('file');
                   }}
                 >
                   <Upload size={15} />
                   <span className="g-menu-text">导入个人课表</span>
+                </button>
+                <button
+                  type="button"
+                  className="g-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenImport('qr');
+                  }}
+                >
+                  <QrCode size={15} />
+                  <span className="g-menu-text">二维码导入课表</span>
+                </button>
+                <button
+                  type="button"
+                  className="g-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenImport('share');
+                  }}
+                >
+                  <Share2 size={15} />
+                  <span className="g-menu-text">分享课表二维码</span>
                 </button>
                 <button
                   type="button"
@@ -357,6 +422,19 @@ export function TimetableView({
                   </button>
                 )}
                 <div className="g-menu-divider" />
+                <button
+                  type="button"
+                  className="g-menu-item"
+                  role="menuitemcheckbox"
+                  aria-checked={editMode}
+                  onClick={() => {
+                    toggleEditMode();
+                    setMoreMenuOpen(false);
+                  }}
+                >
+                  <span className="g-menu-check">{editMode && <Check size={14} />}</span>
+                  <span className="g-menu-text">编辑模式（点击即改课）</span>
+                </button>
                 <button
                   type="button"
                   className="g-menu-item"
@@ -432,10 +510,16 @@ export function TimetableView({
             <div className="empty-state" style={{ padding: '44px 16px' }}>
               <h2 className="empty-title">{WEEKDAY_NAMES_MON[mobileDay - 1]} 没有排课</h2>
               <p className="empty-desc">可以导入学校课表（自动适配上下课时间），或点击右上角手动添加。</p>
-              <button type="button" className="btn-tonal" onClick={onOpenImport}>
-                <Upload size={15} />
-                一键导入课表
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button type="button" className="btn-tonal" onClick={() => onOpenImport('file')}>
+                  <Upload size={15} />
+                  一键导入课表
+                </button>
+                <button type="button" className="btn-tonal" onClick={() => onOpenImport('qr')}>
+                  <QrCode size={15} />
+                  二维码导入
+                </button>
+              </div>
             </div>
           ) : (
             mobileDayCourses.map((course) => {
@@ -446,7 +530,13 @@ export function TimetableView({
                   key={course.id}
                   className={`tt-mobile-card ${activeNow ? '' : 'inactive'}`}
                   style={{ borderLeftColor: course.color }}
-                  onClick={() => setCourseModal({ open: true, editing: course })}
+                  onClick={() => {
+                    if (editMode) {
+                      setCourseModal({ open: true, editing: course });
+                    } else {
+                      setPreviewCourse(course);
+                    }
+                  }}
                 >
                   <div className="tt-mobile-card-top">
                     <span className="tt-mobile-course-name">{course.name}</span>
@@ -526,17 +616,22 @@ export function TimetableView({
                 {visiblePeriods.map((p) => (
                   <div
                     key={p.period}
-                    className="tt-bg-cell"
+                    className={`tt-bg-cell ${editMode ? 'editable' : 'readonly'}`}
                     style={{ height: ROW_H }}
-                    onClick={() =>
+                    onClick={() => {
+                      if (!editMode) return;
                       setCourseModal({
                         open: true,
                         editing: null,
                         defaultDay: day,
                         defaultPeriod: p.period,
-                      })
+                      });
+                    }}
+                    title={
+                      editMode
+                        ? `点击在${WEEKDAY_NAMES_MON[day - 1]}第${p.period}节添加课程`
+                        : undefined
                     }
-                    title={`点击在${WEEKDAY_NAMES_MON[day - 1]}第${p.period}节添加课程`}
                   />
                 ))}
 
@@ -570,7 +665,11 @@ export function TimetableView({
                       }${course.teacher ? ' · ' + course.teacher : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setCourseModal({ open: true, editing: course });
+                        if (editMode) {
+                          setCourseModal({ open: true, editing: course });
+                        } else {
+                          setPreviewCourse(course);
+                        }
                       }}
                     >
                       <div className="tt-course-title">{course.name}</div>
@@ -594,6 +693,21 @@ export function TimetableView({
           })}
         </div>
       </div>
+
+      {/* Enlarged Read-Only Course Preview Modal */}
+      {previewCourse && (
+        <CoursePreviewModal
+          course={previewCourse}
+          settings={settings}
+          contextWeek={viewWeek}
+          onClose={() => setPreviewCourse(null)}
+          onEdit={() => {
+            const target = previewCourse;
+            setPreviewCourse(null);
+            setCourseModal({ open: true, editing: target });
+          }}
+        />
+      )}
 
       {/* Add / Edit Course Modal */}
       {courseModal.open && (
@@ -654,339 +768,6 @@ export function TimetableView({
         onClose={() => setFirstWeekOpen(false)}
         onSave={onUpdateSettings}
       />
-    </div>
-  );
-}
-
-interface CourseEditModalProps {
-  editing: CourseItem | null;
-  viewWeek: number;
-  periods: PeriodTime[];
-  defaultDay: number;
-  defaultPeriod: number;
-  onClose: () => void;
-  onSave: (input: CourseInput) => void;
-  onRemoveSingleWeek?: (weekNum: number) => void;
-  onDelete?: () => void;
-}
-
-function CourseEditModal({
-  editing,
-  viewWeek,
-  periods,
-  defaultDay,
-  defaultPeriod,
-  onClose,
-  onSave,
-  onRemoveSingleWeek,
-  onDelete,
-}: CourseEditModalProps) {
-  const maxP = Math.max(periods.length, editing?.endPeriod || 1);
-  const [name, setName] = useState(editing?.name || '');
-  const [location, setLocation] = useState(editing?.location || '');
-  const [teacher, setTeacher] = useState(editing?.teacher || '');
-  const [dayOfWeek, setDayOfWeek] = useState(editing?.dayOfWeek || defaultDay);
-  const [startPeriod, setStartPeriod] = useState(
-    Math.min(maxP, editing?.startPeriod || defaultPeriod),
-  );
-  const [endPeriod, setEndPeriod] = useState(
-    Math.min(
-      maxP,
-      editing?.endPeriod || (periods.length <= 7 ? defaultPeriod : Math.min(maxP, defaultPeriod + 1)),
-    ),
-  );
-  const [startTime, setStartTime] = useState(editing?.startTime || '');
-  const [endTime, setEndTime] = useState(editing?.endTime || '');
-  const [startWeek, setStartWeek] = useState(editing?.startWeek || 1);
-  const [endWeek, setEndWeek] = useState(editing?.endWeek || 16);
-  const [weekType, setWeekType] = useState<WeekParity>(editing?.weekType || 'all');
-  const [customWeeks, setCustomWeeks] = useState<number[] | undefined>(editing?.weeks);
-  const [color, setColor] = useState(editing?.color || pickCourseColor(editing?.name || '课'));
-  const [notes, setNotes] = useState(editing?.notes || '');
-
-  const activeWeeks = useMemo(
-    () => (editing ? getCourseActiveWeeks(editing) : []),
-    [editing],
-  );
-  const canRemoveOnlyCurrentWeek = Boolean(
-    editing && onRemoveSingleWeek && activeWeeks.length > 1 && activeWeeks.includes(viewWeek),
-  );
-
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) return;
-    onSave({
-      name,
-      teacher,
-      location,
-      dayOfWeek,
-      startPeriod,
-      endPeriod: Math.max(startPeriod, endPeriod),
-      startTime: startTime || undefined,
-      endTime: endTime || undefined,
-      startWeek,
-      endWeek: Math.max(startWeek, endWeek),
-      weekType,
-      weeks: customWeeks && customWeeks.length > 0 ? customWeeks : undefined,
-      color,
-      notes,
-    });
-    onClose();
-  };
-
-  return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
-      <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
-        <div className="modal-header">
-          <h3 className="modal-title">{editing ? '编辑课程' : '添加课程'}</h3>
-          <button type="button" className="icon-btn icon-btn-sm" onClick={onClose} aria-label="关闭">
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className="modal-body">
-          <div className="detail-field">
-            <label className="detail-label" htmlFor="c-name">课程名称</label>
-            <input
-              id="c-name"
-              type="text"
-              className="field-control"
-              placeholder="例如：操作系统、数据结构与算法"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              autoFocus
-              required
-            />
-          </div>
-
-          <div className="detail-row-inputs">
-            <div className="detail-field">
-              <label className="detail-label" htmlFor="c-loc">上课教室</label>
-              <input
-                id="c-loc"
-                type="text"
-                className="field-control"
-                placeholder="例如：教3-204"
-                value={location}
-                onChange={(e) => setLocation(e.target.value)}
-              />
-            </div>
-            <div className="detail-field">
-              <label className="detail-label" htmlFor="c-teacher">任课教师</label>
-              <input
-                id="c-teacher"
-                type="text"
-                className="field-control"
-                placeholder="例如：张老师"
-                value={teacher}
-                onChange={(e) => setTeacher(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="detail-row-inputs" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
-            <div className="detail-field">
-              <label className="detail-label" htmlFor="c-day">星期</label>
-              <select
-                id="c-day"
-                className="field-control"
-                value={dayOfWeek}
-                onChange={(e) => setDayOfWeek(Number(e.target.value))}
-              >
-                {WEEKDAY_NAMES_MON.map((wd, idx) => (
-                  <option key={wd} value={idx + 1}>{wd}</option>
-                ))}
-              </select>
-            </div>
-            <div className="detail-field">
-              <label className="detail-label" htmlFor="c-sp">开始节次</label>
-              <select
-                id="c-sp"
-                className="field-control"
-                value={startPeriod}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setStartPeriod(v);
-                  if (endPeriod < v) setEndPeriod(v);
-                }}
-              >
-                {periods.map((p) => (
-                  <option key={p.period} value={p.period}>
-                    第{p.period}节{p.start ? ` (${p.start})` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="detail-field">
-              <label className="detail-label" htmlFor="c-ep">结束节次</label>
-              <select
-                id="c-ep"
-                className="field-control"
-                value={endPeriod}
-                onChange={(e) => setEndPeriod(Number(e.target.value))}
-              >
-                {periods
-                  .filter((p) => p.period >= startPeriod)
-                  .map((p) => (
-                    <option key={p.period} value={p.period}>
-                      第{p.period}节{p.end ? ` (${p.end})` : ''}
-                    </option>
-                  ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="detail-field">
-            <div className="detail-label" style={{ justifyContent: 'space-between' }}>
-              <span>自定义起止时间（留空则自动跟随上方节次作息表）</span>
-              {(startTime || endTime) && (
-                <button
-                  type="button"
-                  className="btn-text"
-                  style={{ height: 22, padding: '0 6px', fontSize: 11 }}
-                  onClick={() => {
-                    setStartTime('');
-                    setEndTime('');
-                  }}
-                >
-                  清除
-                </button>
-              )}
-            </div>
-            <div className="detail-row-inputs">
-              <input
-                type="time"
-                className="field-control"
-                value={startTime}
-                onChange={(e) => setStartTime(e.target.value)}
-                aria-label="自定义上课时间"
-              />
-              <input
-                type="time"
-                className="field-control"
-                value={endTime}
-                onChange={(e) => setEndTime(e.target.value)}
-                aria-label="自定义下课时间"
-              />
-            </div>
-          </div>
-
-          <div className="detail-row-inputs" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
-            <div className="detail-field">
-              <label className="detail-label" htmlFor="c-sw">起始周</label>
-              <input
-                id="c-sw"
-                type="number"
-                min={1}
-                max={25}
-                className="field-control"
-                value={startWeek}
-                onChange={(e) => {
-                  const v = Math.max(1, Math.min(25, Number(e.target.value) || 1));
-                  setStartWeek(v);
-                  if (endWeek < v) setEndWeek(v);
-                  setCustomWeeks(undefined);
-                }}
-              />
-            </div>
-            <div className="detail-field">
-              <label className="detail-label" htmlFor="c-ew">结束周</label>
-              <input
-                id="c-ew"
-                type="number"
-                min={startWeek}
-                max={25}
-                className="field-control"
-                value={endWeek}
-                onChange={(e) => {
-                  const v = Math.max(startWeek, Math.min(25, Number(e.target.value) || startWeek));
-                  setEndWeek(v);
-                  setCustomWeeks(undefined);
-                }}
-              />
-            </div>
-            <div className="detail-field">
-              <label className="detail-label" htmlFor="c-wt">单双周</label>
-              <select
-                id="c-wt"
-                className="field-control"
-                value={weekType}
-                onChange={(e) => {
-                  setWeekType(e.target.value as WeekParity);
-                  setCustomWeeks(undefined);
-                }}
-              >
-                <option value="all">每周</option>
-                <option value="odd">仅单周</option>
-                <option value="even">仅双周</option>
-              </select>
-            </div>
-          </div>
-
-          {customWeeks && customWeeks.length > 0 && (
-            <div className="fw-hint" style={{ marginTop: -6 }}>
-              当前为非连续自定义周次：<strong>{formatWeeksCompact(customWeeks)}</strong>（修改起止周或单双周将重置为连续周次）
-            </div>
-          )}
-
-          <div className="detail-field">
-            <span className="detail-label">课程色标</span>
-            <div className="color-palette">
-              {COURSE_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  className={`color-swatch ${color === c ? 'selected' : ''}`}
-                  style={{ background: c }}
-                  onClick={() => setColor(c)}
-                >
-                  {color === c && <Check size={13} strokeWidth={3} />}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="detail-field">
-            <label className="detail-label" htmlFor="c-notes">备注</label>
-            <input
-              id="c-notes"
-              type="text"
-              className="field-control"
-              placeholder="如：需要带电脑 / 实验报告要求"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-            />
-          </div>
-        </div>
-
-        <div className="modal-footer course-edit-footer">
-          {editing && onDelete ? (
-            <div className="course-delete-actions">
-              {canRemoveOnlyCurrentWeek && onRemoveSingleWeek && (
-                <button
-                  type="button"
-                  className="btn-text"
-                  style={{ color: 'var(--warning)' }}
-                  onClick={() => onRemoveSingleWeek(viewWeek)}
-                  title={`仅从第 ${viewWeek} 周移出本节课，其他周次正常保留`}
-                >
-                  仅删第 {viewWeek} 周
-                </button>
-              )}
-              <button type="button" className="btn-text btn-danger-text" onClick={onDelete}>
-                <Trash2 size={14} />
-                {canRemoveOnlyCurrentWeek ? '删整门课' : '删除课程'}
-              </button>
-            </div>
-          ) : (
-            <span />
-          )}
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn-text" onClick={onClose}>取消</button>
-            <button type="submit" className="btn-primary" disabled={!name.trim()}>保存</button>
-          </div>
-        </div>
-      </form>
     </div>
   );
 }

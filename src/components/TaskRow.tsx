@@ -1,7 +1,14 @@
-import { Calendar, Check, Clock, GripVertical, Hourglass, ListChecks, Repeat, Star } from 'lucide-react';
+import { Calendar, Check, Clock, GripVertical, Hourglass, ListChecks, MapPin, Repeat, Star } from 'lucide-react';
 import { REPEAT_LABELS, type Subtask, type TaskItem, type TaskList } from '../types';
 import { formatRelativeDue, getTaskWindowInfo, isDueToday, isOverdue } from '../utils/date';
 import { getTagColorStyle } from '../utils/tags';
+
+function extractLocationFromTask(task: Pick<TaskItem, 'location' | 'notes'>): string {
+  const direct = (task.location || '').trim();
+  if (direct) return direct;
+  const match = (task.notes || '').match(/(?:地点|考场|教室|会议室|位置)\s*[:：]\s*([^·\n|;；]+)/);
+  return match?.[1] ? match[1].trim().slice(0, 60) : '';
+}
 
 interface TaskRowProps {
   task: TaskItem;
@@ -40,6 +47,7 @@ export function TaskRow({
   const overdue = !task.isCompleted && (win.isWindow ? win.phase === 'overdue' : isOverdue(task.dueDate, task.dueTime));
   const dueToday = !task.isCompleted && !win.isWindow && isDueToday(task.dueDate) && !overdue;
   const completedSubCount = subtasks.filter((s) => s.isCompleted).length;
+  const displayLocation = extractLocationFromTask(task);
 
   return (
     <div
@@ -93,6 +101,7 @@ export function TaskRow({
         )}
 
         {(task.dueDate ||
+          displayLocation ||
           (task.tags && task.tags.length > 0) ||
           (showListBadge && list) ||
           subtasks.length > 0 ||
@@ -132,6 +141,13 @@ export function TaskRow({
                   {formatRelativeDue(task.dueDate, task.dueTime)}
                 </span>
               )
+            )}
+
+            {displayLocation && !task.isCompleted && (
+              <span className="meta-pill subtle" title={`地点：${displayLocation}`}>
+                <MapPin size={11} />
+                {displayLocation}
+              </span>
             )}
 
             {task.tags &&
