@@ -5,6 +5,7 @@ import {
   CheckSquare,
   ChevronDown,
   FileSpreadsheet,
+  Globe,
   GraduationCap,
   ListPlus,
   Pencil,
@@ -186,6 +187,15 @@ export function Sidebar({
               >
                 <Upload size={16} />
                 <span className="g-menu-text">导入个人课表</span>
+              </button>
+              <button
+                type="button"
+                className="g-menu-item"
+                role="menuitem"
+                onClick={() => runCreateAction(() => onImportTimetable('portal'))}
+              >
+                <Globe size={16} />
+                <span className="g-menu-text">教务登录导课</span>
               </button>
               <button
                 type="button"

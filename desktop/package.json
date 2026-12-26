@@ -1,7 +1,7 @@
 {
   "name": "google-tasks-sync-desktop",
   "productName": "日程清单",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "description": "Google 风格多端同步日程清单、课表与 AI 助手桌面客户端",
   "author": "longer",
   "main": "main.cjs",
@@ -27,6 +27,8 @@
     "files": [
       "main.cjs",
       "preload.cjs",
+      "portal-shell.html",
+      "portal-preload.cjs",
       "package.json",
       "build/icon.ico",
       "build/icons/*.png",

@@ -570,8 +570,38 @@ export function parseIcsTimetable(
 }
 
 /**
- * 2. 解析教务系统另存网页 (.html) 课表：同时自动提取左侧时间列的真实作息时间！
+ * 2. 解析教务系统另存网页 (.html) / 内嵌浏览器提取的课表 DOM：
+ *    支持 rowspan/colspan 二维网格对齐、新正方 (.timetable_con)、强智 (.kbcontent)、旧正方与青果/URP 表格，
+ *    并自动提取左侧时间列的真实作息时间！
  */
+function htmlElementToCleanLines(el: Element): string {
+  const clone = el.cloneNode(true) as HTMLElement;
+  // Remove hidden helper spans commonly used in QZ/ZF tables
+  clone.querySelectorAll('script,style,.sr-only,[style*="display:none"],[style*="display: none"]').forEach((n) => n.remove());
+  // Preserve title hints like <span title="上课地点"> / <font title="老师">
+  clone.querySelectorAll('[title]').forEach((node) => {
+    const titleAttr = (node.getAttribute('title') || '').trim();
+    const txt = (node.textContent || '').trim();
+    if (!txt) return;
+    if (/^(?:上课地点|教室|地点)$/.test(titleAttr) && !/^(?:上课地点|教室|地点)[:：]/.test(txt)) {
+      node.textContent = `教室：${txt}`;
+    } else if (/^(?:教师|老师|任课教师)$/.test(titleAttr) && !/^(?:教师|老师)[:：]/.test(txt)) {
+      node.textContent = `教师：${txt}`;
+    }
+  });
+  const rawHtml = clone.innerHTML
+    .replace(/<hr\s*\/?>/gi, '\n---\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:div|p|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ');
+  return rawHtml
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n[ \t]+/g, '\n')
+    .trim();
+}
+
 export function parseHtmlTimetable(html: string): ParseTimetableResult {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, 'text/html');
@@ -580,18 +610,48 @@ export function parseHtmlTimetable(html: string): ParseTimetableResult {
   const extractedRowPeriods: PeriodTime[] = [];
 
   for (const table of tables) {
-    const rows = Array.from(table.querySelectorAll('tr'));
+    // Only take direct/own rows of this table (avoid double-counting nested tables)
+    const rows = Array.from(table.querySelectorAll('tr')).filter((tr) => tr.closest('table') === table);
     if (rows.length < 3) continue;
+
+    // Build 2D cell occupancy matrix respecting rowspan & colspan so columns never shift left!
+    const grid: Array<Array<{ cell: Element; isOrigin: boolean; rowSpan: number; colSpan: number } | undefined>> = [];
+    for (let r = 0; r < rows.length; r++) {
+      if (!grid[r]) grid[r] = [];
+      const rowCells = Array.from(rows[r].children).filter(
+        (el) => el.tagName === 'TD' || el.tagName === 'TH',
+      );
+      let c = 0;
+      for (const cell of rowCells) {
+        while (grid[r][c]) c++;
+        const rowSpan = clamp(Number(cell.getAttribute('rowspan')) || 1, 1, 20);
+        const colSpan = clamp(Number(cell.getAttribute('colspan')) || 1, 1, 14);
+        for (let dr = 0; dr < rowSpan; dr++) {
+          if (!grid[r + dr]) grid[r + dr] = [];
+          for (let dc = 0; dc < colSpan; dc++) {
+            grid[r + dr][c + dc] = {
+              cell,
+              isOrigin: dr === 0 && dc === 0,
+              rowSpan,
+              colSpan,
+            };
+          }
+        }
+        c += colSpan;
+      }
+    }
 
     let dayColMap = new Map<number, number>();
     let headerRowIdx = -1;
-    for (let r = 0; r < Math.min(4, rows.length); r++) {
-      const cells = Array.from(rows[r].querySelectorAll('th,td'));
+    for (let r = 0; r < Math.min(4, grid.length); r++) {
       const tempMap = new Map<number, number>();
-      cells.forEach((cell, idx) => {
-        const d = parseDayOfWeek(cell.textContent || '');
-        if (d) tempMap.set(idx, d);
-      });
+      const rowSlots = grid[r] || [];
+      for (let colIdx = 0; colIdx < rowSlots.length; colIdx++) {
+        const slot = rowSlots[colIdx];
+        if (!slot) continue;
+        const d = parseDayOfWeek(slot.cell.textContent || '');
+        if (d) tempMap.set(colIdx, d);
+      }
       if (tempMap.size >= 5) {
         dayColMap = tempMap;
         headerRowIdx = r;
@@ -601,53 +661,111 @@ export function parseHtmlTimetable(html: string): ParseTimetableResult {
 
     if (dayColMap.size < 5) continue;
 
+    const firstDayCol = Math.min(...Array.from(dayColMap.keys()));
     let runningPeriod = 1;
-    for (let r = headerRowIdx + 1; r < rows.length; r++) {
-      const cells = Array.from(rows[r].querySelectorAll('th,td'));
-      if (cells.length === 0) continue;
 
-      const rowLabel = `${cells[0]?.textContent || ''} ${cells[1]?.textContent || ''}`;
+    for (let r = headerRowIdx + 1; r < grid.length; r++) {
+      const rowSlots = grid[r] || [];
+      if (rowSlots.length === 0) continue;
+
+      // Read row label from all columns before the first weekday column (handles "上午 | 第1节 | 08:00-08:45")
+      const labelParts: string[] = [];
+      for (let lc = 0; lc < Math.max(1, firstDayCol); lc++) {
+        const slot = rowSlots[lc];
+        if (slot) labelParts.push((slot.cell.textContent || '').trim());
+      }
+      const rowLabel = labelParts.join(' ');
       const rowClock = extractClockRange(rowLabel);
-      const rowPeriod = parsePeriodRange(rowLabel);
+      const rowPeriod =
+        parsePeriodRange(rowLabel) ||
+        (() => {
+          const pureNum = rowLabel.match(/(?:^|\s)(\d{1,2})(?:\s|$)/);
+          if (pureNum) {
+            const p = clamp(Number(pureNum[1]), 1, 14);
+            return { startPeriod: p, endPeriod: p };
+          }
+          return null;
+        })();
 
       const fallbackStart = rowPeriod ? rowPeriod.startPeriod : clamp(runningPeriod, 1, 14);
-      const fallbackEnd = rowPeriod
+      const fallbackEndBase = rowPeriod
         ? rowPeriod.endPeriod
         : rowClock
           ? fallbackStart
-          : Math.min(14, fallbackStart + 1);
+          : fallbackStart;
 
       if (rowClock) {
         extractedRowPeriods.push({
-          period: extractedRowPeriods.length + 1,
+          period: rowPeriod ? rowPeriod.startPeriod : extractedRowPeriods.length + 1,
           start: rowClock.start,
           end: rowClock.end,
         });
       }
 
-      runningPeriod = Math.min(14, fallbackEnd + 1);
+      runningPeriod = Math.min(14, Math.max(fallbackStart, fallbackEndBase) + 1);
 
-      cells.forEach((cell, colIdx) => {
-        const day = dayColMap.get(colIdx) || dayColMap.get(colIdx + 1) || null;
-        if (!day) return;
+      for (let colIdx = 0; colIdx < rowSlots.length; colIdx++) {
+        const slot = rowSlots[colIdx];
+        if (!slot || !slot.isOrigin) continue;
 
-        const rawHtml = cell.innerHTML
-          .replace(/<br\s*\/?>/gi, '\n')
-          .replace(/<\/(?:div|p|li|tr)>/gi, '\n')
-          .replace(/<[^>]+>/g, ' ');
-        const text = rawHtml
-          .replace(/&nbsp;/g, ' ')
-          .replace(/[ \t]+/g, ' ')
-          .trim();
+        let day = dayColMap.get(colIdx) || null;
+        let cellStartPeriod = fallbackStart;
+        // New Zhengfang cells often carry id="day-period" (e.g. id="2-3" -> Tue period 3)
+        const idMatch = (slot.cell.getAttribute('id') || '').match(/^([1-7])-(\d{1,2})$/);
+        if (idMatch) {
+          day = Number(idMatch[1]);
+          cellStartPeriod = clamp(Number(idMatch[2]), 1, 14);
+        }
+        if (!day) continue;
 
-        if (!text || text.length < 2 || /^(上午|下午|晚上|午休|第\d+节)$/.test(text)) return;
+        const cellEndPeriod =
+          slot.rowSpan > 1
+            ? Math.min(14, cellStartPeriod + slot.rowSpan - 1)
+            : Math.max(cellStartPeriod, fallbackEndBase);
 
-        const segments = text.split(/\n-{3,}\n|\n{2,}/).filter((s) => s.trim().length > 1);
+        // Split multi-course cells cleanly for New Zhengfang (.timetable_con) & QZ (.kbcontent)
+        const structuredBlocks = Array.from(
+          slot.cell.querySelectorAll('.timetable_con, .kbcontent1, .kbcontent'),
+        ).filter((node) => {
+          // Avoid picking both parent .kbcontent and inner nested element
+          const p = node.parentElement?.closest('.timetable_con, .kbcontent1, .kbcontent');
+          return !p || !slot.cell.contains(p);
+        });
+
+        const segments: string[] = [];
+        if (structuredBlocks.length > 0) {
+          for (const block of structuredBlocks) {
+            const txt = htmlElementToCleanLines(block);
+            if (txt.length > 1) {
+              txt
+                .split(/\n-{3,}\n|\n{2,}/)
+                .map((s) => s.trim())
+                .filter((s) => s.length > 1)
+                .forEach((s) => segments.push(s));
+            }
+          }
+        } else {
+          const text = htmlElementToCleanLines(slot.cell);
+          if (!text || text.length < 2 || /^(上午|下午|晚上|午休|第?\d+节?)$/.test(text)) continue;
+          text
+            .split(/\n-{3,}\n|\n{2,}/)
+            .map((s) => s.trim())
+            .filter((s) => s.length > 1)
+            .forEach((s) => segments.push(s));
+        }
+
         for (const seg of segments) {
-          const parsed = extractCourseFromCellText(seg, day, fallbackStart, fallbackEnd, rowClock);
+          const parsed = extractCourseFromCellText(
+            seg,
+            day,
+            cellStartPeriod,
+            cellEndPeriod,
+            cellEndPeriod === cellStartPeriod ? rowClock : null,
+            Boolean(rowPeriod || idMatch || slot.rowSpan > 1),
+          );
           if (parsed) courses.push(parsed);
         }
-      });
+      }
     }
   }
 
@@ -673,6 +791,7 @@ function extractCourseFromCellText(
   fallbackStart: number,
   fallbackEnd: number,
   rowClock: { start: string; end: string } | null,
+  fromStructuredGrid = false,
 ): ParsedCourseDraft | null {
   const lines = cellText
     .split('\n')
@@ -686,7 +805,9 @@ function extractCourseFromCellText(
     startPeriod: fallbackStart,
     endPeriod: fallbackEnd,
   };
-  const clockInfo = extractClockRange(fullText) || rowClock;
+  const explicitClock = extractClockRange(fullText);
+  // Only inherit a single row's clock range when the course does not span multiple rows
+  const clockInfo = explicitClock || (periodInfo.endPeriod === periodInfo.startPeriod ? rowClock : null);
 
   const weekMatch = fullText.match(
     /(?:第?\d{1,2}(?:\s*[-~至到,，]\s*\d{1,2})*\s*周(?:\s*[（(]?[单双]周?[）)]?)?)/,
@@ -700,17 +821,32 @@ function extractCourseFromCellText(
   let name = lines[0];
 
   name = name
-    .replace(/^[★☆●◆■\[\(（]+/, '')
+    .replace(/^[★☆●◆■\[\(（【]+/, '')
+    .replace(/^(?:【?[调停补]】?\s*)/, '')
+    .replace(/(?:[\[【(（]?\d{1,2}[-~]\d{1,2}节[\]】)）]?.*)$/, '')
     .replace(/(?:第?\d{1,2}[-~]\d{1,2}[节周].*)$/, '')
     .trim();
 
+  if (!name || /^(?:上午|下午|晚上|星期[一二三四五六日天]|周[一二三四五六日天]|节次|时间)$/.test(name)) {
+    return null;
+  }
+
   for (const line of lines.slice(1)) {
-    if (!location && /(?:教|楼|室|机房|实验|操场|馆|栋|座|[A-Za-z]\d{2,4}|\d+-\d{3})/.test(line)) {
-      location = line.replace(/^(?:地点|教室|上课地点)[:：]?\s*/, '').trim();
+    if (/^(?:学分|总学时|教学班|课程代码|考核方式|周学时)[:：]/.test(line)) continue;
+    if (/^(?:教室|地点|上课地点)[:：]/.test(line)) {
+      if (!location) location = line.replace(/^(?:地点|教室|上课地点)[:：]?\s*/, '').trim();
       continue;
     }
-    if (!teacher && /(?:教师|老师)/.test(line)) {
-      teacher = line.replace(/^(?:教师|老师)[:：]?\s*/, '').trim();
+    if (/^(?:教师|老师|任课教师)[:：]/.test(line)) {
+      if (!teacher) teacher = line.replace(/^(?:教师|老师|任课教师)[:：]?\s*/, '').trim();
+      continue;
+    }
+    if (
+      !location &&
+      !/(?:^\d+-\d+周|^[（(]\d+-\d+节)/.test(line) &&
+      /(?:教|楼|室|机房|实验|操场|馆|栋|座|校区|[A-Za-z]\d{2,4}|\d+-\d{3})/.test(line)
+    ) {
+      location = line.replace(/^(?:地点|教室|上课地点)[:：]?\s*/, '').trim();
       continue;
     }
     if (!teacher && /^[\u4e00-\u9fa5]{2,4}(?:\s*[\(（].*[\)）])?$/.test(line)) {
@@ -727,7 +863,7 @@ function extractCourseFromCellText(
     endPeriod: periodInfo.endPeriod,
     startTime: clockInfo?.start,
     endTime: clockInfo?.end,
-    hasExplicitPeriod: Boolean(explicitPeriod),
+    hasExplicitPeriod: Boolean(explicitPeriod || fromStructuredGrid),
     startWeek: weekInfo.startWeek,
     endWeek: weekInfo.endWeek,
     weekType: weekInfo.weekType,

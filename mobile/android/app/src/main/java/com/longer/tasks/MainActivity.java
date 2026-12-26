@@ -1,17 +1,21 @@
 package com.longer.tasks;
 
 import android.content.ComponentName;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import com.getcapacitor.BridgeActivity;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 public class MainActivity extends BridgeActivity {
     private long lastBackPressAt = 0L;
+    private ActivityResultLauncher<Intent> portalBrowserLauncher;
 
     private static final Map<String, String> ICON_ALIASES = new LinkedHashMap<>();
     static {
@@ -24,6 +28,29 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        portalBrowserLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                String json = PortalBrowserActivity.consumePendingResultJson();
+                if (json == null || json.isEmpty()) {
+                    json = "{\"ok\":false,\"cancelled\":true}";
+                }
+                final String safeJsArg = json
+                    .replace("\u2028", "\\u2028")
+                    .replace("\u2029", "\\u2029");
+                runOnUiThread(() -> {
+                    if (getBridge() != null && getBridge().getWebView() != null) {
+                        getBridge().getWebView().evaluateJavascript(
+                            "(function(){ try { if (window.__onNativePortalResult) window.__onNativePortalResult("
+                                + safeJsArg
+                                + "); } catch(e) {} })()",
+                            null
+                        );
+                    }
+                });
+            }
+        );
 
         if (getBridge() != null && getBridge().getWebView() != null) {
             getBridge().getWebView().addJavascriptInterface(new TasksAndroidBridge(), "TasksAndroidBridge");
@@ -112,6 +139,28 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception e) {
                 return false;
             }
+        }
+
+        @JavascriptInterface
+        public boolean isCampusPortalSupported() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean openCampusPortal(String url) {
+            if (url == null || url.trim().isEmpty()) {
+                return false;
+            }
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(MainActivity.this, PortalBrowserActivity.class);
+                    intent.putExtra(PortalBrowserActivity.EXTRA_URL, url.trim());
+                    portalBrowserLauncher.launch(intent);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "无法打开内置教务页面", Toast.LENGTH_SHORT).show();
+                }
+            });
+            return true;
         }
     }
 }

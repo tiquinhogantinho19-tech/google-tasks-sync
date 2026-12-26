@@ -7,6 +7,7 @@ import {
   Clock,
   Eye,
   FileSpreadsheet,
+  Globe,
   MapPin,
   Minus,
   MoreVertical,
@@ -376,6 +377,18 @@ export function TimetableView({
                   role="menuitem"
                   onClick={() => {
                     setMoreMenuOpen(false);
+                    onOpenImport('portal');
+                  }}
+                >
+                  <Globe size={15} />
+                  <span className="g-menu-text">教务登录导课</span>
+                </button>
+                <button
+                  type="button"
+                  className="g-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
                     onOpenImport('qr');
                   }}
                 >
@@ -511,9 +524,13 @@ export function TimetableView({
               <h2 className="empty-title">{WEEKDAY_NAMES_MON[mobileDay - 1]} 没有排课</h2>
               <p className="empty-desc">可以导入学校课表（自动适配上下课时间），或点击右上角手动添加。</p>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button type="button" className="btn-tonal" onClick={() => onOpenImport('portal')}>
+                  <Globe size={15} />
+                  教务登录导课
+                </button>
                 <button type="button" className="btn-tonal" onClick={() => onOpenImport('file')}>
                   <Upload size={15} />
-                  一键导入课表
+                  截图 / PDF 导入
                 </button>
                 <button type="button" className="btn-tonal" onClick={() => onOpenImport('qr')}>
                   <QrCode size={15} />

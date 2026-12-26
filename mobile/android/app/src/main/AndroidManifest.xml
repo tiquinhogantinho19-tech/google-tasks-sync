@@ -18,6 +18,13 @@
             android:launchMode="singleTask"
             android:exported="true" />
 
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:name=".PortalBrowserActivity"
+            android:label="教务系统课表提取"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:exported="false" />
+
         <!-- Dynamic Launcher Icon Aliases (Default = 02 悬浮磨砂白瓷 / porcelain) -->
         <activity-alias
             android:name=".LauncherPorcelain"
