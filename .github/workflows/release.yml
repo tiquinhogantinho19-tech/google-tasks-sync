@@ -1,0 +1,155 @@
+name: Build desktop and Android release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  NPM_CONFIG_REPLACE_REGISTRY_HOST: always
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  web:
+    name: Validate release configuration and build web assets
+    runs-on: ubuntu-latest
+    env:
+      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+      VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check public configuration and release versions
+        run: node --experimental-strip-types scripts/check-release-build.mjs
+      - run: npm ci
+      - name: Type-check and build
+        run: npm run build
+      - name: Verify public configuration was bundled
+        run: node --experimental-strip-types scripts/check-release-build.mjs --built
+      - uses: actions/upload-artifact@v4
+        with:
+          name: configured-web-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows x64 Setup and Portable EXE
+    needs: web
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: configured-web-dist
+          path: dist/
+      - run: npm ci
+        working-directory: desktop
+      - name: Package Windows applications
+        run: npm run dist:win -- --publish never
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Collect Windows installers
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Path release-artifacts -Force | Out-Null
+          Copy-Item -LiteralPath "release/windows/日程清单-Setup-$version.exe" -Destination "release-artifacts/tasks-$version-windows-x64-setup.exe"
+          Copy-Item -LiteralPath "release/windows/日程清单-Portable-$version.exe" -Destination "release-artifacts/tasks-$version-windows-x64-portable.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: release-artifacts/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    name: Android debug APK
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.2.1'
+      - uses: actions/download-artifact@v4
+        with:
+          name: configured-web-dist
+          path: dist/
+      - run: npm ci
+        working-directory: mobile
+      - name: Sync configured web assets into Android
+        run: npm run cap:sync
+        working-directory: mobile
+      - name: Assemble debug APK without a release keystore
+        run: gradle --no-daemon --console=plain assembleDebug
+        working-directory: mobile/android
+      - name: Collect Android APK
+        run: |
+          version=$(node -p "JSON.parse(require('fs').readFileSync('package.json', 'utf8')).version")
+          mkdir -p release-artifacts
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "release-artifacts/tasks-$version-android-debug.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: release-artifacts/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish prerelease downloads and checksums
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installers
+          path: release-artifacts/
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-debug-apk
+          path: release-artifacts/
+      - name: Check release files and generate SHA256 manifest
+        run: node scripts/prepare-release.mjs
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" release-artifacts/* \
+            --verify-tag --prerelease \
+            --title "日程清单 $RELEASE_TAG（含 Android 调试版）" \
+            --notes-file release-notes.md
