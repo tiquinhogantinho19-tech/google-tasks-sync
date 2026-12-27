@@ -7,7 +7,6 @@ import {
   Clock,
   Copy,
   Download,
-  ExternalLink,
   FileSpreadsheet,
   FileText,
   Globe,
@@ -59,6 +58,7 @@ import {
   type SavedPortalEntry,
 } from '../utils/campusPortal';
 import { playSoftSwitchTick } from '../utils/uiSound';
+import { SchoolPortalPicker, type PortalLaunch } from './SchoolPortalPicker';
 
 export type ImportTimetableMode = 'file' | 'portal' | 'qr' | 'share';
 
@@ -109,7 +109,7 @@ export function ImportTimetableModal({
   const [recentPortals, setRecentPortals] = useState<SavedPortalEntry[]>(() =>
     loadRecentPortalEntries(),
   );
-  const [portalUrl, setPortalUrl] = useState(recentPortals[0]?.url || '');
+  const [portalInput, setPortalInput] = useState(recentPortals[0]?.url || '');
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalFallback, setPortalFallback] = useState(false);
 
@@ -245,18 +245,18 @@ export function ImportTimetableModal({
     setQrOutcome(null);
   }
 
-  async function handleLaunchPortal(overrideUrl?: string) {
+  async function handleLaunchPortal(url: string, kind: PortalLaunch = 'manual') {
     if (portalBusy || busy || qrBusy) return;
-    const normalized = normalizePortalInputUrl(overrideUrl ?? portalUrl);
+    const normalized = normalizePortalInputUrl(url);
     if (!normalized) {
       setMessage({ type: 'error', text: '请输入有效的教务网址，请勿在网址中填写账号或密码。' });
       return;
     }
 
     clearSource();
-    setPortalUrl(normalized);
+    if (kind === 'manual') setPortalInput(normalized);
     setReplaceAll(courses.length === 0);
-    setRecentPortals(saveRecentPortalEntry(normalized));
+    if (kind !== 'search') setRecentPortals(saveRecentPortalEntry(normalized));
     if (!portalSupported) {
       // With noopener a successful open can also return null.
       window.open(normalized, '_blank', 'noopener,noreferrer');
@@ -759,7 +759,6 @@ export function ImportTimetableModal({
         />
 
         <div className="modal-body">
-          {/* Segmented Mode Tabs (4 cols on desktop, clean 2x2 grid on narrow mobile) */}
           <div className="import-mode-tabs import-mode-tabs-4" role="tablist" aria-label="课表导入方式">
             <button
               type="button"
@@ -925,62 +924,17 @@ export function ImportTimetableModal({
           {/* ======================== TAB 2: EMBEDDED CAMPUS PORTAL LOGIN ======================== */}
           {mode === 'portal' && (
             <>
-              <div className="portal-login-card">
-                <label className="detail-label" htmlFor="portal-url">
-                  学校教务系统或统一登录网址
-                </label>
-                <input
-                  id="portal-url"
-                  type="url"
-                  className="field-control"
-                  placeholder="例如 jw.example.edu"
-                  value={portalUrl}
-                  disabled={portalBusy}
-                  onChange={(e) => {
-                    setPortalUrl(e.target.value);
-                    clearSource();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && portalUrl.trim()) {
-                      e.preventDefault();
-                      void handleLaunchPortal();
-                    }
-                  }}
-                  autoCapitalize="none"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                />
-                <p className="portal-instructions">
-                  {portalSupported
-                    ? '请自行登录并打开整周课表，点击「提取当前页课表」。核对课程后再确认导入。'
-                    : '网页版无法直接读取其他网站。请在新页面登录，保存完整课表网页、PDF 或整周截图，再回到这里导入。'}
-                </p>
-                <div className="portal-action-row">
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={!portalUrl.trim() || portalBusy}
-                    onClick={() => void handleLaunchPortal()}
-                  >
-                    {portalSupported ? <LogIn size={16} /> : <ExternalLink size={16} />}
-                    {portalBusy ? '等待提取…' : portalSupported ? '打开内嵌教务页' : '新窗口打开教务页'}
-                  </button>
-                  {!portalSupported && (
-                    <button type="button" className="btn-tonal" onClick={() => jumpToScreenshotOrPdfImport()}>
-                      导入网页或截图
-                    </button>
-                  )}
-                </div>
-                <p className="portal-privacy-note">
-                  <Lock size={13} />
-                  <span>
-                    {/^http:\/\//i.test(portalUrl.trim())
-                      ? '此网址使用未加密的 HTTP，请尽量改用学校提供的 HTTPS 地址。'
-                      : '登录前请核对学校域名。最近入口仅在本机保留站点地址。'}
-                  </span>
-                </p>
-              </div>
+              <SchoolPortalPicker
+                value={portalInput}
+                onChange={next => {
+                  setPortalInput(next);
+                  clearSource();
+                }}
+                onOpen={handleLaunchPortal}
+                onImportFile={() => jumpToScreenshotOrPdfImport()}
+                embedded={portalSupported}
+                busy={portalBusy}
+              />
 
               {portalFallback && (
                 <div className="portal-ai-fallback" ref={feedbackRef} role="status">
@@ -1013,7 +967,7 @@ export function ImportTimetableModal({
                           disabled={portalBusy}
                           onClick={() => {
                             clearSource();
-                            setPortalUrl(entry.url);
+                            setPortalInput(entry.url);
                           }}
                           title={entry.url}
                         >
@@ -1027,8 +981,8 @@ export function ImportTimetableModal({
                           disabled={portalBusy}
                           onClick={() => {
                             setRecentPortals(removeRecentPortalEntry(entry.url));
-                            if (normalizePortalInputUrl(portalUrl)?.startsWith(entry.url)) {
-                              setPortalUrl('');
+                            if (normalizePortalInputUrl(portalInput)?.startsWith(entry.url)) {
+                              setPortalInput('');
                               setMessage(null);
                             }
                           }}
@@ -1414,21 +1368,23 @@ export function ImportTimetableModal({
           )}
         </div>
 
-        <div className="modal-footer">
-          <button type="button" className="btn-text" onClick={onClose}>
-            {mode === 'share' ? '关闭' : '取消'}
-          </button>
-          {mode !== 'share' && (
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={drafts.length === 0 || busy || qrBusy || portalBusy}
-              onClick={confirmImport}
-            >
-              确认导入 {drafts.length > 0 ? `(${drafts.length} 门)` : ''}
+        {(mode !== 'portal' || drafts.length > 0 || portalFallback) && (
+          <div className="modal-footer">
+            <button type="button" className="btn-text" onClick={onClose}>
+              {mode === 'share' ? '关闭' : '取消'}
             </button>
-          )}
-        </div>
+            {mode !== 'share' && (
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={drafts.length === 0 || busy || qrBusy || portalBusy}
+                onClick={confirmImport}
+              >
+                确认导入 {drafts.length > 0 ? `(${drafts.length} 门)` : ''}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

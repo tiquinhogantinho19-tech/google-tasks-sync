@@ -13,8 +13,8 @@ android {
         applicationId "com.longer.tasks"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 18
-        versionName "1.1.6"
+        versionCode 19
+        versionName "1.1.7"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
@@ -32,8 +32,11 @@ android {
     }
     buildTypes {
         debug {
-            // A test build must be installable alongside a differently signed production app.
-            applicationIdSuffix ".preview"
+            // CI signs with an ephemeral debug key. Keep earlier test data accessible
+            // by installing each published preview alongside the previous one.
+            applicationIdSuffix = project.hasProperty('isolatedPreview') ?
+                    ".preview.v${android.defaultConfig.versionCode}" : ".preview"
+            resValue "string", "preview_title", "日程清单 ${android.defaultConfig.versionName}（测试版）"
         }
         release {
             minifyEnabled false

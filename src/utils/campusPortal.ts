@@ -69,6 +69,10 @@ export function normalizePortalInputUrl(raw: string): string | null {
   try {
     const u = new URL(withScheme ? trimmed : `https://${trimmed}`);
     if (u.username || u.password || !u.hostname) return null;
+    // URL treats bare numbers (including student IDs) as IPv4 addresses.
+    // Only accept dotted IPv4 that the user actually supplied.
+    if (/^\d+(?:\.\d+){3}$/.test(u.hostname) &&
+        trimmed.replace(/^https?:\/\//i, '').split(/[/:?#]/, 1)[0] !== u.hostname) return null;
     if (!u.hostname.includes('.') && u.hostname !== 'localhost' && !u.hostname.startsWith('[')) return null;
     return u.href;
   } catch {

@@ -4,6 +4,9 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const { version } = JSON.parse(await readFile('package.json', 'utf8'));
+const schools = JSON.parse(await readFile('src/data/schools.json', 'utf8'));
+const shortcuts = JSON.parse(await readFile('src/data/school-shortcuts.json', 'utf8'));
+const directCount = Object.values(shortcuts).filter(s => s.academic || s.identity || s.vpn).length;
 const directory = 'release-artifacts';
 const expected = [
   `tasks-${version}-windows-x64-setup.exe`,
@@ -26,23 +29,23 @@ await writeFile('release-notes.md', `# 日程清单 v${version}
 
 ## 本次更新
 
-- 安装包内置云同步公开配置，启动后可使用邮箱和密码登录。
-- 区分账号登录与高级项目配置，避免把邮箱、密码填入项目地址和公钥字段。
-- 统一校验公开项目配置，并在发布构建中阻止缺少配置的安装包。
-- 改进教务系统内嵌登录、课表解析及 Windows、Android 和 360px 窄屏兼容性。
+- 在「课表 → 导入与设置 → 教务登录导课」输入校名即可查找官网。内置 ${schools.length} 条学校记录，支持简称、旧名和英文缩写。重名时请核对地区和域名后再选。
+- ${directCount} 所学校收录了部分教务管理系统、统一身份认证或 WebVPN 直达链接。未收录的入口可点击必应站内搜索，或直接粘贴学校提供的网址。
+- 输入校名时在本机匹配。点击搜索才向必应发送查询，搜索链接不写入最近入口。登录前请核实域名，验证码和身份认证由本人完成。
+- 优化 360px 手机端亮暗主题布局。修复纯数字学号被当作 IP 地址打开的问题。
 
 ## 下载与使用
 
-- Windows 安装版：\`tasks-${version}-windows-x64-setup.exe\`，双击安装。
-- Windows 便携版：\`tasks-${version}-windows-x64-portable.exe\`，单文件启动，无需解压。
-- Android 调试版：\`tasks-${version}-android-debug.apk\`，供测试验证；本次发布因此标记为预发行版。
-- \`SHA256SUMS.txt\` 包含所有安装包的 SHA-256 校验值。
+- Windows 安装版 \`tasks-${version}-windows-x64-setup.exe\`，双击安装。
+- Windows 便携版 \`tasks-${version}-windows-x64-portable.exe\`，双击启动，无需解压。
+- Android 测试版 \`tasks-${version}-android-debug.apk\`，使用调试签名。
+- \`SHA256SUMS.txt\` 包含三个安装包的 SHA-256 校验值。
 
-本次构建先校验并嵌入仓库配置的 Supabase 公开项目地址和公钥，再将同一份网页构建打包到 Windows 和 Android。配置缺失时会终止发布。
+Windows 和 Android 可在内嵌窗口登录后打开整周课表，点击「提取当前页课表」。网页版请在新窗口登录，保存课表网页、PDF 或截图后返回导入。
 
-## Android 签名与已有数据
+## 安装与数据迁移
 
-“日程清单（测试版）”使用独立包名和调试签名，可与正式版、v1.1.5 并排安装。保留旧版，先在旧版导出 JSON 备份。测试版有独立的本地数据，云端数据请登录同一账号同步。若日程只保存在旧版本机，可在测试版中导入备份。不同构建机的调试签名可能不同，正式版覆盖升级仍需原签名。
+GitHub 构建机的调试签名可能不同。「日程清单 ${version}（测试版）」可与旧版并排安装，保留旧版本机数据。已同步的数据可登录同一账号获取。仅存在手机本机的数据，请先在旧版导出 JSON 备份，再到测试版导入。确认数据完整前请保留旧版。
 
 Windows 安装包目前没有发行者代码签名。
 `);

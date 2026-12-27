@@ -7562,14 +7562,35 @@ a {
 
 @media (max-width: 520px) {
   .import-mode-tabs-4 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
     border-radius: var(--radius-md);
   }
 
   .import-mode-tabs-4 .import-mode-tab {
     border-radius: var(--radius-sm);
+    flex-direction: column;
+    gap: 3px;
     font-size: 12px;
-    padding: 0 8px;
+    padding: 5px 1px;
+    height: auto;
+    min-height: 46px;
+    white-space: normal;
+    overflow: visible;
+  }
+
+  .modal-card.timetable-import {
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 349px) {
+  .import-mode-tabs-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .import-mode-tabs-4 .import-mode-tab {
+    flex-direction: row;
+    min-height: 38px;
   }
 }
 
@@ -7622,6 +7643,126 @@ a {
   box-shadow: 0 0 0 1px var(--primary);
 }
 
+.school-search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  color: var(--text-secondary);
+}
+
+.school-search-field > svg,
+.school-search-field .icon-btn {
+  position: absolute;
+}
+
+.school-search-field > svg {
+  left: 11px;
+  pointer-events: none;
+}
+
+.school-search-field .icon-btn {
+  right: 2px;
+  width: 38px;
+  height: 38px;
+}
+
+.school-search-field input {
+  padding-inline: 35px 40px;
+}
+
+.school-search-field input:placeholder-shown {
+  padding-right: 8px;
+}
+
+.school-search-field input::placeholder {
+  font-size: 14px;
+}
+
+.school-caption {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.school-results,
+.school-entrances {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.school-results {
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.school-entrances {
+  gap: 7px;
+}
+
+.school-results button,
+.school-entrances label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  min-height: 50px;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.school-results button + button {
+  border-top: 1px solid var(--border-light);
+}
+
+.school-entrances label {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.school-results button:hover,
+.school-results button[aria-selected="true"],
+.school-entrances label:hover {
+  background: var(--bg-surface-hover);
+}
+
+.school-entrances label.selected {
+  background: var(--primary-tint);
+  border-color: var(--primary);
+  box-shadow: inset 0 0 0 0.5px var(--primary);
+}
+
+.school-entrances input {
+  margin: 0;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--primary);
+  cursor: inherit;
+}
+
+:is(.school-entrances, .school-results) span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:is(.school-entrances, .school-results) svg {
+  flex-shrink: 0;
+  color: var(--primary);
+}
+
+:is(.school-entrances, .school-results) small {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .portal-instructions {
   margin: 0;
   font-size: 13px;
@@ -7636,14 +7777,24 @@ a {
   gap: 8px;
 }
 
+.portal-action-row:empty {
+  display: none;
+}
+
 @media (max-width: 520px) {
-  .timetable-import .portal-action-row button {
-    width: 100%;
-    min-height: 40px;
+  .portal-login-card {
+    padding: 12px;
+    gap: 10px;
   }
 
-  .timetable-import .import-mode-tab {
-    height: 38px;
+  .school-entrances label {
+    padding: 7px 10px;
+    gap: 8px;
+  }
+
+  .timetable-import .modal-body .portal-action-row button {
+    width: 100%;
+    min-height: 42px;
   }
 }
 

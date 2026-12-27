@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing version tag to build, e.g. v1.1.6'
+        description: 'Existing version tag to build, e.g. v1.1.7'
         required: true
         type: string
 
@@ -47,6 +47,8 @@ jobs:
           test "v$(node -p 'require("./package.json").version')" = "$RELEASE_TAG"
           node --experimental-strip-types scripts/check-release-build.mjs
       - run: npm ci
+      - name: Test school directory, portal and sync settings
+        run: node --experimental-strip-types --test tests/*.test.mjs
       - name: Type-check and build
         run: npm run build
       - name: Verify public configuration was bundled
@@ -134,8 +136,20 @@ jobs:
         run: |
           # The hosted runner can use the upstream Google and Maven Central repositories directly.
           sed -i '/maven.aliyun.com/d' build.gradle
-          gradle --no-daemon --console=plain :app:assembleDebug
+          gradle --no-daemon --console=plain -PisolatedPreview :app:assembleDebug
         working-directory: mobile/android
+      - name: Verify test package, Android permissions, signature and bundled schools
+        run: |
+          apk=mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          "$tools/apksigner" verify "$apk"
+          manifest=$("$tools/aapt" dump badging "$apk")
+          code=$(awk '$1=="versionCode" {print $2}' mobile/android/app/build.gradle)
+          grep -F "package: name='com.longer.tasks.preview.v$code' versionCode='$code' versionName='${RELEASE_TAG#v}'" <<< "$manifest"
+          grep -F "application-label:'日程清单 ${RELEASE_TAG#v}（测试版）'" <<< "$manifest"
+          permissions=$(grep "^uses-permission: name='android.permission\." <<< "$manifest")
+          test "$permissions" = "uses-permission: name='android.permission.INTERNET'"
+          unzip -tq "$apk" 'assets/public/assets/schools-*.js' 'assets/public/school-sources.txt'
       - name: Collect Android APK
         run: |
           version=$(node -p "JSON.parse(require('fs').readFileSync('package.json', 'utf8')).version")

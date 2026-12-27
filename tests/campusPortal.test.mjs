@@ -12,6 +12,10 @@ test('支持省略协议和端口，拒绝其他协议、控制字符和账号�
   assert.equal(normalizePortalInputUrl(target.slice(8)), target);
   assert.equal(normalizePortalInputUrl('HTTP://localhost:8888'), 'http://localhost:8888/');
   assert.equal(normalizePortalInputUrl('https://[::1]:8443'), 'https://[::1]:8443/');
+  assert.equal(normalizePortalInputUrl('192.0.2.1:8443'), 'https://192.0.2.1:8443/');
+  for (const number of ['12345678', '123.1', '0x7f000001', 'https://12345678/']) {
+    assert.equal(normalizePortalInputUrl(number), null);
+  }
   for (const invalid of ['file://example.edu', 'javascript:alert(1)', 'https://a:b@example.edu',
     'portal.example.edu\n/test', 'portal.example.edu\\test', 'portal.example.edu:99999', '']) {
     assert.equal(normalizePortalInputUrl(invalid), null, invalid);
