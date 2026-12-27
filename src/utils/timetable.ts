@@ -466,7 +466,9 @@ export function formatWeeksCompact(weekNums: number[]): string {
   return `${runs.join(',')}周`;
 }
 
-export function formatCourseWeeksLabel(course: CourseItem): string {
+export function formatCourseWeeksLabel(
+  course: Pick<CourseItem, 'weeks' | 'weekType' | 'startWeek' | 'endWeek'>,
+): string {
   if (course.weeks && course.weeks.length > 0) {
     return formatWeeksCompact(course.weeks);
   }

@@ -41,39 +41,110 @@ let activePortalWindow = null;
 
 function normalizePortalUrl(raw) {
   const trimmed = String(raw || '').trim();
-  if (!trimmed) return null;
-  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  if (!trimmed || /[\\\x00-\x1f\x7f]/.test(trimmed)) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed);
+  if (!withScheme && /^[a-z][\w+.-]*:/i.test(trimmed) &&
+      !/^(?:localhost|[^/:?#]+\.[^/:?#]+):\d+(?:[/?#]|$)/i.test(trimmed)) return null;
   try {
-    const u = new URL(candidate);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const u = new URL(withScheme ? trimmed : `https://${trimmed}`);
+    if (u.username || u.password || !['http:', 'https:'].includes(u.protocol)) return null;
     return u.toString();
   } catch {
     return null;
   }
 }
 
-const FRAME_EXTRACT_SCRIPT = `(() => {
-  try {
-    const tables = Array.from(document.querySelectorAll('table'));
-    const tableHtmlParts = [];
-    for (const t of tables) {
-      const txt = (t.innerText || t.textContent || '').trim();
-      if (txt.length >= 20) {
-        tableHtmlParts.push(t.outerHTML);
+// Runs only after the user's extraction request. Retain timetable structure without
+// forwarding hidden form values, resource URLs or event handlers to the app.
+function extractPortalFrame() {
+  if (Array.from(document.querySelectorAll('input[type=password], input[autocomplete=one-time-code]')).some(
+    (el) => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden',
+  )) {
+    return { login: true };
+  }
+  const tables = [];
+  const allowed = new Set(['id', 'class', 'title', 'rowspan', 'colspan']);
+  let length = 0;
+  for (const table of document.querySelectorAll('table')) {
+    // Nested timetables are already included in their outer table.
+    if (table.parentElement?.closest('table') || !table.getClientRects().length ||
+        getComputedStyle(table).visibility === 'hidden' || table.closest('[aria-hidden="true"]')) continue;
+    const copy = table.cloneNode(true);
+    copy.querySelectorAll(
+      'script,style,template,noscript,input,button,textarea,select,iframe,object,embed,img,svg',
+    ).forEach((node) => node.remove());
+    for (const node of [copy, ...copy.querySelectorAll('*')]) {
+      if (node.matches('[hidden], [aria-hidden="true"], .sr-only') ||
+          node.style?.display === 'none' || node.style?.visibility === 'hidden') {
+        if (!node.matches('td, th')) {
+          node.remove();
+          continue;
+        }
+        // Removing a hidden cell outright can shift the following courses by a day.
+        node.replaceChildren();
+      }
+      for (const attr of node.getAttributeNames()) {
+        if (!allowed.has(attr)) node.removeAttribute(attr);
       }
     }
-    const text = (document.body ? (document.body.innerText || '') : '').trim();
-    return {
-      url: location.href || '',
-      title: document.title || '',
-      tableCount: tableHtmlParts.length,
-      tablesHtml: tableHtmlParts.join('\\n'),
-      text: text.slice(0, 60000),
-    };
-  } catch (e) {
-    return { url: '', title: '', tableCount: 0, tablesHtml: '', text: '' };
+    if (!copy.textContent.trim()) continue;
+    const html = copy.outerHTML;
+    length += html.length;
+    if (length > 1_000_000) return { tooLarge: true };
+    tables.push(html);
   }
-})()`;
+  return { tables, text: (document.body?.innerText || '').trim().slice(0, 60000) };
+}
+
+const FRAME_EXTRACT_SCRIPT = `(${extractPortalFrame.toString()})()`;
+
+async function readPortalPage(wc) {
+  const pageUrl = wc.getURL();
+  const mainFrame = wc.mainFrame;
+  const frames = mainFrame.framesInSubtree;
+  const tables = [];
+  const texts = [];
+  let totalLength = 0;
+  for (const frame of frames) {
+    if (frame.detached) continue;
+    const result = await frame.executeJavaScript(FRAME_EXTRACT_SCRIPT).catch(() => null);
+    if (!result && frame === mainFrame) throw new Error('无法读取页面，请刷新后重试');
+    if (!result) continue; // A subframe may have disappeared while loading.
+    if (result.login) throw new Error('请先登录并进入个人课表页');
+    if (result.tooLarge) throw new Error('页面内容过多，请单独打开课表页');
+    for (const table of result.tables) {
+      totalLength += table.length;
+      if (totalLength > 1_000_000) throw new Error('页面内容过多，请单独打开课表页');
+      tables.push(table);
+    }
+    if (result.text) texts.push(result.text);
+  }
+
+  let imageDataUrl;
+  try {
+    const captured = await wc.capturePage();
+    if (!captured.isEmpty()) {
+      const image = captured.getSize().width > 1440
+        ? captured.resize({ width: 1440, quality: 'good' }) : captured;
+      imageDataUrl = `data:image/jpeg;base64,${image.toJPEG(86).toString('base64')}`;
+    }
+  } catch {
+    // Text or tables alone can still be parsed locally.
+  }
+  if (wc.isDestroyed() || mainFrame.detached || wc.getURL() !== pageUrl || wc.isLoadingMainFrame()) {
+    throw new Error('页面已切换，请重新提取');
+  }
+  if (!tables.length && !texts.length && !imageDataUrl) throw new Error('未获取到内容，请刷新后重试');
+  const stripQueries = (s) => s.replace(/(https?:\/\/[^\s?#]+)[?#]\S*/gi, '$1');
+  return {
+    title: stripQueries(wc.getTitle()),
+    html: tables.join('\n'),
+    text: stripQueries(texts.join('\n\n').slice(0, 60000)),
+    imageDataUrl,
+    frameCount: frames.length,
+    tableCount: tables.length,
+  };
+}
 
 function openCampusPortalAndExtract(rawUrl) {
   return new Promise((resolve) => {
@@ -112,19 +183,21 @@ function openCampusPortalAndExtract(rawUrl) {
     portalWin.setMenu(null);
 
     const portalSession = session.fromPartition('persist:campus-portal');
-    const contentView = new WebContentsView({
-      webPreferences: {
-        session: portalSession,
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        spellcheck: false,
-      },
-    });
-    portalWin.contentView.addChildView(contentView);
+    // A dedicated session keeps the campus login separate from the app's permissions.
+    portalSession.setPermissionCheckHandler(() => false);
+    portalSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    const views = [];
+    const current = () => views.at(-1)?.webContents;
+    const closeViews = () => {
+      for (const view of views.splice(0).reverse()) {
+        if (!portalWin.isDestroyed()) portalWin.contentView.removeChildView(view);
+        if (!view.webContents.isDestroyed()) view.webContents.close();
+      }
+    };
 
     const layoutView = () => {
-      if (portalWin.isDestroyed()) return;
+      const contentView = views.at(-1);
+      if (portalWin.isDestroyed() || !contentView) return;
       const [cw, ch] = portalWin.getContentSize();
       contentView.setBounds({
         x: 0,
@@ -140,11 +213,13 @@ function openCampusPortalAndExtract(rawUrl) {
 
     let settled = false;
     let extracting = false;
+    let clearing = false;
     const finish = (payload) => {
       if (settled) return;
       settled = true;
       ipcMain.removeListener('portal:toolbar-action', onToolbarAction);
       activePortalWindow = null;
+      closeViews();
       if (!portalWin.isDestroyed()) {
         portalWin.close();
       }
@@ -152,146 +227,151 @@ function openCampusPortalAndExtract(rawUrl) {
     };
 
     const pushState = (extra = {}) => {
-      if (portalWin.isDestroyed()) return;
-      const wc = contentView.webContents;
-      if (wc.isDestroyed()) return;
-      const nav = wc.navigationHistory;
+      const wc = current();
+      if (settled || portalWin.isDestroyed() || !wc || wc.isDestroyed()) return;
       portalWin.webContents.send('portal:state', {
         url: wc.getURL() || startUrl,
-        title: wc.getTitle() || '',
         loading: wc.isLoading(),
-        canGoBack: nav ? nav.canGoBack() : false,
-        canGoForward: nav ? nav.canGoForward() : false,
+        canGoBack: views.length > 1 || wc.navigationHistory.canGoBack(),
+        canGoForward: wc.navigationHistory.canGoForward(),
         extracting,
+        clearing,
         ...extra,
       });
     };
 
-    // Keep SSO redirects & target="_blank" campus links inside the same portal view
-    contentView.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) {
-        contentView.webContents.loadURL(url).catch(() => {});
-      }
-      return { action: 'deny' };
-    });
+    const allowedNavigation = (url) => url === 'about:blank' ||
+      (/^https?:\/\//i.test(url) && normalizePortalUrl(url) !== null);
 
-    contentView.webContents.on('did-start-loading', () => pushState({ statusText: '页面加载中...' }));
-    contentView.webContents.on('did-stop-loading', () => pushState());
-    contentView.webContents.on('did-navigate', () => pushState());
-    contentView.webContents.on('did-navigate-in-page', () => pushState());
-    contentView.webContents.on('page-title-updated', () => pushState());
-    contentView.webContents.on('did-fail-load', (_e, code, desc, validatedUrl, isMainFrame) => {
-      if (isMainFrame && code !== -3) {
-        pushState({ statusText: `加载失败 (${desc || code})：${validatedUrl || ''}` });
-      }
-    });
+    // Let Chromium open new targets itself. Replaying their URL as a GET loses
+    // form POST data and breaks SSO flows relying on window.opener / window.close().
+    const openView = (options = {}) => {
+      const view = new WebContentsView({
+        ...options,
+        webPreferences: {
+          ...options.webPreferences,
+          session: portalSession,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          spellcheck: false,
+        },
+      });
+      const wc = view.webContents;
+      views.at(-1)?.setVisible(false);
+      views.push(view);
+      portalWin.contentView.addChildView(view);
+      layoutView();
+      wc.setWindowOpenHandler(({ url }) => {
+        if (wc !== current() || views.length >= 5 || !allowedNavigation(url)) {
+          return { action: 'deny' };
+        }
+        return { action: 'allow', createWindow: openView };
+      });
+      const guardNavigation = (event) => {
+        if (event.isMainFrame && !allowedNavigation(event.url)) {
+          event.preventDefault();
+          if (wc === current()) pushState({ statusText: '仅支持 HTTP 或 HTTPS 网页' });
+        }
+      };
+      wc.on('will-navigate', guardNavigation);
+      wc.on('will-redirect', guardNavigation);
+      let loadError = '';
+      const update = () => {
+        if (wc === current()) pushState({ statusText: loadError });
+      };
+      wc.on('did-start-loading', () => {
+        loadError = '';
+        update();
+      });
+      wc.on('did-stop-loading', update);
+      wc.on('did-navigate', update);
+      wc.on('did-navigate-in-page', update);
+      wc.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
+        if (!isMainFrame || code === -3) return;
+        loadError = `加载失败 (${desc || code})，请检查网址或刷新`;
+        update();
+      });
+      wc.once('destroyed', () => {
+        const index = views.indexOf(view);
+        if (index === -1 || settled) return;
+        views.splice(index, 1);
+        if (!views.length || portalWin.isDestroyed()) {
+          finish({ ok: false, cancelled: true });
+          return;
+        }
+        portalWin.contentView.removeChildView(view);
+        views.at(-1).setVisible(true);
+        layoutView();
+        pushState();
+      });
+      return wc;
+    };
 
     const onToolbarAction = async (event, action) => {
       if (portalWin.isDestroyed() || event.sender !== portalWin.webContents) return;
-      const wc = contentView.webContents;
-      if (wc.isDestroyed()) return;
+      const wc = current();
+      if (!wc || wc.isDestroyed() || extracting || clearing) return;
 
       if (action.type === 'back') {
-        if (wc.navigationHistory?.canGoBack()) wc.navigationHistory.goBack();
+        if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+        else if (views.length > 1) wc.close();
       } else if (action.type === 'forward') {
-        if (wc.navigationHistory?.canGoForward()) wc.navigationHistory.goForward();
+        if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
       } else if (action.type === 'reload') {
         wc.reload();
       } else if (action.type === 'go') {
         const nextUrl = normalizePortalUrl(action.url);
         if (nextUrl) wc.loadURL(nextUrl).catch(() => {});
+        else pushState({ statusText: '请输入有效的教务网址' });
       } else if (action.type === 'clear-session') {
+        clearing = true;
+        pushState();
+        closeViews();
         try {
           await portalSession.clearStorageData();
+          await portalSession.clearAuthCache();
           await portalSession.clearCache();
-          pushState({ statusText: '已清除登录态，正在重新加载...' });
-          wc.loadURL(startUrl).catch(() => {});
         } catch {
-          pushState({ statusText: '清除缓存失败' });
+          finish({ ok: false, error: '清除登录态失败，请重新打开教务页面后重试' });
+          return;
         }
+        clearing = false;
+        if (!settled) openView().loadURL(startUrl).catch(() => {});
       } else if (action.type === 'cancel') {
         finish({ ok: false, cancelled: true });
       } else if (action.type === 'extract') {
-        if (extracting) return;
+        if (wc.isLoadingMainFrame()) {
+          pushState({ statusText: '请等待课表页面加载完成' });
+          return;
+        }
         extracting = true;
         pushState();
+        let timeout;
         try {
-          const frames = wc.mainFrame?.framesInSubtree || [];
-          const htmlParts = [];
-          const textParts = [];
-          let totalTables = 0;
-
-          for (const frame of frames) {
-            try {
-              const res = await frame.executeJavaScript(FRAME_EXTRACT_SCRIPT, true);
-              if (res && typeof res === 'object') {
-                if (res.tablesHtml) {
-                  htmlParts.push(res.tablesHtml);
-                  totalTables += Number(res.tableCount) || 0;
-                }
-                if (res.text) {
-                  textParts.push(res.text);
-                }
-              }
-            } catch {
-              // ignore restricted/destroyed subframe
-            }
-          }
-
-          let imageDataUrl = '';
-          try {
-            const captured = await wc.capturePage();
-            const size = captured.getSize();
-            const resized =
-              size.width > 1440 ? captured.resize({ width: 1440, quality: 'good' }) : captured;
-            imageDataUrl = `data:image/jpeg;base64,${resized.toJPEG(86).toString('base64')}`;
-          } catch {
-            // screenshot is optional fallback
-          }
-
-          const combinedHtml =
-            htmlParts.length > 0
-              ? `<!doctype html><html><head><meta charset="utf-8"></head><body>${htmlParts.join('\n')}</body></html>`
-              : '';
-          const combinedText = textParts.join('\n\n').slice(0, 60000);
-
-          finish({
-            ok: true,
-            url: wc.getURL() || startUrl,
-            title: wc.getTitle() || '',
-            html: combinedHtml,
-            text: combinedText,
-            imageDataUrl: imageDataUrl || undefined,
-            frameCount: frames.length,
-            tableCount: totalTables,
-          });
+          const result = await Promise.race([
+            readPortalPage(wc),
+            new Promise((_, reject) => {
+              timeout = setTimeout(() => reject(new Error('提取超时，请刷新后重试')), 10000);
+            }),
+          ]);
+          if (wc !== current()) throw new Error('页面已切换，请重新提取');
+          finish({ ok: true, url: startUrl, ...result });
         } catch (err) {
           extracting = false;
-          pushState({
-            statusText: `提取失败：${err instanceof Error ? err.message : '请刷新重试'}`,
-          });
+          pushState({ statusText: err.message || '提取失败，请刷新重试' });
+        } finally {
+          clearTimeout(timeout);
         }
       }
     };
 
     ipcMain.on('portal:toolbar-action', onToolbarAction);
 
-    portalWin.on('closed', () => {
-      if (!settled) {
-        settled = true;
-        ipcMain.removeListener('portal:toolbar-action', onToolbarAction);
-        activePortalWindow = null;
-        resolve({ ok: false, cancelled: true });
-      }
-    });
-
-    portalWin.webContents.once('did-finish-load', () => {
-      layoutView();
-      pushState({ url: startUrl, statusText: '正在打开教务系统...' });
-      contentView.webContents.loadURL(startUrl).catch(() => {});
-    });
-
-    portalWin.loadFile(path.join(__dirname, 'portal-shell.html'));
+    portalWin.once('closed', () => finish({ ok: false, cancelled: true }));
+    portalWin.loadFile(path.join(__dirname, 'portal-shell.html')).then(() => {
+      if (!settled) openView().loadURL(startUrl).catch(() => {});
+    }).catch(() => finish({ ok: false, error: '无法加载教务浏览器' }));
   });
 }
 
@@ -373,6 +453,14 @@ function createWindow() {
     }
   });
 
+  // A reload discards the renderer's pending IPC promise. Close its orphaned
+  // login window so the next extraction request gets its own result.
+  win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument && activePortalWindow && !activePortalWindow.isDestroyed()) {
+      activePortalWindow.close();
+    }
+  });
+
   win.once('ready-to-show', () => {
     win.show();
   });
@@ -415,7 +503,14 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('portal:open-and-extract', (_event, rawUrl) => openCampusPortalAndExtract(rawUrl));
+  ipcMain.handle('portal:open-and-extract', (event, rawUrl) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+        event.senderFrame !== event.sender.mainFrame ||
+        !event.senderFrame.url.startsWith(`${APP_SCHEME}://${APP_HOST}/`)) {
+      return { ok: false, error: '请从日程清单中打开教务页面' };
+    }
+    return openCampusPortalAndExtract(rawUrl);
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

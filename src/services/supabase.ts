@@ -1,14 +1,11 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { SupabaseConfig } from '../types';
+import { validateSupabaseConfig } from '../utils/supabaseConfig';
 
 const CONFIG_STORAGE_KEY = 'gts_supabase_config_v1';
 
 let cachedClient: SupabaseClient | null = null;
 let cachedKey = '';
-
-function normalizeUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, '');
-}
 
 function encodeBase64UrlUtf8(text: string): string {
   const bytes = new TextEncoder().encode(text);
@@ -32,20 +29,22 @@ export function consumeSetupFromUrlHash(): SupabaseConfig | null {
   try {
     const hash = window.location.hash || '';
     if (!hash.startsWith('#setup=')) return null;
+    // A setup link may contain a mistyped password; do not leave it in the address bar.
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
     const encoded = hash.slice('#setup='.length);
     const json = decodeBase64UrlUtf8(encoded);
-    const parsed = JSON.parse(json) as { url?: string; anonKey?: string };
-    if (parsed.url && parsed.anonKey && parsed.url.startsWith('https://')) {
+    const parsed = JSON.parse(json);
+    const validated = validateSupabaseConfig(parsed?.url, parsed?.anonKey);
+    if (validated.ok) {
       const cfg: SupabaseConfig = {
-        url: normalizeUrl(parsed.url),
-        anonKey: parsed.anonKey.trim(),
+        url: validated.url,
+        anonKey: validated.anonKey,
         source: 'local',
       };
       localStorage.setItem(
         CONFIG_STORAGE_KEY,
         JSON.stringify({ url: cfg.url, anonKey: cfg.anonKey }),
       );
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
       return cfg;
     }
   } catch {
@@ -55,7 +54,9 @@ export function consumeSetupFromUrlHash(): SupabaseConfig | null {
 }
 
 export function buildShareableSetupUrl(url: string, anonKey: string): string {
-  const payload = JSON.stringify({ url: normalizeUrl(url), anonKey: anonKey.trim() });
+  const validated = validateSupabaseConfig(url, anonKey);
+  if (!validated.ok) throw new Error(validated.error);
+  const payload = JSON.stringify({ url: validated.url, anonKey: validated.anonKey });
   const encoded = encodeBase64UrlUtf8(payload);
   return `${window.location.origin}${window.location.pathname}#setup=${encoded}`;
 }
@@ -67,28 +68,35 @@ export function loadSupabaseConfig(): SupabaseConfig | null {
   try {
     const raw = localStorage.getItem(CONFIG_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as { url?: string; anonKey?: string };
-      if (parsed.url && parsed.anonKey) {
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = null;
+      }
+      const validated = validateSupabaseConfig(parsed?.url, parsed?.anonKey);
+      if (validated.ok) {
         return {
-          url: normalizeUrl(parsed.url),
-          anonKey: parsed.anonKey.trim(),
+          url: validated.url,
+          anonKey: validated.anonKey,
           source: 'local',
         };
       }
+      // Discard old invalid configuration so a packaged service can be used instead.
+      localStorage.removeItem(CONFIG_STORAGE_KEY);
     }
   } catch {
     // ignore storage errors
   }
 
   const envUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
-  const envKey = (
-    (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ||
-    (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)
-  )?.trim();
-  if (envUrl && envKey && !envUrl.includes('your-project-id')) {
+  const envKey = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined)?.trim() ||
+    (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim();
+  const validated = validateSupabaseConfig(envUrl, envKey);
+  if (validated.ok) {
     return {
-      url: normalizeUrl(envUrl),
-      anonKey: envKey,
+      url: validated.url,
+      anonKey: validated.anonKey,
       source: 'env',
     };
   }
@@ -97,9 +105,11 @@ export function loadSupabaseConfig(): SupabaseConfig | null {
 }
 
 export function saveLocalSupabaseConfig(url: string, anonKey: string): SupabaseConfig {
+  const validated = validateSupabaseConfig(url, anonKey);
+  if (!validated.ok) throw new Error(validated.error);
   const cleaned: SupabaseConfig = {
-    url: normalizeUrl(url),
-    anonKey: anonKey.trim(),
+    url: validated.url,
+    anonKey: validated.anonKey,
     source: 'local',
   };
   localStorage.setItem(
@@ -118,7 +128,7 @@ export function clearLocalSupabaseConfig(): void {
 }
 
 export function getSupabaseClient(config: SupabaseConfig | null): SupabaseClient | null {
-  if (!config || !config.url || !config.anonKey) return null;
+  if (!config || !validateSupabaseConfig(config.url, config.anonKey).ok) return null;
   const key = `${config.url}::${config.anonKey}`;
   if (cachedClient && cachedKey === key) {
     return cachedClient;

@@ -49,32 +49,48 @@ export function getPortalRuntimeMode(): 'electron' | 'android' | 'web' {
     return 'electron';
   }
   const android = getAndroidBridge();
-  if (
-    android &&
-    typeof android.openCampusPortal === 'function' &&
-    (!android.isCampusPortalSupported || android.isCampusPortalSupported())
-  ) {
-    return 'android';
+  try {
+    if (typeof android?.openCampusPortal === 'function' &&
+        (!android.isCampusPortalSupported || android.isCampusPortalSupported())) {
+      return 'android';
+    }
+  } catch {
+    // A detached or incompatible WebView bridge must not break file import.
   }
   return 'web';
 }
 
-export function isEmbeddedCampusPortalSupported(): boolean {
-  return getPortalRuntimeMode() !== 'web';
-}
-
 export function normalizePortalInputUrl(raw: string): string | null {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  if (!trimmed || /[\\\x00-\x1f\x7f]/.test(trimmed)) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed);
+  if (!withScheme && /^[a-z][\w+.-]*:/i.test(trimmed) &&
+      !/^(?:localhost|[^/:?#]+\.[^/:?#]+):\d+(?:[/?#]|$)/i.test(trimmed)) return null;
   try {
-    const u = new URL(candidate);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    if (!u.hostname.includes('.') && u.hostname !== 'localhost') return null;
-    return u.toString();
+    const u = new URL(withScheme ? trimmed : `https://${trimmed}`);
+    if (u.username || u.password || !u.hostname) return null;
+    if (!u.hostname.includes('.') && u.hostname !== 'localhost' && !u.hostname.startsWith('[')) return null;
+    return u.href;
   } catch {
     return null;
   }
+}
+
+function writeRecentPortals(entries: SavedPortalEntry[]) {
+  try {
+    localStorage.setItem(RECENT_PORTALS_KEY, JSON.stringify(entries));
+  } catch {
+    // History is optional in private browsing.
+  }
+  return entries;
+}
+
+// Never persist SSO paths, tickets, fragments or personalized page titles.
+function portalEntry(raw: string, lastUsedAt: string): SavedPortalEntry | null {
+  const normalized = normalizePortalInputUrl(raw);
+  if (!normalized) return null;
+  const url = new URL(normalized);
+  return { url: url.origin + '/', label: url.host, lastUsedAt };
 }
 
 export function loadRecentPortalEntries(): SavedPortalEntry[] {
@@ -83,49 +99,31 @@ export function loadRecentPortalEntries(): SavedPortalEntry[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((x) => x && typeof x.url === 'string' && x.url.trim())
-      .slice(0, 6);
+    const entries: SavedPortalEntry[] = [];
+    for (const item of parsed) {
+      if (typeof item?.url !== 'string') continue;
+      const entry = portalEntry(item.url, typeof item.lastUsedAt === 'string' ? item.lastUsedAt : '');
+      if (entry && !entries.some((e) => e.url === entry.url)) entries.push(entry);
+      if (entries.length === 6) break;
+    }
+    // Clean up full URLs stored by v1.1.4 on the first read.
+    if (raw !== JSON.stringify(entries)) writeRecentPortals(entries);
+    return entries;
   } catch {
     return [];
   }
 }
 
-export function saveRecentPortalEntry(url: string, label?: string): SavedPortalEntry[] {
-  const cleanUrl = normalizePortalInputUrl(url);
-  if (!cleanUrl) return loadRecentPortalEntries();
-  let hostLabel = (label || '').trim();
-  if (!hostLabel) {
-    try {
-      hostLabel = new URL(cleanUrl).hostname;
-    } catch {
-      hostLabel = cleanUrl;
-    }
-  }
-  const prev = loadRecentPortalEntries().filter((e) => e.url !== cleanUrl);
-  const next: SavedPortalEntry[] = [
-    { url: cleanUrl, label: hostLabel.slice(0, 28), lastUsedAt: new Date().toISOString() },
-    ...prev,
-  ].slice(0, 6);
-  try {
-    localStorage.setItem(RECENT_PORTALS_KEY, JSON.stringify(next));
-  } catch {
-    // ignore storage errors
-  }
-  return next;
+export function saveRecentPortalEntry(url: string): SavedPortalEntry[] {
+  const entry = portalEntry(url, new Date().toISOString());
+  const prev = loadRecentPortalEntries();
+  if (!entry) return prev;
+  return writeRecentPortals([entry, ...prev.filter((e) => e.url !== entry.url)].slice(0, 6));
 }
 
 export function removeRecentPortalEntry(url: string): SavedPortalEntry[] {
-  const next = loadRecentPortalEntries().filter((e) => e.url !== url);
-  try {
-    localStorage.setItem(RECENT_PORTALS_KEY, JSON.stringify(next));
-  } catch {
-    // ignore
-  }
-  return next;
+  return writeRecentPortals(loadRecentPortalEntries().filter((e) => e.url !== url));
 }
-
-let activeAndroidPortalResolver: ((res: CampusPortalExtractResult) => void) | null = null;
 
 /**
  * Opens the native embedded campus portal browser (Electron window or Android Activity)
@@ -147,30 +145,25 @@ export async function launchCampusPortalAndExtract(
 
   if (mode === 'android') {
     const android = getAndroidBridge()!;
-    return await new Promise<CampusPortalExtractResult>((resolve) => {
-      if (activeAndroidPortalResolver) {
-        activeAndroidPortalResolver({ ok: false, cancelled: true });
-      }
-      activeAndroidPortalResolver = resolve;
-
-      const win = window as unknown as {
-        __onNativePortalResult?: (payload: CampusPortalExtractResult) => void;
-      };
-      win.__onNativePortalResult = (payload: CampusPortalExtractResult) => {
-        const done = activeAndroidPortalResolver;
-        activeAndroidPortalResolver = null;
+    const win = window as Window & {
+      __onNativePortalResult?: (payload: CampusPortalExtractResult) => void;
+    };
+    if (win.__onNativePortalResult) {
+      return { ok: false, error: '教务页面已打开，请先完成提取或关闭该页面。' };
+    }
+    return new Promise<CampusPortalExtractResult>((resolve) => {
+      const finish = (payload: CampusPortalExtractResult) => {
+        if (win.__onNativePortalResult !== finish) return;
         delete win.__onNativePortalResult;
-        if (done) {
-          done(payload || { ok: false, cancelled: true });
-        }
+        resolve(payload || { ok: false, cancelled: true });
       };
-
-      const launched = android.openCampusPortal!(normalized);
-      if (!launched) {
-        activeAndroidPortalResolver = null;
-        delete win.__onNativePortalResult;
-        resolve({ ok: false, error: '无法启动内置教务页面，请检查网址后重试' });
+      win.__onNativePortalResult = finish;
+      try {
+        if (android.openCampusPortal!(normalized)) return;
+      } catch {
+        // Synchronous bridge failures need the same cleanup as a rejected launch.
       }
+      finish({ ok: false, error: '无法启动内置教务页面，请检查网址后重试' });
     });
   }
 

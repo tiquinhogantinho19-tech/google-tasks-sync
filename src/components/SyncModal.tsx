@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Cloud,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { AuthUserInfo, SupabaseConfig, SyncState } from '../types';
 import { buildShareableSetupUrl } from '../services/supabase';
+import { validateSupabaseConfig } from '../utils/supabaseConfig';
 import type { MobileDockMode } from '../utils/dockMode';
 import type { AppIconId } from '../utils/appIcon';
 import { APP_VERSION } from '../utils/version';
@@ -71,20 +72,38 @@ export function SyncModal({
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [configError, setConfigError] = useState<{ field: 'url' | 'key'; error: string } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setPassword('');
+      setKeyInput('');
+      setConfigError(null);
+      setFeedback(null);
+    } else {
+      setUrlInput(supabaseConfig?.url || '');
+      setKeyInput(supabaseConfig?.anonKey || '');
+    }
+  }, [open, supabaseConfig?.url, supabaseConfig?.anonKey]);
 
   if (!open) return null;
 
   const handleSaveConfig = () => {
-    const u = urlInput.trim();
-    const k = keyInput.trim();
-    if (!u.startsWith('https://') || !k) {
-      setFeedback({ type: 'error', text: '请填写完整的 https:// Supabase Project URL 和 Anon Key' });
+    const result = validateSupabaseConfig(urlInput, keyInput);
+    setFeedback(null);
+    if (!result.ok) {
+      setConfigError(result);
       return;
     }
-    onSaveConfig(u, k);
-    setFeedback({ type: 'success', text: '云端连接配置已保存，现在登录或注册账号即可多端互通。' });
+    setConfigError(null);
+    try {
+      onSaveConfig(result.url, result.anonKey);
+      setFeedback({ type: 'success', text: '云端配置已保存，请使用邮箱和密码登录或注册。' });
+    } catch {
+      setFeedback({ type: 'error', text: '未能保存云端配置，请检查设备是否允许本地存储后重试。' });
+    }
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -97,22 +116,28 @@ export function SyncModal({
     setFeedback(null);
     try {
       if (authTab === 'login') {
-        const err = await onSignIn(email, password);
+        const err = await onSignIn(email.trim(), password);
         if (err) setFeedback({ type: 'error', text: err });
-        else setFeedback({ type: 'success', text: '登录成功，已连接云端实时同步！' });
+        else {
+          setPassword('');
+          setFeedback({ type: 'success', text: '登录成功，已连接云端实时同步！' });
+        }
       } else {
-        const { error, needsConfirm } = await onSignUp(email, password);
+        const { error, needsConfirm } = await onSignUp(email.trim(), password);
         if (error) {
           setFeedback({ type: 'error', text: error });
         } else if (needsConfirm) {
           setFeedback({
             type: 'success',
-            text: '注册成功！请查收验证邮件完成激活（或在 Supabase Auth 设置里关闭 Confirm email 后直接登录）。',
+            text: '注册成功！请查收验证邮件，完成激活后再登录。',
           });
         } else {
+          setPassword('');
           setFeedback({ type: 'success', text: '注册并登录成功！' });
         }
       }
+    } catch {
+      setFeedback({ type: 'error', text: '暂时无法连接云端，请检查网络后重试。' });
     } finally {
       setBusy(false);
     }
@@ -120,23 +145,23 @@ export function SyncModal({
 
   const handleCopyShareLink = async () => {
     if (!supabaseConfig) return;
-    const shareUrl = buildShareableSetupUrl(supabaseConfig.url, supabaseConfig.anonKey);
     try {
+      const shareUrl = buildShareableSetupUrl(supabaseConfig.url, supabaseConfig.anonKey);
       await navigator.clipboard.writeText(shareUrl);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2400);
     } catch {
-      setFeedback({ type: 'error', text: '复制失败，请手动在部署环境变量中配置' });
+      setFeedback({ type: 'error', text: '未能复制配置链接，请检查剪贴板权限或稍后重试。' });
     }
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sync-settings-title" onClick={onClose}>
+      <div className="modal-card sync-settings" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <h3 id="sync-settings-title" className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Cloud size={20} color="var(--primary)" />
-            多端云同步与数据管理
+            云同步与设置
           </h3>
           <button type="button" className="icon-btn icon-btn-sm" onClick={onClose} aria-label="关闭">
             <X size={18} />
@@ -145,7 +170,7 @@ export function SyncModal({
 
         <div className="modal-body">
           {feedback && (
-            <div className={`info-banner ${feedback.type}`}>{feedback.text}</div>
+            <div className={`info-banner ${feedback.type}`} role={feedback.type === 'error' ? 'alert' : 'status'}>{feedback.text}</div>
           )}
 
           {syncError && !feedback && (
@@ -206,7 +231,7 @@ export function SyncModal({
           {supabaseConfig && !user ? (
             <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="info-banner">
-                已连接到云端服务（{supabaseConfig.source === 'env' ? '部署环境变量' : '自定义配置'}）。
+                云端服务已就绪。
                 手机和电脑登录<strong>同一个邮箱账号</strong>即可实时共享所有日程。
               </div>
 
@@ -215,6 +240,7 @@ export function SyncModal({
                   type="button"
                   className={`tab-btn ${authTab === 'login' ? 'active' : ''}`}
                   onClick={() => setAuthTab('login')}
+                  disabled={busy}
                 >
                   登录账号
                 </button>
@@ -222,33 +248,46 @@ export function SyncModal({
                   type="button"
                   className={`tab-btn ${authTab === 'signup' ? 'active' : ''}`}
                   onClick={() => setAuthTab('signup')}
+                  disabled={busy}
                 >
                   注册新账号
                 </button>
               </div>
 
-              <input
-                type="email"
-                className="field-control"
-                placeholder="邮箱地址（如 me@example.com）"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-              <input
-                type="password"
-                className="field-control"
-                placeholder="密码（至少 6 位）"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                minLength={6}
-                required
-              />
+              <label className="detail-field" htmlFor="sync-email">
+                <span className="detail-label">邮箱</span>
+                <input
+                  id="sync-email"
+                  name="email"
+                  type="email"
+                  className="field-control"
+                  placeholder="邮箱地址（如 me@example.com）"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="username"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="detail-field" htmlFor="sync-password">
+                <span className="detail-label">密码</span>
+                <input
+                  id="sync-password"
+                  name="password"
+                  type="password"
+                  autoComplete={authTab === 'login' ? 'current-password' : 'new-password'}
+                  className="field-control"
+                  placeholder="密码（至少 6 位）"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  minLength={6}
+                  required
+                />
+              </label>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="sync-form-actions">
                 {supabaseConfig.source === 'local' ? (
                   <button
                     type="button"
@@ -270,48 +309,70 @@ export function SyncModal({
             </form>
           ) : null}
 
-          {/* Not configured yet: Local Mode + Easy Supabase Setup */}
+          {/* A missing packaged service is distinct from account sign-in. */}
           {!supabaseConfig ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div className="info-banner">
-                当前为<strong>本地离线模式</strong>（数据仅保存在当前浏览器）。填入免费的{' '}
-                <strong>Supabase</strong> 项目配置并执行项目中的 <code>supabase/schema.sql</code>{' '}
-                后，即可实现手机与电脑公网毫秒级实时互通。
+                <strong>当前版本未连接云端服务</strong>
+                <p className="sync-help">日程仍保存在本机。请安装已配置云同步的最新版，随后使用邮箱和密码登录。</p>
               </div>
 
-              <div className="detail-field">
-                <label className="detail-label" htmlFor="sb-url">
-                  Supabase Project URL
-                </label>
-                <input
-                  id="sb-url"
-                  type="url"
-                  className="field-control"
-                  placeholder="https://xxxxxxxxxxxx.supabase.co"
-                  value={urlInput}
-                  onChange={(e) => setUrlInput(e.target.value)}
-                />
-              </div>
+              <details className="sync-advanced">
+                <summary>高级：连接自建云端</summary>
+                <div className="sync-config-fields">
+                  <p className="sync-help" id="sync-config-help">
+                    仅供自行部署时使用。请从 Supabase 项目设置复制项目地址和公开密钥，完成数据库初始化后连接。邮箱和密码请在连接后的账号登录页填写。
+                  </p>
+                  <div className="detail-field">
+                    <label className="detail-label" htmlFor="sb-url">
+                      项目地址（Project URL）
+                    </label>
+                    <input
+                      id="sb-url"
+                      type="url"
+                      name="supabase-project-url"
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      aria-describedby={configError ? 'sync-config-help sync-config-error' : 'sync-config-help'}
+                      aria-invalid={configError?.field === 'url'}
+                      className="field-control"
+                      placeholder="https://xxxxxxxxxxxx.supabase.co"
+                      value={urlInput}
+                      onChange={(e) => { setUrlInput(e.target.value); setConfigError(null); }}
+                    />
+                  </div>
 
-              <div className="detail-field">
-                <label className="detail-label" htmlFor="sb-key">
-                  Supabase Anon Public Key
-                </label>
-                <input
-                  id="sb-key"
-                  type="text"
-                  className="field-control"
-                  placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                  value={keyInput}
-                  onChange={(e) => setKeyInput(e.target.value)}
-                />
-              </div>
+                  <div className="detail-field">
+                    <label className="detail-label" htmlFor="sb-key">
+                      公开密钥（Publishable / anon）
+                    </label>
+                    <input
+                      id="sb-key"
+                      type="text"
+                      name="supabase-public-key"
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      aria-describedby={configError ? 'sync-config-help sync-config-error' : 'sync-config-help'}
+                      aria-invalid={configError?.field === 'key'}
+                      className="field-control"
+                      placeholder="sb_publishable_… 或 anon 公钥"
+                      value={keyInput}
+                      onChange={(e) => { setKeyInput(e.target.value); setConfigError(null); }}
+                    />
+                  </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <button type="button" className="btn-primary" onClick={handleSaveConfig}>
-                  保存并连接云端
-                </button>
-              </div>
+                  {configError && <div className="info-banner error" id="sync-config-error" role="alert">{configError.error}</div>}
+                  <div className="sync-form-actions">
+                    <button type="button" className="btn-primary" onClick={handleSaveConfig}>
+                      保存项目配置
+                    </button>
+                  </div>
+                </div>
+              </details>
             </div>
           ) : null}
 

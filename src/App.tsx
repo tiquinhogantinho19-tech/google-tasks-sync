@@ -550,19 +550,20 @@ export function App() {
         onAdd={app.addTask}
       />
 
-      <ImportTimetableModal
-        open={importModalState.open}
-        initialMode={importModalState.mode}
-        courses={app.data.courses}
-        settings={app.data.timetableSettings}
-        aiConfig={app.aiConfig}
-        onClose={() => setImportModalState((prev) => ({ ...prev, open: false }))}
-        onImport={app.importCoursesBatch}
-        onOpenAiSettings={() => {
-          setImportModalState((prev) => ({ ...prev, open: false }));
-          openAiWithTransition('config');
-        }}
-      />
+      {importModalState.open && (
+        <ImportTimetableModal
+          initialMode={importModalState.mode}
+          courses={app.data.courses}
+          settings={app.data.timetableSettings}
+          aiConfig={app.aiConfig}
+          onClose={() => setImportModalState((prev) => ({ ...prev, open: false }))}
+          onImport={app.importCoursesBatch}
+          onOpenAiSettings={() => {
+            setImportModalState((prev) => ({ ...prev, open: false }));
+            openAiWithTransition('config');
+          }}
+        />
+      )}
 
       <ImportExamModal
         open={importExamOpen}

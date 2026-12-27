@@ -36,19 +36,7 @@ public class MainActivity extends BridgeActivity {
                 if (json == null || json.isEmpty()) {
                     json = "{\"ok\":false,\"cancelled\":true}";
                 }
-                final String safeJsArg = json
-                    .replace("\u2028", "\\u2028")
-                    .replace("\u2029", "\\u2029");
-                runOnUiThread(() -> {
-                    if (getBridge() != null && getBridge().getWebView() != null) {
-                        getBridge().getWebView().evaluateJavascript(
-                            "(function(){ try { if (window.__onNativePortalResult) window.__onNativePortalResult("
-                                + safeJsArg
-                                + "); } catch(e) {} })()",
-                            null
-                        );
-                    }
-                });
+                deliverPortalResult(json);
             }
         );
 
@@ -84,6 +72,16 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+    }
+
+    private void deliverPortalResult(String json) {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        String safeJsArg = json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+        getBridge().getWebView().evaluateJavascript(
+            "if (typeof window.__onNativePortalResult === 'function') window.__onNativePortalResult("
+                + safeJsArg + ");",
+            null
+        );
     }
 
     private class TasksAndroidBridge {
@@ -148,16 +146,16 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public boolean openCampusPortal(String url) {
-            if (url == null || url.trim().isEmpty()) {
-                return false;
-            }
+            String target = PortalBrowserActivity.normalizeUrl(url);
+            if (target == null) return false;
             runOnUiThread(() -> {
                 try {
                     Intent intent = new Intent(MainActivity.this, PortalBrowserActivity.class);
-                    intent.putExtra(PortalBrowserActivity.EXTRA_URL, url.trim());
+                    intent.putExtra(PortalBrowserActivity.EXTRA_URL, target);
                     portalBrowserLauncher.launch(intent);
                 } catch (Exception e) {
-                    Toast.makeText(MainActivity.this, "无法打开内置教务页面", Toast.LENGTH_SHORT).show();
+                    // The JS caller has already received true and is waiting for a result.
+                    deliverPortalResult("{\"ok\":false,\"error\":\"无法打开内置教务页面\"}");
                 }
             });
             return true;

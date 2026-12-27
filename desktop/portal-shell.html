@@ -68,8 +68,9 @@
       .hint-pill {
         font-size: 12px;
         color: #5f6368;
-        white-space: nowrap;
-        flex-shrink: 0;
+        max-width: min(240px, 24vw);
+        line-height: 16px;
+        overflow-wrap: anywhere;
       }
       .btn-ghost {
         height: 34px;
@@ -115,6 +116,18 @@
         width: 72%;
         opacity: 1;
       }
+      @media (prefers-color-scheme: dark) {
+        html, body, .bar, .btn-ghost { background: #1e1f20; color: #e3e3e3; }
+        .bar, .btn-ghost { border-color: #444746; }
+        .icon-btn, .hint-pill, .url-input { color: #c4c7c5; }
+        .url-form, .btn-ghost:hover:not(:disabled), .icon-btn:hover:not(:disabled) {
+          background: #303134;
+          color: #e3e3e3;
+        }
+        .url-form:focus-within { background: #131314; border-color: #a8c7fa; }
+        .btn-primary, .progress { background: #a8c7fa; color: #062e6f; }
+        .btn-primary:hover:not(:disabled) { background: #c2e7ff; }
+      }
     </style>
   </head>
   <body>
@@ -127,7 +140,7 @@
         <input id="url-input" class="url-input" type="text" placeholder="输入学校教务系统网址后回车..." spellcheck="false" />
       </form>
 
-      <span id="status-hint" class="hint-pill">登录后点开课表页再提取</span>
+      <span id="status-hint" class="hint-pill" role="status">登录后点开课表页再提取</span>
       <button id="btn-clear" class="btn-ghost" title="清除教务登录 Cookie 以便切换账号">清除登录态</button>
       <button id="btn-extract" class="btn-primary">提取当前页课表</button>
     </div>
@@ -158,6 +171,7 @@
       urlForm.addEventListener('submit', (e) => {
         e.preventDefault();
         const raw = urlInput.value.trim();
+        urlInput.blur();
         if (raw) api.navigate(raw);
       });
 
@@ -165,24 +179,15 @@
         if (typeof state.url === 'string' && document.activeElement !== urlInput) {
           urlInput.value = state.url;
         }
-        if (typeof state.canGoBack === 'boolean') btnBack.disabled = !state.canGoBack;
-        if (typeof state.canGoForward === 'boolean') btnFwd.disabled = !state.canGoForward;
-        if (typeof state.loading === 'boolean') {
-          progress.classList.toggle('active', state.loading);
-        }
-        if (state.extracting) {
-          btnExtract.disabled = true;
-          btnExtract.textContent = '正在提取...';
-          statusHint.textContent = '正在读取课表与所有子页面...';
-        } else {
-          btnExtract.disabled = false;
-          btnExtract.textContent = '提取当前页课表';
-          if (state.statusText) {
-            statusHint.textContent = state.statusText;
-          } else {
-            statusHint.textContent = '登录后点开课表页再提取';
-          }
-        }
+        const busy = state.extracting || state.clearing;
+        btnBack.disabled = busy || !state.canGoBack;
+        btnFwd.disabled = busy || !state.canGoForward;
+        btnReload.disabled = btnClear.disabled = btnExtract.disabled = urlInput.disabled = busy;
+        progress.classList.toggle('active', state.loading || busy);
+        btnExtract.textContent = state.extracting ? '正在提取...' : '提取当前页课表';
+        statusHint.textContent = state.clearing ? '清除登录态中...'
+          : state.extracting ? '正在读取课表与子页面...'
+          : state.statusText || (state.loading ? '页面加载中...' : '登录后点开课表页再提取');
       });
     </script>
   </body>

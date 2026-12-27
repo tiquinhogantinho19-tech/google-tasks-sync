@@ -1,0 +1,89 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>教务课表解析回归检查</title>
+<!-- 运行 npm run dev 后在浏览器打开 /tests/timetableParser.html -->
+<pre id="results"></pre>
+<script type="module">
+  import * as parser from '/src/utils/timetableParser.ts'
+  import { getCourseActiveWeeks } from '/src/utils/timetable.ts'
+  const output = document.querySelector('#results')
+  let failures = 0
+  function check(label, actual, expected) {
+    const pass = JSON.stringify(actual) === JSON.stringify(expected)
+    if (!pass) failures++
+    output.textContent += (pass ? '✓ ' : '✗ ') + label + (pass ? '' : ' ' + JSON.stringify(actual)) + '\n'
+  }
+
+  const header = '<tr><th colspan="2">时间</th><th>周一</th><th>周二</th><th>周三</th><th>周四</th><th>周五</th></tr>'
+  const schedule = `<table>${header}
+    <tr><th rowspan="2">上午</th><th>第1节<br>08:00-08:45</th>
+      <td rowspan="2"><div class="timetable_con">
+        <div class="title">离散数学★</div>
+        <p>(1-2节)1-7周(单),10-12周(双)</p>
+        <p><span title="场地">A101</span></p>
+        <p><span title="教师">李老师</span></p>
+      </div></td>
+      <td colspan="4"></td></tr>
+    <tr><th>第2节<br>08:55-09:40</th><td><div class="kbcontent">
+      逻辑学<br><font title="老师">赵老师</font><br><font title="周次(节次)">1-8(周)[02节]</font><br>
+      <font title="教室">B201</font><br>------------------<br>
+      音乐欣赏<br><font title="周次(节次)">9,11-13(周)[02节]</font><br>
+      <font title="教室">B202</font></div>
+      <div class="kbcontent1" style="display: none">隐藏摘要</div>
+    </td><td colspan="3"></td></tr></table>`
+  const result = parser.parseHtmlTimetable(schedule + schedule)
+  const [math, logic, music] = result.courses
+  check('换行缩进、同格多课、隐藏摘要、重复帧', result.courses.map(c => c.name), ['离散数学','逻辑学','音乐欣赏'])
+  check('正方节次与场地', [math?.startPeriod, math?.endPeriod, math?.teacher, math?.location], [1,2,'李老师','A101'])
+  check('分段单双周', math && getCourseActiveWeeks(math), [1,3,5,7,10,12])
+  check('强智周次与教师', [logic?.dayOfWeek, logic?.startPeriod, logic?.endWeek, logic?.teacher, logic?.location], [2,2,8,'赵老师','B201'])
+  check('强智不连续周次', music && getCourseActiveWeeks(music), [9,11,12,13])
+  check('左侧作息时间', result.detectedPeriods, [{period:1,start:'08:00',end:'08:45'},{period:2,start:'08:55',end:'09:40'}])
+
+  const compact = parser.parseHtmlTimetable(`<table>
+    <tr><th>节次</th><th>星 期 三</th><th>周五</th></tr>
+    <tr><th>3-4</th><td rowspan="2">大学英语<br>1-4周,6-8周</td><td></td></tr>
+    <tr><th>5-6</th><td>线性代数<br>周五第5,6节{第1-12周|双周}<br>王老师<br>教3-105</td></tr>
+    <tr><td colspan="3">午休</td></tr>
+    <tr><th>第十一节</th><td>美术</td></tr>
+  </table>`).courses
+  check('节次区间跨行和中文节次', compact.map(c => [c.dayOfWeek,c.startPeriod,c.endPeriod]), [[3,3,6],[5,5,6],[3,11,11]])
+  check('跳过停课周', compact[0] && getCourseActiveWeeks(compact[0]), [1,2,3,4,6,7,8])
+  check('旧正方双周', compact[1] && getCourseActiveWeeks(compact[1]), [2,4,6,8,10,12])
+
+  const byId = parser.parseHtmlTimetable(`<table><tr><td id="7-09"><div class="timetable_con">物理<br>1-15周(单)</div>
+    <div class="timetable_con">化学<br>2-16周(双)</div></td></tr></table>`).courses
+  check('无表头的明确星期及节次', byId.map(c => [c.name,c.dayOfWeek,c.startPeriod]), [['物理',7,9],['化学',7,9]])
+
+  const calendar = `<table>${header}<tr><td colspan="2"></td><td>11</td><td>12</td></tr><tr><td colspan="7">登录提示</td></tr></table>`
+  check('日历日期和登录提示', parser.parseHtmlTimetable(calendar).courses, [])
+  check('失败时禁止将 HTML 标签当作课程名', parser.autoParseTimetable(calendar,'calendar.html',{}).courses, [])
+  const fallback = parser.parsePortalTimetable('', '星期一 星期二 星期三 星期四 星期五\n周一 08:30-10:10 计算机网络 2-16周(双)\n星期三 欢迎登录')
+  check('纯文本回退只接受带星期和时间的课程行', fallback.courses.map(c => c.name), ['计算机网络'])
+  const singleDay = parser.parseHtmlTimetable(`<table><tr><td><table>
+    <tr><th>节次</th><th>周二</th></tr>
+    <tr><th>1<br>8:00-8:45</th><td rowspan="2">数据结构<br>周次：1-8(单)</td></tr>
+    <tr><th>2<br>8:55-9:40</th></tr>
+    <tr><th>3-5</th><td>高等数学★ (3-5节)2-16周/校区:东校区/场地:A101/教师:吴老师</td></tr>
+  </table></td></tr></table>`)
+  check('嵌套表中单日课表与显式标签', singleDay.courses.map(c => [c.name,c.dayOfWeek,c.location,c.teacher]),
+    [['数据结构',2,'',''],['高等数学',2,'A101','吴老师']])
+  check('跨行时不继承首行下课时间', singleDay.courses[0]?.endTime ?? null, null)
+  check('不补零的作息时间', singleDay.detectedPeriods.slice(0,2), result.detectedPeriods)
+  check('显式周次标签', singleDay.courses[0] && getCourseActiveWeeks(singleDay.courses[0]), [1,3,5,7])
+  const list = parser.parseHtmlTimetable('<p>周三 第1,2,3节 现代汉语 1-8周</p><p>星期四 欢迎登录</p>')
+  check('无表格网页的纯文本课程与连续多节', list.courses.map(c => [c.name,c.startPeriod,c.endPeriod]), [['现代汉语',1,3]])
+  const repeating = parser.parseHtmlTimetable('<table><tr><th>节次</th><th>周一</th><th>周二</th></tr>' +
+    '<tr><th>1-2节 08:10-09:50</th><td>实践课<br>1,3,5周<hr>实践课<br>1,4,5周</td><td>暂无课程</td></tr></table>')
+  check('同首尾日期的不同周次不应误去重', repeating.courses.map(getCourseActiveWeeks), [[1,3,5],[1,4,5]])
+  check('大节整段作息', repeating.courses.map(c => [c.startTime,c.endTime]), [['08:10','09:50'],['08:10','09:50']])
+  const notice = '<table><tr><th>时间</th><th>周一</th><th>周二</th></tr>' +
+    '<tr><th>第2节</th><td colspan="2">课程安排见通知</td></tr></table>'
+  check('公共通知不落入周一', parser.parseHtmlTimetable(notice).courses, [])
+  const textPage = parser.parseHtmlTimetable(notice + '<p>周一 第1-2节 物理实验 1-5周(单),8-10周(双) 王教授 A101</p>')
+  check('导航表外的课程、授课教师和分段周次', textPage.courses.map(c =>
+    [c.name, c.teacher, c.location, getCourseActiveWeeks(c)]), [['物理实验','王教授','A101',[1,3,5,8,10]]])
+  const room = parser.parseHtmlTimetable('<table><tr><td id="3-1">日语<br>王教授<br>202<br>1-16周</td></tr></table>')
+  check('数字教室与教授称呼', room.courses.map(c => [c.teacher,c.location]), [['王教授','202']])
+  document.body.dataset.failures = failures
+</script>

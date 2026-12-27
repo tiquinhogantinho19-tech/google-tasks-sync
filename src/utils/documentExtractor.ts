@@ -565,11 +565,30 @@ export async function extractDocumentContent(file: File): Promise<ExtractedDocum
     return extractDocxFile(file);
   }
 
-  const text = await file.text();
-  const isHtml = name.endsWith('.html') || name.endsWith('.htm') || /<table[\s>]/i.test(text);
+  let text = await file.text();
+  const isHtml = /\.html?$/.test(name) || file.type === 'text/html' || /<table[\s>]/i.test(text);
+  // 部分旧教务系统仍以 GB2312/GBK 导出网页。优先保留浏览器另存为的有效 UTF-8。
+  if (isHtml && text.includes('\uFFFD') &&
+      /charset\s*=\s*["']?(?:gb2312|gbk|gb18030)/i.test(text.slice(0, 4096))) {
+    text = new TextDecoder('gb18030').decode(await file.arrayBuffer());
+  }
+  let preview = text;
+  if (isHtml) {
+    // 保留原始表格供本地解析，文字预览和可选的 AI 分析只使用正文。
+    const template = document.createElement('template');
+    template.innerHTML = text;
+    const body = template.content;
+    body.querySelectorAll(
+      'script, style, title, noscript, iframe, input, textarea, select, button, [hidden], ' +
+      '[aria-hidden="true"], .sr-only, [style*="display:none" i], [style*="display: none" i]',
+    ).forEach(el => el.remove());
+    body.querySelectorAll('td, th').forEach(el => el.after('\t'));
+    body.querySelectorAll('tr, br, div, p').forEach(el => el.after('\n'));
+    preview = (body.textContent || '').replace(/\n\s*\n/g, '\n').trim();
+  }
   return {
     kind: isHtml ? 'html' : 'text',
-    text,
+    text: preview,
     html: isHtml ? text : undefined,
     formatLabel: name.endsWith('.ics')
       ? 'iCalendar (.ics)'

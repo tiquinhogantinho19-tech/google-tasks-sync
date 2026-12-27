@@ -1534,6 +1534,78 @@ a {
   font-weight: 500;
 }
 
+.sync-settings .modal-title,
+.sync-settings .modal-body > *,
+.sync-config-fields,
+.sync-settings .detail-field {
+  min-width: 0;
+}
+
+.sync-settings .modal-header > button,
+.sync-settings .modal-title > svg,
+.sync-settings .version-tag-pill {
+  flex-shrink: 0;
+}
+
+.sync-settings .info-banner,
+.sync-settings .detail-label,
+.sync-help {
+  overflow-wrap: anywhere;
+}
+
+.sync-help {
+  margin: 6px 0 0;
+  line-height: 1.65;
+}
+
+.sync-advanced {
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 12px;
+}
+
+.sync-advanced > summary {
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.sync-config-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+}
+
+.sync-config-fields .sync-help {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.sync-settings .field-control {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sync-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.sync-form-actions > :first-child:not(:last-child) {
+  margin-right: auto;
+}
+
+.sync-settings :is(.btn-primary, .btn-tonal, .btn-text) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .modal-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -7482,7 +7554,7 @@ a {
 }
 
 /* ==========================================================================
-   v1.1.4: Embedded Campus Portal Login & Extraction UI
+   Timetable import and embedded campus portal
    ========================================================================== */
 .import-mode-tabs-4 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -7511,13 +7583,50 @@ a {
   border: 1px solid var(--border-light);
 }
 
-.portal-url-row {
-  display: flex;
-  gap: 8px;
+.timetable-import-backdrop {
+  /* A previous import's snackbar must not cover the next import dialog. */
+  z-index: 150;
 }
 
-.portal-url-row .modal-input {
-  width: 100%;
+.timetable-import .modal-body > * {
+  flex-shrink: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.timetable-import .detail-label {
+  flex-wrap: wrap;
+}
+
+.timetable-import .detail-label label,
+.timetable-import .import-preview-row button {
+  flex-shrink: 0;
+}
+
+.timetable-import .modal-body :is(.btn-primary, .btn-tonal, .btn-text) {
+  min-height: 36px;
+  height: auto;
+  max-width: 100%;
+  padding-block: 7px;
+}
+
+.portal-login-card .field-control {
+  min-width: 0;
+  height: 42px;
+  font-size: 16px;
+  border-color: var(--border-strong);
+}
+
+.portal-login-card .field-control:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.portal-instructions {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
 }
 
 .portal-action-row {
@@ -7527,45 +7636,15 @@ a {
   gap: 8px;
 }
 
-.portal-runtime-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--primary);
-  background: var(--primary-tint);
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
-}
+@media (max-width: 520px) {
+  .timetable-import .portal-action-row button {
+    width: 100%;
+    min-height: 40px;
+  }
 
-.portal-web-note {
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: rgba(254, 247, 224, 0.72);
-  border: 1px solid rgba(234, 134, 0, 0.3);
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-primary);
-}
-
-[data-theme='dark'] .portal-web-note {
-  background: rgba(251, 188, 4, 0.1);
-  border-color: rgba(251, 188, 4, 0.32);
-}
-
-.portal-steps-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.portal-step-arrow {
-  color: var(--text-muted);
+  .timetable-import .import-mode-tab {
+    height: 38px;
+  }
 }
 
 .portal-privacy-note {
@@ -7606,20 +7685,21 @@ a {
 }
 
 .portal-recent-chip-main {
-  height: 28px;
+  min-height: 36px;
+  min-width: 0;
   padding: 0 8px 0 10px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 12px;
   color: var(--text-primary);
-  max-width: 220px;
+  max-width: 100%;
+  text-align: left;
 }
 
 .portal-recent-chip-main span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  padding-block: 5px;
 }
 
 .portal-recent-chip-main:hover {
@@ -7628,8 +7708,9 @@ a {
 }
 
 .portal-recent-chip-del {
-  width: 24px;
-  height: 28px;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
   display: inline-grid;
   place-items: center;
   color: var(--text-muted);
@@ -7650,18 +7731,13 @@ a {
   background: var(--bg-shell);
 }
 
-.portal-ai-fallback-head {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.portal-ai-fallback-head strong {
+.portal-ai-fallback strong {
   font-size: 13px;
   color: var(--text-primary);
 }
 
-.portal-ai-fallback-head span {
+.portal-ai-fallback span {
   font-size: 12px;
+  line-height: 1.55;
   color: var(--text-secondary);
 }

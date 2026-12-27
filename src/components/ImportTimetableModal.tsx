@@ -17,7 +17,6 @@ import {
   LogIn,
   QrCode,
   Share2,
-  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -35,9 +34,10 @@ import {
   SAMPLE_TIMETABLE_TEXT,
   autoParseTimetable,
   draftsToCourseItems,
-  parseHtmlTimetable,
+  parsePortalTimetable,
   type ParsedCourseDraft,
 } from '../utils/timetableParser';
+import { formatCourseWeeksLabel } from '../utils/timetable';
 import { extractDocumentContent } from '../utils/documentExtractor';
 import { hasAiApiKey, parseTimetableWithAi } from '../services/aiService';
 import {
@@ -51,7 +51,6 @@ import {
 } from '../utils/qrTimetable';
 import {
   getPortalRuntimeMode,
-  isEmbeddedCampusPortalSupported,
   launchCampusPortalAndExtract,
   loadRecentPortalEntries,
   normalizePortalInputUrl,
@@ -64,7 +63,6 @@ import { playSoftSwitchTick } from '../utils/uiSound';
 export type ImportTimetableMode = 'file' | 'portal' | 'qr' | 'share';
 
 interface ImportTimetableModalProps {
-  open: boolean;
   initialMode?: ImportTimetableMode;
   courses: CourseItem[];
   settings: TimetableSettings;
@@ -80,7 +78,6 @@ interface ImportTimetableModalProps {
 }
 
 export function ImportTimetableModal({
-  open,
   initialMode = 'file',
   courses,
   settings,
@@ -107,19 +104,14 @@ export function ImportTimetableModal({
   );
 
   // Embedded Campus Portal states
-  const portalRuntime = getPortalRuntimeMode();
-  const portalSupported = isEmbeddedCampusPortalSupported();
+  const [portalRuntime] = useState(getPortalRuntimeMode);
+  const portalSupported = portalRuntime !== 'web';
   const [recentPortals, setRecentPortals] = useState<SavedPortalEntry[]>(() =>
     loadRecentPortalEntries(),
   );
-  const [portalUrl, setPortalUrl] = useState<string>(() => loadRecentPortalEntries()[0]?.url || '');
+  const [portalUrl, setPortalUrl] = useState(recentPortals[0]?.url || '');
   const [portalBusy, setPortalBusy] = useState(false);
-  const [portalLastMeta, setPortalLastMeta] = useState<{
-    url: string;
-    title: string;
-    tableCount: number;
-    frameCount: number;
-  } | null>(null);
+  const [portalFallback, setPortalFallback] = useState(false);
 
   // QR Import states
   const [qrInputText, setQrInputText] = useState('');
@@ -134,16 +126,25 @@ export function ImportTimetableModal({
   const [shareBusy, setShareBusy] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
 
+  const feedbackRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const qrImageInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraRequest = useRef(0);
   const scanRafRef = useRef<number | null>(null);
   const scanCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastScanTsRef = useRef<number>(0);
 
+  useEffect(() => {
+    if (mode === 'portal' || message?.type === 'success') {
+      feedbackRef.current?.scrollIntoView({ block: message?.type === 'success' ? 'start' : 'nearest' });
+    }
+  }, [message, portalFallback, mode]);
+
   const stopCamera = useCallback(() => {
+    cameraRequest.current++;
     if (scanRafRef.current !== null) {
       cancelAnimationFrame(scanRafRef.current);
       scanRafRef.current = null;
@@ -158,18 +159,6 @@ export function ImportTimetableModal({
     setCameraActive(false);
   }, []);
 
-  // Sync initialMode when modal opens; clean up camera when closing
-  useEffect(() => {
-    if (open) {
-      setMode(initialMode);
-      setCameraError(null);
-      setShareCopied(false);
-      setRecentPortals(loadRecentPortalEntries());
-    } else {
-      stopCamera();
-    }
-  }, [open, initialMode, stopCamera]);
-
   // Stop camera if user leaves QR tab or unmounts
   useEffect(() => {
     if (mode !== 'qr') {
@@ -181,7 +170,7 @@ export function ImportTimetableModal({
 
   // Auto-generate share QR whenever user views the 'share' tab
   useEffect(() => {
-    if (!open || mode !== 'share') return;
+    if (mode !== 'share') return;
     if (courses.length === 0) {
       setShareQr(null);
       return;
@@ -201,7 +190,7 @@ export function ImportTimetableModal({
     return () => {
       cancelled = true;
     };
-  }, [open, mode, courses, settings]);
+  }, [mode, courses, settings]);
 
   const applyParseResult = useCallback(
     (
@@ -213,7 +202,8 @@ export function ImportTimetableModal({
     ) => {
       setDrafts(parsedCourses);
       setDetectedPeriods(periods);
-      setApplyDetectedPeriods(periods.length > 0);
+      // A partial timetable can omit the late periods used by existing courses.
+      setApplyDetectedPeriods(periods.length > 0 && !courses.some(c => c.endPeriod > periods.length));
       setDetectedSemester(semesterInfo);
       setApplyDetectedSemester(Boolean(semesterInfo));
       setDetectedFormat(format);
@@ -234,109 +224,73 @@ export function ImportTimetableModal({
         });
       }
     },
-    [],
+    [courses],
   );
 
-  const handleLaunchPortal = useCallback(
-    async (overrideUrl?: string) => {
-      const targetRaw = (overrideUrl ?? portalUrl).trim();
-      const normalized = normalizePortalInputUrl(targetRaw);
-      if (!normalized) {
-        setMessage({
-          type: 'error',
-          text: '请先输入有效的学校教务系统网址（例如 https://jwxt.xxx.edu.cn 或学校 WebVPN 网址）',
-        });
+  function clearPreview() {
+    setDrafts([]);
+    setDetectedPeriods([]);
+    setDetectedSemester(undefined);
+    setDetectedFormat(null);
+    setMessage(null);
+  }
+
+  function clearSource() {
+    clearPreview();
+    setPortalFallback(false);
+    setRawHtml(null);
+    setRawText('');
+    setImageDataUrl(null);
+    setFileName(null);
+    setQrOutcome(null);
+  }
+
+  async function handleLaunchPortal(overrideUrl?: string) {
+    if (portalBusy || busy || qrBusy) return;
+    const normalized = normalizePortalInputUrl(overrideUrl ?? portalUrl);
+    if (!normalized) {
+      setMessage({ type: 'error', text: '请输入有效的教务网址，请勿在网址中填写账号或密码。' });
+      return;
+    }
+
+    clearSource();
+    setPortalUrl(normalized);
+    setReplaceAll(courses.length === 0);
+    setRecentPortals(saveRecentPortalEntry(normalized));
+    if (!portalSupported) {
+      // With noopener a successful open can also return null.
+      window.open(normalized, '_blank', 'noopener,noreferrer');
+      setMessage({ type: 'info', text: '若未打开新页面，请允许浏览器弹窗，或自行在浏览器中访问教务网址。' });
+      return;
+    }
+
+    setPortalBusy(true);
+    try {
+      const result = await launchCampusPortalAndExtract(normalized);
+      if (!result.ok) {
+        setMessage(result.cancelled
+          ? { type: 'info', text: '已关闭教务页面。' }
+          : { type: 'error', text: result.error || '提取失败，请重试。' });
         return;
       }
-
-      setPortalUrl(normalized);
-      const updatedRecent = saveRecentPortalEntry(normalized);
-      setRecentPortals(updatedRecent);
-
-      if (!portalSupported) {
-        window.open(normalized, '_blank', 'noopener,noreferrer');
-        setMessage({
-          type: 'info',
-          text: '已在新标签页打开教务网址。登录后可在课表页按 Ctrl+S 保存网页或截取整周课表图，再切回「截图 / PDF」页一键导入。',
-        });
-        return;
+      const html = (result.html || '').trim();
+      const text = (result.text || '').trim();
+      const parsed = parsePortalTimetable(html, text);
+      if (parsed.courses.length) {
+        playSoftSwitchTick();
+        applyParseResult(parsed.courses, parsed.detectedPeriods, '教务课表');
+      } else {
+        // Only keep reviewable content for manual fallback, never a redirected login URL.
+        setRawText(text);
+        setImageDataUrl(result.imageDataUrl || null);
+        setPortalFallback(true);
       }
-
-      setPortalBusy(true);
-      setPortalLastMeta(null);
-      setDrafts([]);
-      setDetectedPeriods([]);
-      setDetectedSemester(undefined);
-      setMessage({
-        type: 'info',
-        text: '已打开内置教务页面：请登录并进入「个人课表」页面，然后点击界面上的「提取当前页课表」。',
-      });
-
-      try {
-        const result = await launchCampusPortalAndExtract(normalized);
-        if (!result.ok) {
-          if (result.cancelled) {
-            setMessage({ type: 'info', text: '已关闭教务登录页面。' });
-          } else {
-            setMessage({ type: 'error', text: result.error || '教务页面提取失败，请重试。' });
-          }
-          return;
-        }
-
-        const extractedHtml = (result.html || '').trim();
-        const extractedText = (result.text || '').trim();
-        const extractedImg = result.imageDataUrl || null;
-        const pageUrl = result.url || normalized;
-        const pageTitle = result.title || '教务课表页面';
-
-        setRecentPortals(saveRecentPortalEntry(normalized, pageTitle || undefined));
-        setRawHtml(extractedHtml || null);
-        setRawText(extractedText);
-        setImageDataUrl(extractedImg);
-        setFileName('campus-portal.html');
-        setPortalLastMeta({
-          url: pageUrl,
-          title: pageTitle,
-          tableCount: result.tableCount || 0,
-          frameCount: result.frameCount || 1,
-        });
-
-        // Layer 1: HTML DOM table parser (supports rowspan/colspan, 新正方/旧正方/强智/青果/URP)
-        let parsed = extractedHtml ? parseHtmlTimetable(extractedHtml) : null;
-
-        // Layer 2: Plain-text timetable parser fallback
-        if (!parsed || parsed.courses.length === 0) {
-          if (extractedText) {
-            parsed = autoParseTimetable(extractedText, 'campus-portal.txt', settings);
-          }
-        }
-
-        if (parsed && parsed.courses.length > 0) {
-          playSoftSwitchTick();
-          applyParseResult(
-            parsed.courses,
-            parsed.detectedPeriods,
-            `教务登录直提 · ${parsed.detectedFormat}`,
-          );
-        } else {
-          setMessage({
-            type: 'info',
-            text: `已抓取当前教务页面内容（${result.tableCount || 0} 个表格，${extractedText.length} 字${
-              extractedImg ? ' + 页面截图' : ''
-            }）。如果当前页还没切到课表请重新打开再提取；如果已经是课表页但版式特殊，直接点下方「AI 智能分析」即可精准识别！`,
-          });
-        }
-      } catch (err) {
-        setMessage({
-          type: 'error',
-          text: err instanceof Error ? err.message : '打开内置教务页面失败',
-        });
-      } finally {
-        setPortalBusy(false);
-      }
-    },
-    [portalUrl, portalSupported, settings, applyParseResult],
-  );
+    } catch {
+      setMessage({ type: 'error', text: '无法读取教务页面，请重试或改用文件导入。' });
+    } finally {
+      setPortalBusy(false);
+    }
+  }
 
   const processQrText = useCallback(
     async (rawQr: string) => {
@@ -408,7 +362,9 @@ export function ImportTimetableModal({
   const handleFileSelected = useCallback(
     async (file: File) => {
       setBusy(true);
+      setPortalFallback(false);
       setFileName(file.name);
+      setRawText('');
       setImageDataUrl(null);
       setRawHtml(null);
       setDrafts([]);
@@ -461,6 +417,7 @@ export function ImportTimetableModal({
 
         setRawText(doc.text);
         setRawHtml(doc.html || null);
+        if (doc.kind === 'html') setReplaceAll(courses.length === 0);
 
         const parseSource = doc.html || doc.text;
         const result = autoParseTimetable(parseSource, file.name, settings);
@@ -473,7 +430,7 @@ export function ImportTimetableModal({
         } else {
           setMessage({
             type: 'info',
-            text: `已成功提取 ${doc.formatLabel} 的文本（共 ${doc.text.length} 字）。因为该校版式特殊，建议直接点下方「AI 智能分析」自动提取课程与动态时间！`,
+            text: result.warnings[0] || '未识别到课程，请检查文件内容或改用整周截图。',
           });
         }
       } catch (err) {
@@ -485,12 +442,12 @@ export function ImportTimetableModal({
         setBusy(false);
       }
     },
-    [settings, applyParseResult],
+    [courses.length, settings, applyParseResult],
   );
 
   // Support Ctrl+V pasting a QR screenshot or timetable screenshot directly when modal is open
   useEffect(() => {
-    if (!open || mode === 'share' || mode === 'portal') return;
+    if (busy || qrBusy || mode === 'share' || mode === 'portal') return;
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -511,7 +468,7 @@ export function ImportTimetableModal({
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [open, mode, handleQrImageSelected, handleFileSelected]);
+  }, [busy, qrBusy, mode, handleQrImageSelected, handleFileSelected]);
 
   const startCameraScan = async () => {
     setCameraError(null);
@@ -522,10 +479,15 @@ export function ImportTimetableModal({
     }
 
     try {
+      const request = ++cameraRequest.current;
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       });
+      if (request !== cameraRequest.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
       setCameraActive(true);
 
@@ -582,11 +544,11 @@ export function ImportTimetableModal({
   const jumpToScreenshotOrPdfImport = (triggerPicker?: 'image' | 'file') => {
     playSoftSwitchTick();
     stopCamera();
-    setQrOutcome(null);
+    clearSource();
     setMode('file');
     setMessage({
       type: 'info',
-      text: '已切换至「截图 / PDF 导课」：上传整周课表截图（推荐）或教务导出的 PDF / Excel / Word，即可自动识别课程与上下课时间。',
+      text: '请选择保存的教务网页、PDF 或整周截图。截图识别需要支持识图的 AI 模型。',
     });
     if (triggerPicker === 'image') {
       imageInputRef.current?.click();
@@ -595,15 +557,15 @@ export function ImportTimetableModal({
     }
   };
 
-  if (!open) return null;
-
   const handleLocalParse = () => {
     const src = rawHtml || rawText;
     if (!src.trim()) {
       setMessage({ type: 'error', text: '请先上传课表文件或粘贴课表文本' });
       return;
     }
-    const result = autoParseTimetable(src, fileName, settings);
+    const result = portalFallback
+      ? parsePortalTimetable('', rawText)
+      : autoParseTimetable(src, fileName, settings);
     applyParseResult(result.courses, result.detectedPeriods, result.detectedFormat, result.warnings[0]);
   };
 
@@ -629,7 +591,7 @@ export function ImportTimetableModal({
 
       let finalCourses = res.courses;
       let supplementedCount = 0;
-      if (rawText.trim()) {
+      if (rawText.trim() && !portalFallback) {
         const localBackup = autoParseTimetable(rawHtml || rawText, fileName, settings);
         if (localBackup.courses.length > res.courses.length) {
           const merged = [...res.courses];
@@ -717,21 +679,12 @@ export function ImportTimetableModal({
       applyDetectedPeriods && detectedPeriods.length > 0 ? detectedPeriods : undefined,
       applyDetectedSemester && detectedSemester ? detectedSemester : undefined,
     );
-    setDrafts([]);
-    setDetectedPeriods([]);
-    setDetectedSemester(undefined);
-    setRawText('');
-    setRawHtml(null);
-    setImageDataUrl(null);
-    setQrOutcome(null);
-    setQrInputText('');
-    setPortalLastMeta(null);
-    setMessage(null);
     onClose();
   };
 
   const switchTab = (nextMode: ImportTimetableMode) => {
-    if (nextMode === mode) return;
+    if (nextMode === mode || portalBusy || qrBusy || busy) return;
+    if (portalFallback || mode === 'portal' || nextMode === 'portal') clearSource();
     playSoftSwitchTick();
     setMode(nextMode);
   };
@@ -744,8 +697,8 @@ export function ImportTimetableModal({
     qrOutcome.platform !== 'WakeUp 课程表';
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 680 }} onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop timetable-import-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
+      <div className="modal-card timetable-import" style={{ maxWidth: 680 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             {mode === 'portal' ? (
@@ -758,7 +711,7 @@ export function ImportTimetableModal({
               <Upload size={19} color="var(--primary)" />
             )}
             {mode === 'portal'
-              ? '教务系统跳转登录导课'
+              ? '教务登录导课'
               : mode === 'qr'
                 ? '二维码导入课表'
                 : mode === 'share'
@@ -811,6 +764,7 @@ export function ImportTimetableModal({
             <button
               type="button"
               role="tab"
+              disabled={portalBusy || busy || qrBusy}
               aria-selected={mode === 'file'}
               className={`import-mode-tab ${mode === 'file' ? 'active' : ''}`}
               onClick={() => switchTab('file')}
@@ -821,6 +775,7 @@ export function ImportTimetableModal({
             <button
               type="button"
               role="tab"
+              disabled={portalBusy || busy || qrBusy}
               aria-selected={mode === 'portal'}
               className={`import-mode-tab ${mode === 'portal' ? 'active' : ''}`}
               onClick={() => switchTab('portal')}
@@ -831,6 +786,7 @@ export function ImportTimetableModal({
             <button
               type="button"
               role="tab"
+              disabled={portalBusy || busy || qrBusy}
               aria-selected={mode === 'qr'}
               className={`import-mode-tab ${mode === 'qr' ? 'active' : ''}`}
               onClick={() => switchTab('qr')}
@@ -841,6 +797,7 @@ export function ImportTimetableModal({
             <button
               type="button"
               role="tab"
+              disabled={portalBusy || busy || qrBusy}
               aria-selected={mode === 'share'}
               className={`import-mode-tab ${mode === 'share' ? 'active' : ''}`}
               onClick={() => switchTab('share')}
@@ -869,7 +826,7 @@ export function ImportTimetableModal({
                   disabled={busy}
                 >
                   <FileText size={14} />
-                  上传 PDF / Excel / Word / ICS / HTML / CSV
+                  上传课表文件
                 </button>
 
                 <button
@@ -901,6 +858,7 @@ export function ImportTimetableModal({
                     setImageDataUrl(null);
                     setRawHtml(null);
                     setFileName(null);
+                    setPortalFallback(false);
                     setQrOutcome(null);
                     setRawText(SAMPLE_TIMETABLE_TEXT);
                     const res = autoParseTimetable(SAMPLE_TIMETABLE_TEXT, null, settings);
@@ -927,16 +885,26 @@ export function ImportTimetableModal({
               )}
 
               <textarea
+                disabled={busy}
                 className="detail-notes-input"
                 rows={4}
                 placeholder={`上传 PDF / Excel / Word 会自动提取文本到这里，也可以直接粘贴教务课表文字（或 Ctrl+V 粘贴课表截图）：\n周一 08:30-10:30 高等数学 1-16周 教1-203 张老师\n周二 10:45-12:45 Java Web 1-16周 机房B302 林老师`}
                 value={rawText}
                 onChange={(e) => {
+                  clearPreview();
                   setRawText(e.target.value);
                   setRawHtml(null);
+                  setFileName(null);
+                  setPortalFallback(false);
                 }}
               />
 
+              {(imageDataUrl || rawText.trim()) && (
+                <div className="portal-privacy-note">
+                  <Lock size={13} />
+                  AI 分析会将上方文字和图片发送至所选模型。请先移除个人信息，本地分析无需上传。
+                </div>
+              )}
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <button type="button" className="btn-tonal" onClick={handleLocalParse} disabled={busy}>
                   自动分析（本地免费）
@@ -957,94 +925,80 @@ export function ImportTimetableModal({
           {/* ======================== TAB 2: EMBEDDED CAMPUS PORTAL LOGIN ======================== */}
           {mode === 'portal' && (
             <>
-              <div className="info-banner">
-                在软件内置浏览器中打开学校教务系统（支持<strong>正方 / 新正方 / 强智 / 青果 / URP / WebVPN</strong>），由你本人完成登录后点开<strong>「个人课表」</strong>，再点界面上的<strong>「提取当前页课表」</strong>即可自动导入。
-              </div>
-
               <div className="portal-login-card">
-                <div className="portal-url-row">
-                  <input
-                    type="url"
-                    className="modal-input"
-                    placeholder="输入本校教务系统或统一身份认证网址，如 https://jwxt.xxx.edu.cn"
-                    value={portalUrl}
-                    onChange={(e) => setPortalUrl(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && portalUrl.trim()) {
-                        e.preventDefault();
-                        void handleLaunchPortal();
-                      }
-                    }}
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                  />
-                </div>
-
+                <label className="detail-label" htmlFor="portal-url">
+                  学校教务系统或统一登录网址
+                </label>
+                <input
+                  id="portal-url"
+                  type="url"
+                  className="field-control"
+                  placeholder="例如 jw.example.edu"
+                  value={portalUrl}
+                  disabled={portalBusy}
+                  onChange={(e) => {
+                    setPortalUrl(e.target.value);
+                    clearSource();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && portalUrl.trim()) {
+                      e.preventDefault();
+                      void handleLaunchPortal();
+                    }
+                  }}
+                  autoCapitalize="none"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+                <p className="portal-instructions">
+                  {portalSupported
+                    ? '请自行登录并打开整周课表，点击「提取当前页课表」。核对课程后再确认导入。'
+                    : '网页版无法直接读取其他网站。请在新页面登录，保存完整课表网页、PDF 或整周截图，再回到这里导入。'}
+                </p>
                 <div className="portal-action-row">
-                  {portalSupported ? (
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      disabled={!portalUrl.trim() || portalBusy}
-                      onClick={() => void handleLaunchPortal()}
-                    >
-                      <LogIn size={14} />
-                      {portalBusy ? '等待页面提取中...' : '打开教务页面登录并提取'}
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={!portalUrl.trim() || portalBusy}
+                    onClick={() => void handleLaunchPortal()}
+                  >
+                    {portalSupported ? <LogIn size={16} /> : <ExternalLink size={16} />}
+                    {portalBusy ? '等待提取…' : portalSupported ? '打开内嵌教务页' : '新窗口打开教务页'}
+                  </button>
+                  {!portalSupported && (
+                    <button type="button" className="btn-tonal" onClick={() => jumpToScreenshotOrPdfImport()}>
+                      导入网页或截图
                     </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        disabled={!portalUrl.trim()}
-                        onClick={() => void handleLaunchPortal()}
-                      >
-                        <ExternalLink size={14} />
-                        新窗口打开教务网址
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-tonal"
-                        onClick={() => jumpToScreenshotOrPdfImport()}
-                      >
-                        去截图 / PDF 导课
-                      </button>
-                    </>
                   )}
-                  <span className="portal-runtime-pill">
-                    <ShieldCheck size={13} />
-                    {portalRuntime === 'android'
-                      ? 'Android 内嵌浏览器已就绪'
-                      : portalRuntime === 'electron'
-                        ? 'Windows 内嵌浏览器已就绪'
-                        : '内嵌提取需使用 APK / EXE'}
-                  </span>
                 </div>
-
-                {!portalSupported && (
-                  <div className="portal-web-note">
-                    网页版受浏览器同源安全策略限制，无法直接读取第三方教务网站内容。你可以：① 下载安装 <strong>Android APK</strong> 或 <strong>Windows 客户端</strong>体验内嵌一键登录抓课；② 或点上方按钮打开教务页后，按 <code>Ctrl+S</code> 保存网页 / 截取整周课表图回「截图 / PDF」页导入。
-                  </div>
-                )}
-
-                <div className="portal-steps-strip">
-                  <span>1. 输入学校教务网址</span>
-                  <span className="portal-step-arrow">→</span>
-                  <span>2. 自行登录并进入课表页</span>
-                  <span className="portal-step-arrow">→</span>
-                  <span>3. 点「提取当前页课表」</span>
-                </div>
-
                 <p className="portal-privacy-note">
-                  <Lock size={12} />
+                  <Lock size={13} />
                   <span>
-                    账号、密码与验证码仅在学校官网内置页本地提交，本软件不记录、不上传任何教务凭据。
+                    {/^http:\/\//i.test(portalUrl.trim())
+                      ? '此网址使用未加密的 HTTP，请尽量改用学校提供的 HTTPS 地址。'
+                      : '登录前请核对学校域名。最近入口仅在本机保留站点地址。'}
                   </span>
                 </p>
               </div>
 
-              {recentPortals.length > 0 && (
+              {portalFallback && (
+                <div className="portal-ai-fallback" ref={feedbackRef} role="status">
+                  <strong>未识别到完整课表</strong>
+                  <span>
+                    {portalRuntime === 'android'
+                      ? '部分跨域嵌入的课表无法读取。请改用整周截图或 PDF，也可以切换电脑版后重新提取。'
+                      : '请确认已打开个人课表并加载完毕，也可以改用截图或 PDF。'}
+                  </span>
+                  {(rawText.trim() || imageDataUrl) && (
+                    <button type="button" className="btn-tonal" onClick={() => setMode('file')}>
+                      检查提取内容后再分析
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {recentPortals.length > 0 && !drafts.length && !portalFallback && (
                 <div className="portal-recent-section">
                   <div className="detail-label" style={{ gap: 5 }}>
                     <History size={13} />
@@ -1056,7 +1010,11 @@ export function ImportTimetableModal({
                         <button
                           type="button"
                           className="portal-recent-chip-main"
-                          onClick={() => setPortalUrl(entry.url)}
+                          disabled={portalBusy}
+                          onClick={() => {
+                            clearSource();
+                            setPortalUrl(entry.url);
+                          }}
                           title={entry.url}
                         >
                           <Globe size={12} />
@@ -1066,51 +1024,19 @@ export function ImportTimetableModal({
                           type="button"
                           className="portal-recent-chip-del"
                           aria-label={`移除 ${entry.label}`}
-                          onClick={() => setRecentPortals(removeRecentPortalEntry(entry.url))}
+                          disabled={portalBusy}
+                          onClick={() => {
+                            setRecentPortals(removeRecentPortalEntry(entry.url));
+                            if (normalizePortalInputUrl(portalUrl)?.startsWith(entry.url)) {
+                              setPortalUrl('');
+                              setMessage(null);
+                            }
+                          }}
                         >
                           <X size={11} />
                         </button>
                       </div>
                     ))}
-                  </div>
-                </div>
-              )}
-
-              {/* If portal extracted page data/screenshot but local table parser didn't match, offer 1-click AI parse right here */}
-              {portalLastMeta && drafts.length === 0 && (rawText.trim() || imageDataUrl) && (
-                <div className="portal-ai-fallback">
-                  <div className="portal-ai-fallback-head">
-                    <strong>
-                      已捕获「{portalLastMeta.title}」（{portalLastMeta.frameCount} 个页面帧 /{' '}
-                      {portalLastMeta.tableCount} 个表格）
-                    </strong>
-                    <span>本地规则未直接命中该校版式，可用 AI 一键识别已捕获的页面与截图：</span>
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      onClick={handleAiParse}
-                      disabled={busy}
-                    >
-                      <Sparkles size={14} />
-                      {busy
-                        ? 'AI 识别中...'
-                        : `AI 智能分析捕获结果${hasAiApiKey(aiConfig) ? ` (${aiConfig.model})` : ''}`}
-                    </button>
-                    {!hasAiApiKey(aiConfig) && (
-                      <button type="button" className="btn-text" onClick={onOpenAiSettings}>
-                        去配置 AI 密钥 →
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn-tonal"
-                      onClick={() => void handleLaunchPortal(portalLastMeta.url)}
-                      disabled={portalBusy}
-                    >
-                      重新打开教务页
-                    </button>
                   </div>
                 </div>
               )}
@@ -1380,6 +1306,8 @@ export function ImportTimetableModal({
           {/* ======================== SHARED PREVIEW & PERIODS (file, portal & qr tabs) ======================== */}
           {mode !== 'share' && message && (
             <div
+              role="status"
+              ref={feedbackRef}
               className={`info-banner ${
                 message.type === 'error' ? 'error' : message.type === 'success' ? 'success' : ''
               }`}
@@ -1459,13 +1387,11 @@ export function ImportTimetableModal({
                       <span className="import-preview-name">{c.name}</span>
                       <span className="import-preview-meta">
                         {WEEKDAY_NAMES_MON[(c.dayOfWeek - 1) % 7]}{' '}
-                        {c.startTime && c.endTime
-                          ? `${c.startTime}-${c.endTime}`
-                          : c.startPeriod === c.endPeriod
-                            ? `第${c.startPeriod}节`
-                            : `第${c.startPeriod}-${c.endPeriod}节`}{' '}
-                        · {c.startWeek}-{c.endWeek}周
-                        {c.weekType === 'odd' ? '(单)' : c.weekType === 'even' ? '(双)' : ''}
+                        {c.startPeriod === c.endPeriod
+                          ? `第${c.startPeriod}节`
+                          : `第${c.startPeriod}-${c.endPeriod}节`}
+                        {c.startTime && c.endTime ? ` · ${c.startTime}-${c.endTime}` : ''}{' '}
+                        · {formatCourseWeeksLabel(c)}
                         {c.location ? ` · ${c.location}` : ''}
                         {c.teacher ? ` · ${c.teacher}` : ''}
                       </span>
@@ -1473,7 +1399,10 @@ export function ImportTimetableModal({
                     <button
                       type="button"
                       className="icon-btn icon-btn-sm"
-                      onClick={() => setDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                      onClick={() => {
+                        if (drafts.length === 1) clearPreview();
+                        else setDrafts((prev) => prev.filter((_, i) => i !== idx));
+                      }}
                       aria-label="移除该课程"
                     >
                       <Trash2 size={14} />

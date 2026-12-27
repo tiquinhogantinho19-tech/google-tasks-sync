@@ -8,6 +8,20 @@ exports.default = async function afterPack(context) {
   const exePath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`);
   const iconPath = path.join(__dirname, 'build', 'icon.ico');
   if (!fs.existsSync(exePath) || !fs.existsSync(iconPath)) return;
+  const hasWine64 = process.platform === 'win32' || (process.env.PATH || '').split(path.delimiter).some((dir) => {
+    try {
+      fs.accessSync(path.join(dir, 'wine64'), fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (!hasWine64) {
+    console.warn('Wine is unavailable. The Windows package will use the Electron executable icon.');
+    return;
+  }
+  const version = context.packager.appInfo.version;
+  const fileVersion = /^\d+\.\d+\.\d+$/.test(version) ? `${version}.0` : version;
 
   await rcedit(exePath, {
     icon: iconPath,
@@ -18,8 +32,8 @@ exports.default = async function afterPack(context) {
       OriginalFilename: '日程清单.exe',
       InternalName: '日程清单',
     },
-    'file-version': '1.0.5.0',
-    'product-version': '1.0.5.0',
+    'file-version': fileVersion,
+    'product-version': fileVersion,
   });
   console.log('Stamped icon and metadata on', exePath);
 };
