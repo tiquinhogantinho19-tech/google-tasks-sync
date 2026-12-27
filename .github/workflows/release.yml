@@ -3,33 +3,49 @@ name: Build desktop and Android release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing version tag to build, e.g. v1.1.6'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 env:
   NPM_CONFIG_REPLACE_REGISTRY_HOST: always
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   web:
     name: Validate release configuration and build web assets
     runs-on: ubuntu-latest
+    outputs:
+      revision: ${{ steps.source.outputs.commit }}
     env:
       VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
       VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
       VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
     steps:
+      - name: Validate the release tag
+        run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - uses: actions/checkout@v4
+        id: source
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - name: Check public configuration and release versions
-        run: node --experimental-strip-types scripts/check-release-build.mjs
+        run: |
+          test "v$(node -p 'require("./package.json").version')" = "$RELEASE_TAG"
+          node --experimental-strip-types scripts/check-release-build.mjs
       - run: npm ci
       - name: Type-check and build
         run: npm run build
@@ -48,6 +64,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.web.outputs.revision }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -84,18 +102,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.web.outputs.revision }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: mobile/package-lock.json
-      - uses: actions/setup-java@v4
+      - name: Ensure the required Android SDK is available on the hosted runner
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-34/android.jar" || ! -x "$ANDROID_HOME/build-tools/34.0.0/aapt" ]]; then
+            JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0'
+          fi
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-      - name: Install Android SDK
-        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.2.1'
@@ -109,7 +131,10 @@ jobs:
         run: npm run cap:sync
         working-directory: mobile
       - name: Assemble debug APK without a release keystore
-        run: gradle --no-daemon --console=plain assembleDebug
+        run: |
+          # The hosted runner can use the upstream Google and Maven Central repositories directly.
+          sed -i '/maven.aliyun.com/d' build.gradle
+          gradle --no-daemon --console=plain :app:assembleDebug
         working-directory: mobile/android
       - name: Collect Android APK
         run: |
@@ -125,12 +150,14 @@ jobs:
 
   release:
     name: Publish prerelease downloads and checksums
-    needs: [windows, android]
+    needs: [web, windows, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.web.outputs.revision }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -147,7 +174,6 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           gh release create "$RELEASE_TAG" release-artifacts/* \
             --verify-tag --prerelease \
