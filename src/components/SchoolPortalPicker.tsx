@@ -115,7 +115,6 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
   const OpenIcon = embedded ? LogIn : ExternalLink;
   return (
     <div className="portal-login-card">
-      <label className="detail-label" htmlFor="portal-url">学校名称或教务网址</label>
       <div className="school-search-field">
         <Search size={17} aria-hidden="true" />
         <input
@@ -123,7 +122,8 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
           ref={input}
           type="text"
           className="field-control"
-          placeholder="输入校名、简称或粘贴网址"
+          placeholder="输入校名、简称或教务网址"
+          aria-label="学校名称或教务网址"
           role="combobox"
           aria-autocomplete="list"
           aria-expanded={showList}
@@ -155,7 +155,7 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
             : !schools ? '正在加载学校目录…'
             : query.replace(/\s+/g, '').length < 2 ? '请至少输入两个字或字母。'
             : dismissed ? '点击输入框继续选择学校。'
-            : count ? (count > results.length ? `找到 ${count} 所，显示前 ${results.length} 所。可继续输入校名。` : '请选择学校')
+            : count ? (count > results.length ? `找到 ${count} 所，显示前 ${results.length} 所。可继续输入校名。` : '选择学校')
             : '目录中未找到学校，请核对全名或粘贴教务网址。'}
         </p>
       )}
@@ -214,7 +214,7 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
           )}
         </div>
       )}
-      <div className="portal-action-row">
+      {query && <div className="portal-action-row">
         {(!byName || target) && (
           <button type="button" className="btn-primary" disabled={!query || busy} onClick={open}>
             <OpenIcon size={16} />
@@ -225,17 +225,17 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
         {!embedded && (
           <button type="button" className="btn-tonal" onClick={onImportFile}>导入网页或截图</button>
         )}
-      </div>
-      <p className="portal-instructions">
+      </div>}
+      {(!byName || target) && query && <p className="portal-instructions">
         {embedded
-          ? '自行登录并打开整周课表，点击「提取当前页课表」，核对后导入。'
-          : '网页版请在新窗口登录，保存课表网页、PDF 或整周截图，再回到这里导入。'}
-      </p>
+          ? '登录后打开整周课表，点击「提取当前页课表」。'
+          : '在新窗口登录，将课表保存为网页、PDF 或截图后导入。'}
+      </p>}
       <p className="portal-privacy-note">
         <Lock size={13} />
         <span>
           {/^http:\/\//i.test(query) ? '此网址使用未加密的 HTTP，请尽量改用学校提供的 HTTPS 地址。'
-            : '校名在本机匹配，选定后仅读取学校公开页面。登录前请核对域名。'}
+            : '校名在本机匹配，选校后读取官网公开页面。登录前请核对域名。'}
         </span>
       </p>
     </div>

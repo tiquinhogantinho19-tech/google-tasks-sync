@@ -4,16 +4,17 @@ import {
   CalendarCog,
   ChevronLeft,
   ChevronRight,
-  Clock,
+  Check,
   GraduationCap,
-  MapPin,
   MoreVertical,
   Plus,
 } from 'lucide-react';
 import type { CourseItem, Subtask, TaskItem, TaskList, TimetableSettings } from '../types';
 import {
   buildMonthGrid,
+  formatDateYMD,
   formatFullDateCN,
+  parseDateYMD,
   getTaskSpanDates,
   getTodayYMD,
   isTimeWindowTask,
@@ -24,6 +25,7 @@ import {
   normalizeToMondayYMD,
 } from '../utils/timetable';
 import { FirstWeekModal } from './FirstWeekModal';
+import { CourseLine } from './CourseLine';
 import { TaskRow } from './TaskRow';
 
 interface CalendarViewProps {
@@ -61,11 +63,11 @@ export function CalendarView({
   onOpenImportExams,
   onUpdateTimetableSettings,
 }: CalendarViewProps) {
-  const now = new Date();
   const todayYmd = getTodayYMD();
-  const [viewYear, setViewYear] = useState(now.getFullYear());
-  const [viewMonth, setViewMonth] = useState(now.getMonth());
   const [selectedYmd, setSelectedYmd] = useState(todayYmd);
+  const selectedDate = parseDateYMD(selectedYmd);
+  const viewYear = selectedDate.getFullYear();
+  const viewMonth = selectedDate.getMonth();
   const [showCourses, setShowCourses] = useState(true);
   const [firstWeekOpen, setFirstWeekOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -120,7 +122,12 @@ export function CalendarView({
     return map;
   }, [tasks]);
 
-  const cells = useMemo(() => buildMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
+  const cells = useMemo(() => {
+    const grid = buildMonthGrid(viewYear, viewMonth);
+    // Drop trailing weeks that would only repeat dates from next month.
+    while (grid.length > 28 && !grid[grid.length - 7].inCurrentMonth) grid.splice(-7);
+    return grid;
+  }, [viewYear, viewMonth]);
 
   const coursesByDate = useMemo(() => {
     const map = new Map<string, ReturnType<typeof getCoursesForDateSorted>>();
@@ -139,77 +146,35 @@ export function CalendarView({
     [selectedYmd, courses, timetableSettings, showCourses],
   );
   const selectedWeekNum = getSemesterWeekForDate(selectedYmd, timetableSettings);
-  const todayWeekNum = getSemesterWeekForDate(todayYmd, timetableSettings);
-  const selectedMonday = normalizeToMondayYMD(selectedYmd);
   const currentStartMonday = normalizeToMondayYMD(timetableSettings.semesterStartDate);
-  const isSelectedWeekFirst = selectedMonday === currentStartMonday;
 
-  const setSelectedWeekAsFirst = () => {
-    onUpdateTimetableSettings({
-      ...timetableSettings,
-      semesterStartDate: selectedMonday,
-    });
-  };
-
-  const goPrevMonth = () => {
-    if (viewMonth === 0) {
-      setViewYear((y) => y - 1);
-      setViewMonth(11);
-    } else {
-      setViewMonth((m) => m - 1);
-    }
-  };
-
-  const goNextMonth = () => {
-    if (viewMonth === 11) {
-      setViewYear((y) => y + 1);
-      setViewMonth(0);
-    } else {
-      setViewMonth((m) => m + 1);
-    }
-  };
-
-  const goToday = () => {
-    const d = new Date();
-    setViewYear(d.getFullYear());
-    setViewMonth(d.getMonth());
-    setSelectedYmd(getTodayYMD());
+  const moveMonth = (offset: number) => {
+    const target = new Date(viewYear, viewMonth + offset + 1, 0);
+    target.setDate(Math.min(selectedDate.getDate(), target.getDate()));
+    setSelectedYmd(formatDateYMD(target));
   };
 
   return (
     <div className="calendar-layout">
       <div className="calendar-main">
-        <div className="calendar-toolbar">
-          <div className="calendar-nav">
-            <button type="button" className="chip-btn" style={{ height: 32 }} onClick={goToday}>
+        <div className="planner-toolbar">
+          <div className="planner-nav">
+            <h1 className="planner-title" aria-live="polite">{viewYear}年{viewMonth + 1}月</h1>
+            <button type="button" className="icon-btn" onClick={() => moveMonth(-1)} aria-label="上个月">
+              <ChevronLeft size={19} />
+            </button>
+            <button type="button" className="icon-btn" onClick={() => moveMonth(1)} aria-label="下个月">
+              <ChevronRight size={19} />
+            </button>
+          </div>
+          <div className="planner-actions">
+            <button type="button" className="btn-text" onClick={() => setSelectedYmd(todayYmd)}>
               今天
             </button>
-            <button type="button" className="icon-btn icon-btn-sm" onClick={goPrevMonth} aria-label="上个月">
-              <ChevronLeft size={18} />
-            </button>
-            <button type="button" className="icon-btn icon-btn-sm" onClick={goNextMonth} aria-label="下个月">
-              <ChevronRight size={18} />
-            </button>
-            <span className="calendar-month-label">
-              {viewYear}年{viewMonth + 1}月
-            </span>
-          </div>
-
-          <div className="calendar-toolbar-actions">
-            <button
-              type="button"
-              className={`chip-btn ${showCourses ? 'active' : ''}`}
-              style={{ height: 32 }}
-              onClick={() => setShowCourses((s) => !s)}
-            >
-              <BookOpen size={13} />
-              {showCourses ? '显示课程' : '隐藏课程'}
-            </button>
-
             <div className="g-menu-wrap" ref={moreMenuRef}>
               <button
                 type="button"
-                className={`icon-btn icon-btn-sm ${moreMenuOpen ? 'active' : ''}`}
+                className={`icon-btn ${moreMenuOpen ? 'active' : ''}`}
                 onClick={() => setMoreMenuOpen((o) => !o)}
                 aria-label="更多日历操作"
                 aria-expanded={moreMenuOpen}
@@ -220,6 +185,20 @@ export function CalendarView({
 
               {moreMenuOpen && (
                 <div className="g-menu g-menu-right" role="menu">
+                  <button
+                    type="button"
+                    className="g-menu-item"
+                    role="menuitemcheckbox"
+                    aria-checked={showCourses}
+                    onClick={() => {
+                      setShowCourses((s) => !s);
+                      setMoreMenuOpen(false);
+                    }}
+                  >
+                    <span className="g-menu-check">{showCourses && <Check size={15} />}</span>
+                    <span className="g-menu-text">显示课程</span>
+                  </button>
+                  <div className="g-menu-divider" />
                   <button
                     type="button"
                     className="g-menu-item"
@@ -242,25 +221,8 @@ export function CalendarView({
                     }}
                   >
                     <CalendarCog size={15} />
-                    <span className="g-menu-text">校准开学第 1 周</span>
-                    {todayWeekNum >= 1 && todayWeekNum <= timetableSettings.totalWeeks && (
-                      <span className="g-menu-hint">第{todayWeekNum}周</span>
-                    )}
+                    <span className="g-menu-text">设置第 1 周</span>
                   </button>
-                  {!isSelectedWeekFirst && (
-                    <button
-                      type="button"
-                      className="g-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        setSelectedWeekAsFirst();
-                      }}
-                    >
-                      <CalendarCog size={15} />
-                      <span className="g-menu-text">将所选周设为第 1 周</span>
-                    </button>
-                  )}
                   <div className="g-menu-divider" />
                   <button
                     type="button"
@@ -358,22 +320,25 @@ export function CalendarView({
                 }`}
                 onClick={() => setSelectedYmd(cell.ymd)}
               >
-                <div className="calendar-cell-top">
+                <button
+                  className="calendar-cell-top"
+                  type="button"
+                  aria-pressed={isSelected}
+                  aria-current={cell.isToday ? 'date' : undefined}
+                  aria-label={`${formatFullDateCN(cell.ymd)}，${combined.length} 项安排`}
+                >
                   {showRowWeekBadge ? (
                     <span
-                      className={`cal-week-badge ${rowWeekNum === 1 ? 'first-week' : ''}`}
-                      title={`本学期第 ${rowWeekNum} 周（点击顶部「设第1周」可调整）`}
+                      className="cal-week-badge"
+                      title={`本学期第 ${rowWeekNum} 周`}
                     >
-                      <span className="cal-week-full">第{rowWeekNum}周</span>
-                      <span className="cal-week-short">W{rowWeekNum}</span>
+                      {rowWeekNum}周
                     </span>
-                  ) : (
-                    <span className="cal-week-spacer" />
-                  )}
+                  ) : null}
                   <span className={`calendar-day-num ${cell.isToday ? 'today' : ''}`}>
                     {cell.dayNumber}
                   </span>
-                </div>
+                </button>
 
                 {visiblePills.map((item) =>
                   item.kind === 'course' ? (
@@ -389,7 +354,8 @@ export function CalendarView({
                       {item.label}
                     </div>
                   ) : (
-                    <div
+                    <button
+                      type="button"
                       key={item.key}
                       className={`cal-pill ${item.completed ? 'completed' : ''} ${
                         item.windowSpan === 'mid' ? 'window-mid' : ''
@@ -407,7 +373,7 @@ export function CalendarView({
                       }}
                     >
                       {item.label}
-                    </div>
+                    </button>
                   ),
                 )}
                 {extraCount > 0 && <div className="cal-more">+{extraCount} 项</div>}
@@ -434,111 +400,61 @@ export function CalendarView({
 
       <aside className="calendar-agenda">
         <div className="agenda-header">
-          <div>
-            <h2 className="agenda-date-title">{formatFullDateCN(selectedYmd)}</h2>
-            <span className="view-subtitle">
-              <button
-                type="button"
-                className="agenda-week-inline-btn"
-                onClick={() => setFirstWeekOpen(true)}
-                title={`第 1 周周一：${currentStartMonday}，点击校准`}
-              >
-                {selectedWeekNum >= 1 && selectedWeekNum <= timetableSettings.totalWeeks
-                  ? `第 ${selectedWeekNum} 周`
-                  : selectedWeekNum < 1
-                    ? '开学前'
-                    : `第 ${selectedWeekNum} 周`}
-              </button>
-              {' · '}
-              {selectedDayCourses.length} 节课 · {selectedDayTasks.length} 项待办
-            </span>
-          </div>
+          <h2>{formatFullDateCN(selectedYmd).replace(/^\d+年/, '')}</h2>
+          {selectedWeekNum >= 1 && selectedWeekNum <= timetableSettings.totalWeeks && (
+            <button
+              type="button"
+              className="agenda-week"
+              onClick={() => setFirstWeekOpen(true)}
+              title={`第 1 周周一为 ${currentStartMonday}，点击调整`}
+            >
+              第 {selectedWeekNum} 周
+            </button>
+          )}
           <button
             type="button"
-            className="icon-btn"
+            className="page-add"
+            data-new-task
             onClick={() => onQuickAddForDate(selectedYmd)}
-            title="在这一天新建日程"
-            aria-label="在这一天新建日程"
+            title="在这一天新建任务"
+            aria-label="在这一天新建任务"
           >
-            <Plus size={18} />
+            <Plus size={20} />
           </button>
         </div>
 
-        {/* Courses of selected day */}
         {selectedDayCourses.length > 0 && (
-          <div className="agenda-section">
-            <div className="agenda-section-label">
-              <span>当日课程</span>
-              <button
-                type="button"
-                className="btn-text"
-                style={{ height: 24, padding: '0 6px', fontSize: 11.5, color: 'var(--primary)' }}
-                onClick={onJumpTimetable}
-              >
-                去课表
-              </button>
-            </div>
-            <div className="agenda-course-list">
-              {selectedDayCourses.map((s) => (
-                <div
-                  key={s.course.id}
-                  className="agenda-course-card"
-                  style={{ borderLeftColor: s.course.color }}
-                  onClick={() => onPreviewCourse(s.course, selectedYmd)}
-                >
-                  <div className="agenda-course-name">{s.course.name}</div>
-                  <div className="agenda-course-meta">
-                    <span>
-                      <Clock size={11} /> {s.startTime}-{s.endTime} (第{s.course.startPeriod}-{s.course.endPeriod}节)
-                    </span>
-                    {s.course.location && (
-                      <span>
-                        <MapPin size={11} /> {s.course.location}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+          <section aria-label="课程">
+            {selectedDayCourses.map((session) => (
+              <CourseLine
+                key={session.course.id}
+                session={session}
+                onOpen={() => onPreviewCourse(session.course, selectedYmd)}
+              />
+            ))}
+          </section>
         )}
-
-        {/* Tasks of selected day */}
-        <div className="agenda-section">
-          <div className="agenda-section-label">
-            <span>当日待办</span>
-          </div>
-          {selectedDayTasks.length === 0 ? (
-            <div className="empty-state" style={{ padding: '28px 12px' }}>
-              <p className="empty-desc">这一天还没有待办任务</p>
-              <button
-                type="button"
-                className="btn-tonal"
-                style={{ marginTop: 6 }}
-                onClick={() => onQuickAddForDate(selectedYmd)}
-              >
-                <Plus size={15} />
-                添加这天的任务
-              </button>
-            </div>
-          ) : (
-            <div>
-              {selectedDayTasks.map((t) => (
-                <TaskRow
-                  key={t.id}
-                  task={t}
-                  list={listMap.get(t.listId)}
-                  subtasks={subtasksByTask.get(t.id) || []}
-                  showListBadge
-                  selected={selectedTaskId === t.id}
-                  onSelect={() => onSelectTask(t.id)}
-                  onToggleComplete={() => onToggleComplete(t.id)}
-                  onToggleStar={() => onToggleStar(t.id)}
-                />
-              ))}
-            </div>
-          )}
-        </div>
+        {selectedDayTasks.length > 0 && (
+          <section aria-label="任务">
+            {selectedDayTasks.map((t) => (
+              <TaskRow
+                key={t.id}
+                task={t}
+                list={listMap.get(t.listId)}
+                subtasks={subtasksByTask.get(t.id) || []}
+                contextDate={selectedYmd}
+                showListBadge
+                selected={selectedTaskId === t.id}
+                onSelect={() => onSelectTask(t.id)}
+                onToggleComplete={() => onToggleComplete(t.id)}
+                onToggleStar={() => onToggleStar(t.id)}
+              />
+            ))}
+          </section>
+        )}
+        {!selectedDayCourses.length && !selectedDayTasks.length && (
+          <p className="planner-empty">当天没有安排</p>
+        )}
       </aside>
 
       <FirstWeekModal

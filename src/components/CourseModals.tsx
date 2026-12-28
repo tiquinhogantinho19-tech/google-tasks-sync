@@ -3,6 +3,7 @@ import {
   BookOpen,
   Calendar,
   Check,
+  ChevronDown,
   Clock,
   Copy,
   FileText,
@@ -83,12 +84,6 @@ export function CoursePreviewModal({
         className="modal-card course-preview-card"
         onClick={(e) => e.stopPropagation()}
       >
-        <div
-          className="course-preview-accent"
-          style={{ background: course.color || 'var(--primary)' }}
-          aria-hidden="true"
-        />
-
         <div className="modal-header course-preview-header">
           <div className="course-preview-title-wrap">
             <span
@@ -123,7 +118,6 @@ export function CoursePreviewModal({
                 {(range.start || range.end) && (
                   <span className="info-preview-sub">
                     {range.start} – {range.end}
-                    {course.startTime ? '（自定义时段）' : ''}
                   </span>
                 )}
               </div>
@@ -200,28 +194,16 @@ export function CoursePreviewModal({
         </div>
 
         <div className="modal-footer course-preview-footer">
-          {onOpenTimetable ? (
-            <button
-              type="button"
-              className="btn-text"
-              onClick={onOpenTimetable}
-              style={{ color: 'var(--primary)' }}
-            >
-              <BookOpen size={14} />
-              去课表查看
+          {onOpenTimetable && (
+            <button type="button" className="btn-text" onClick={onOpenTimetable}>
+              <BookOpen size={15} />
+              查看课表
             </button>
-          ) : (
-            <span />
           )}
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn-text" onClick={onClose}>
-              关闭
-            </button>
-            <button type="button" className="btn-primary" onClick={onEdit}>
-              <Pencil size={14} />
-              编辑课程
-            </button>
-          </div>
+          <button type="button" className="btn-primary" onClick={onEdit}>
+            <Pencil size={15} />
+            编辑课程
+          </button>
         </div>
       </div>
     </div>
@@ -252,6 +234,7 @@ export function CourseEditModal({
   onDelete,
 }: CourseEditModalProps) {
   const maxP = Math.max(periods.length, editing?.endPeriod || 1);
+  const [deleting, setDeleting] = useState(false);
   const [name, setName] = useState(editing?.name || '');
   const [location, setLocation] = useState(editing?.location || '');
   const [teacher, setTeacher] = useState(editing?.teacher || '');
@@ -267,6 +250,8 @@ export function CourseEditModal({
   );
   const [startTime, setStartTime] = useState(editing?.startTime || '');
   const [endTime, setEndTime] = useState(editing?.endTime || '');
+  const effectiveStart = startTime || periods.find(p => p.period === startPeriod)?.start;
+  const effectiveEnd = endTime || periods.find(p => p.period === endPeriod)?.end;
   const [startWeek, setStartWeek] = useState(editing?.startWeek || 1);
   const [endWeek, setEndWeek] = useState(editing?.endWeek || 16);
   const [weekType, setWeekType] = useState<WeekParity>(editing?.weekType || 'all');
@@ -284,7 +269,7 @@ export function CourseEditModal({
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || deleting) return;
     onSave({
       name,
       teacher,
@@ -382,7 +367,7 @@ export function CourseEditModal({
               >
                 {periods.map((p) => (
                   <option key={p.period} value={p.period}>
-                    第{p.period}节{p.start ? ` (${p.start})` : ''}
+                    第 {p.period} 节
                   </option>
                 ))}
               </select>
@@ -399,30 +384,19 @@ export function CourseEditModal({
                   .filter((p) => p.period >= startPeriod)
                   .map((p) => (
                     <option key={p.period} value={p.period}>
-                      第{p.period}节{p.end ? ` (${p.end})` : ''}
+                      第 {p.period} 节
                     </option>
                   ))}
               </select>
             </div>
           </div>
 
-          <div className="detail-field">
-            <div className="detail-label" style={{ justifyContent: 'space-between' }}>
-              <span>自定义起止时间（留空则自动跟随上方节次作息表）</span>
-              {(startTime || endTime) && (
-                <button
-                  type="button"
-                  className="btn-text"
-                  style={{ height: 22, padding: '0 6px', fontSize: 11 }}
-                  onClick={() => {
-                    setStartTime('');
-                    setEndTime('');
-                  }}
-                >
-                  清除
-                </button>
-              )}
-            </div>
+          <details className="settings-section course-time">
+            <summary>
+              {startTime || endTime ? '自定义时间' : '上课时间'}
+              {effectiveStart && effectiveEnd && <span>{effectiveStart} – {effectiveEnd}</span>}
+              <ChevronDown size={16} />
+            </summary>
             <div className="detail-row-inputs">
               <input
                 type="time"
@@ -439,7 +413,18 @@ export function CourseEditModal({
                 aria-label="自定义下课时间"
               />
             </div>
-          </div>
+            <button
+              type="button"
+              className="btn-text"
+              disabled={!startTime && !endTime}
+              onClick={() => {
+                setStartTime('');
+                setEndTime('');
+              }}
+            >
+              恢复默认作息
+            </button>
+          </details>
 
           <div className="detail-row-inputs" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
             <div className="detail-field">
@@ -495,7 +480,7 @@ export function CourseEditModal({
 
           {customWeeks && customWeeks.length > 0 && (
             <div className="fw-hint" style={{ marginTop: -6 }}>
-              当前为非连续自定义周次：<strong>{formatWeeksCompact(customWeeks)}</strong>（修改起止周或单双周将重置为连续周次）
+              自定义周次 <strong>{formatWeeksCompact(customWeeks)}</strong>。修改周次将重置此设置。
             </div>
           )}
 
@@ -530,31 +515,29 @@ export function CourseEditModal({
         </div>
 
         <div className="modal-footer course-edit-footer">
-          {editing && onDelete ? (
+          {deleting && onDelete ? (
             <div className="course-delete-actions">
+              <button type="button" className="btn-text" onClick={() => setDeleting(false)}>取消</button>
               {canRemoveOnlyCurrentWeek && onRemoveSingleWeek && (
-                <button
-                  type="button"
-                  className="btn-text"
-                  style={{ color: 'var(--warning)' }}
-                  onClick={() => onRemoveSingleWeek(viewWeek)}
-                  title={`仅从第 ${viewWeek} 周移出本节课，其他周次正常保留`}
-                >
+                <button type="button" className="btn-text btn-danger-text" onClick={() => onRemoveSingleWeek(viewWeek)}>
                   仅删第 {viewWeek} 周
                 </button>
               )}
-              <button type="button" className="btn-text btn-danger-text" onClick={onDelete}>
-                <Trash2 size={14} />
-                {canRemoveOnlyCurrentWeek ? '删整门课' : '删除课程'}
-              </button>
+              <button type="button" className="btn-text btn-danger-text" onClick={onDelete}>删除整门课</button>
             </div>
           ) : (
-            <span />
+            <>
+              {editing && onDelete && (
+                <button type="button" className="btn-text btn-danger-text" onClick={() => setDeleting(true)}>
+                  <Trash2 size={15} />删除
+                </button>
+              )}
+              <div className="view-actions">
+                <button type="button" className="btn-text" onClick={onClose}>取消</button>
+                <button type="submit" className="btn-primary" disabled={!name.trim()}>保存</button>
+              </div>
+            </>
           )}
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn-text" onClick={onClose}>取消</button>
-            <button type="submit" className="btn-primary" disabled={!name.trim()}>保存</button>
-          </div>
         </div>
       </form>
     </div>

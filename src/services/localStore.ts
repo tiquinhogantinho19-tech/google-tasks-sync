@@ -55,8 +55,8 @@ export function createStarterSnapshot(): AppDataSnapshot {
       {
         id: task1Id,
         listId: inboxId,
-        title: '导入本学期学校课表并开启云同步',
-        notes: '支持教务网页 HTML、.ics、CSV、文本粘贴或 AI 识图一键导入课表，并自动融合到日历和 AI 提醒里。',
+        title: '导入本学期课表',
+        notes: '在「课表」右上角打开导入菜单。',
         dueDate: today,
         dueTime: '20:00',
         repeatRule: 'none',
@@ -70,8 +70,8 @@ export function createStarterSnapshot(): AppDataSnapshot {
       {
         id: task2Id,
         listId: studyId,
-        title: '整理本周课程笔记与代码复盘',
-        notes: '按模块拆分子任务，完成后打勾即可归档。',
+        title: '整理本周课程笔记',
+        notes: '',
         dueDate: today,
         dueTime: null,
         repeatRule: 'weekly',
@@ -85,7 +85,7 @@ export function createStarterSnapshot(): AppDataSnapshot {
       {
         id: task3Id,
         listId: lifeId,
-        title: '晚上去操场跑步 30 分钟',
+        title: '操场跑步 30 分钟',
         notes: '',
         dueDate: tomorrow,
         dueTime: '19:30',
@@ -100,8 +100,8 @@ export function createStarterSnapshot(): AppDataSnapshot {
       {
         id: task4Id,
         listId: studyId,
-        title: '查看月历视图规划本周日程与课程',
-        notes: '在「日历」页可以同时看到每天的课表和待办任务。',
+        title: '规划下周日程',
+        notes: '',
         dueDate: inThreeDays,
         dueTime: null,
         repeatRule: 'none',

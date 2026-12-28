@@ -1,0 +1,216 @@
+/* Let the available workspace, including an open details panel, determine
+   whether the week fits beside today. A single scroll area works at all sizes. */
+.task-page {
+  --gutter: clamp(24px, 3.15vw, 56px);
+  --measure: 1180px;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  flex-direction: column;
+  container-type: inline-size;
+}
+.task-page-header, .applied-filter, .task-container {
+  width: 100%;
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding-inline: var(--gutter);
+}
+.task-page-header {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-block: 30px 22px;
+}
+.page-heading { display: flex; gap: 14px; align-items: baseline; min-width: 0; }
+.page-heading .list-dot { align-self: center; }
+.page-heading h1 {
+  margin: 0;
+  font-weight: 550;
+  font-size: 29px;
+  line-height: 1.4;
+  letter-spacing: -.02em;
+  overflow-wrap: anywhere;
+}
+.page-heading time, .page-heading > span:not(.list-dot) {
+  font-size: 14px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.task-page-header .view-actions { gap: 12px; margin-left: auto; }
+/* Keep task rows reachable even when a long list name fills the header. */
+.task-scroll { flex: 1; min-height: min(40%, 180px); overflow-y: auto; padding-bottom: 36px; }
+.day-content { min-width: 0; }
+.day-content > * + * { margin-top: 28px; }
+.applied-filter { padding-bottom: 12px; }
+.applied-filter button { height: auto; min-height: 30px; overflow-wrap: anywhere; }
+.task-filters .filters-panel {
+  width: min(264px, calc(100vw - 96px));
+  min-width: 0;
+  padding: 8px;
+  max-height: min(520px, calc(100dvh - 210px));
+}
+.filters-label { padding: 6px 10px; font-size: 12px; color: var(--text-muted); }
+.filters-panel .g-menu-item[aria-pressed="true"] { color: var(--primary); background: var(--primary-tint); }
+.filters-panel .g-menu-item[aria-pressed="true"] svg { color: inherit; }
+.filters-panel .tag-filter-bar { padding: 0 6px 6px; margin: 0; }
+.filters-panel .tag-filter-chip { height: auto; min-height: 32px; overflow-wrap: anywhere; text-align: left; }
+.filter-tag-add { display: flex; align-items: center; padding: 0 4px; }
+.filter-tag-add .icon-btn { flex-shrink: 0; }
+
+/* Courses */
+.course-line {
+  display: grid;
+  grid-template-columns: 48px 3px minmax(0, 1fr) auto;
+  gap: 14px;
+  width: 100%;
+  min-height: 68px;
+  padding: 12px 0;
+  align-items: center;
+  text-align: left;
+  border-radius: var(--radius-sm);
+}
+.course-line-time, .course-line-info { display: flex; flex-direction: column; gap: 1px; }
+.course-line-time { font-variant-numeric: tabular-nums; line-height: 1.55; }
+.course-line-time time:first-child { font-weight: 500; }
+.course-line-time time + time, .course-line-info > span, .course-line-period {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.course-line-info { min-width: 0; overflow-wrap: anywhere; gap: 3px; }
+.course-line-info strong { font-size: 15px; font-weight: 500; }
+.course-line-mark { width: 3px; min-height: 38px; border-radius: 5px; }
+.course-line-period { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.task-row { min-height: 54px; }
+.task-title { overflow-wrap: anywhere; }
+.task-row .task-meta { gap: 4px 11px; min-width: 0; }
+.task-meta .meta-pill:where(:not(.task-tag-pill, .window-pill)) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: 18px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.task-meta .meta-pill.today { color: var(--primary); }
+.task-meta .meta-pill.overdue { color: var(--danger); }
+.task-meta .meta-pill svg { flex-shrink: 0; }
+.task-meta .task-tag-pill { padding: 0 7px; border-radius: 6px; height: auto; overflow-wrap: anywhere; }
+.task-row .star-btn { width: 32px; height: 32px; margin-top: -5px; }
+.task-check { position: relative; }
+.task-check::after { content: ""; position: absolute; inset: -8px; border-radius: 50%; }
+.completed-section .completed-toggle { width: auto; gap: 6px; padding: 0; }
+.completed-section .btn-text { flex-shrink: 0; }
+.task-page .empty-state { padding: 76px 0; }
+
+/* Upcoming agenda */
+.upcoming-week-section { min-width: 0; margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--border-light); }
+.agenda-filter {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 0 4px 0 10px;
+  font-size: 13px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+}
+.agenda-filter select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.agenda-filter:focus-within { outline: 2px solid var(--primary); }
+.upcoming-day-block { padding: 12px 0; }
+.upcoming-day-block + .upcoming-day-block { border-top: 1px solid var(--border-light); }
+.upcoming-day-block h3 { font-size: 13px; font-weight: 500; margin: 0 0 5px; color: var(--text-secondary); }
+.upcoming-day-block h3 span { margin-left: 9px; font-size: 12px; font-weight: 400; color: var(--text-muted); }
+.upcoming-preview-row, .upcoming-open {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  gap: 10px;
+  text-align: left;
+  align-items: center;
+  min-height: 40px;
+  border-radius: 8px;
+}
+.upcoming-open { flex: 1; }
+.upcoming-preview-row.selected { background: var(--bg-surface-active); }
+.upcoming-row-title { flex: 1; padding: 6px 0; font-size: 14px; overflow-wrap: anywhere; }
+.upcoming-preview-row time { font-size: 13px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.upcoming-preview-row .task-check { width: 16px; height: 16px; margin: 0 1px; }
+.upcoming-course-dot { flex-shrink: 0; width: 8px; height: 8px; margin: 0 5px; border-radius: 50%; }
+.upcoming-expand-btn { padding: 0; }
+@media (hover: hover) {
+  .upcoming-preview-row:hover, .course-line:hover, .agenda-filter:hover { background: var(--bg-surface-hover); }
+}
+@container (min-width: 826px) {
+  .task-container.with-agenda {
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(296px, 1fr);
+    gap: 4.5%;
+    align-items: start;
+  }
+  .with-agenda .upcoming-week-section {
+    margin: 0;
+    padding: 0 0 0 10%;
+    border-top: 0;
+    border-left: 1px solid var(--border-light);
+  }
+}
+
+.task-composer .modal-header { padding-bottom: 4px; }
+.task-composer .starred { color: var(--star-active); }
+.composer-title, .composer-notes {
+  width: 100%;
+  border: 0;
+  resize: none;
+  background: transparent;
+  padding: 5px 0;
+  outline: 0;
+  border-bottom: 1px solid transparent;
+}
+.composer-title { font-size: 20px; border-color: var(--border-subtle); }
+.composer-notes { line-height: 1.5; }
+.composer-title:focus, .composer-notes:focus { border-color: var(--primary); }
+.task-composer .chip-btn { height: 34px; padding-inline: 12px; }
+.composer-error { font-size: 13px; color: var(--danger); }
+.composer-details { margin-bottom: -12px; }
+.task-composer .detail-row-inputs { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+.task-composer .field-control { min-width: 0; height: 40px; }
+.task-composer .field-control:disabled { opacity: .6; }
+.task-composer .modal-body > * { flex-shrink: 0; }
+.task-composer .modal-footer { border-top: 0; }
+
+@media (max-width: 768px) {
+  .task-page { --gutter: 20px; }
+  .task-page-header { padding-block: 14px 16px; }
+  .page-heading { gap: 10px; }
+  .page-heading h1 { font-size: 24px; }
+  .page-heading time, .page-heading > span:not(.list-dot) { font-size: 13px; }
+  .task-page-header .view-actions { gap: 5px; }
+  .section-heading { margin-bottom: 0; }
+  .section-heading h2 { font-size: 15px; }
+  .course-line { gap: 10px; min-height: 62px; padding-block: 10px; }
+  .day-content > * + * { margin-top: 20px; }
+  .upcoming-week-section { margin-top: 20px; padding-top: 16px; }
+  .upcoming-day-block { padding-block: 12px; }
+  .upcoming-preview-row, .upcoming-open { min-height: 42px; }
+  .task-row { padding-block: 13px; }
+  .task-row .task-title { font-size: 15px; }
+  .task-row .task-meta { column-gap: 9px; }
+  .task-meta .repeat-text { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .task-composer .chip-btn { padding-inline: 10px; }
+  .task-composer .field-control { padding: 0 6px; }
+}
+@media (max-width: 359px) {
+  .task-page { --gutter: 16px; }
+  .page-heading { gap: 8px; }
+  .page-heading h1 { font-size: 21px; }
+  .page-heading time { font-size: 12px; }
+}

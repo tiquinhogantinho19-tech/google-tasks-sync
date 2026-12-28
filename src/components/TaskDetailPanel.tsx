@@ -27,7 +27,6 @@ import {
 import {
   addDaysYMD,
   formatFullDateCN,
-  formatRelativeDue,
   getNextMondayYMD,
   getTaskWindowInfo,
   getTodayYMD,
@@ -171,54 +170,29 @@ export function TaskDetailPanel({
     }
   };
 
-  const formatTimeDisplay = (): { primary: string; sub?: string } | null => {
-    if (win.isWindow) {
-      return {
-        primary: win.rangeLabel,
-        sub: task.isCompleted ? '已完成' : win.badgeText,
-      };
-    }
-    if (task.dueDate) {
-      const fullDate = formatFullDateCN(task.dueDate);
-      const rel = formatRelativeDue(task.dueDate, task.dueTime);
-      return {
-        primary: `${fullDate}${task.dueTime ? ` ${task.dueTime}` : ''}`,
-        sub: rel || undefined,
-      };
-    }
-    return null;
-  };
-
-  const timeDisplay = formatTimeDisplay();
+  // An active time window already has its own progress banner.
+  const timeDisplay = win.isWindow
+    ? (task.isCompleted ? win.rangeLabel : null)
+    : task.dueDate
+      ? [formatFullDateCN(task.dueDate), task.dueTime].filter(Boolean).join(' ')
+      : null;
 
   return (
     <aside className="detail-panel" aria-label={isEditing ? '编辑任务' : '任务详情'}>
       <div className="detail-header">
         <span style={{ fontSize: 13.5, fontWeight: 500, color: 'var(--text-secondary)' }}>
-          {isEditing ? '编辑日程' : '日程详情'}
+          {isEditing ? '编辑任务' : '任务详情'}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          {isEditing ? (
+          {!isEditing && (
             <button
               type="button"
-              className="btn-tonal detail-mode-action-btn"
-              onClick={() => {
-                commitAllDrafts();
-                setIsEditing(false);
-              }}
-            >
-              <Check size={14} />
-              完成
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="chip-btn detail-mode-action-btn"
+              className="icon-btn"
               onClick={() => setIsEditing(true)}
-              title="编辑日程信息"
+              title="编辑任务"
+              aria-label="编辑任务"
             >
-              <Pencil size={13} />
-              编辑
+              <Pencil size={17} />
             </button>
           )}
           <button
@@ -274,7 +248,7 @@ export function TaskDetailPanel({
                       已完成
                     </span>
                   )}
-                  {!task.isCompleted && overdue && (
+                  {!task.isCompleted && !win.isWindow && overdue && (
                     <span className="meta-pill overdue">已逾期</span>
                   )}
                   {taskTags.map((tag) => {
@@ -320,10 +294,7 @@ export function TaskDetailPanel({
                     <span className="info-preview-label">
                       {win.isWindow ? '限时开放窗口' : '日程时间'}
                     </span>
-                    <span className="info-preview-value">{timeDisplay.primary}</span>
-                    {timeDisplay.sub && (
-                      <span className="info-preview-sub">{timeDisplay.sub}</span>
-                    )}
+                    <span className="info-preview-value">{timeDisplay}</span>
                   </div>
                 </div>
               )}
@@ -388,12 +359,6 @@ export function TaskDetailPanel({
                   </div>
                 </div>
               )}
-
-              {!timeDisplay && !task.location && !task.notes && task.repeatRule === 'none' && subtasks.length === 0 && (
-                <div className="detail-preview-empty-hint">
-                  暂无更多时间、地点或备注信息，点击下方「编辑任务」可补充。
-                </div>
-              )}
             </div>
 
             {subtasks.length > 0 && (
@@ -425,22 +390,6 @@ export function TaskDetailPanel({
               </div>
             )}
           </div>
-
-          <div className="detail-footer">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <Clock size={12} />
-              创建于 {new Date(task.createdAt).toLocaleDateString('zh-CN')}
-            </span>
-            <button
-              type="button"
-              className="btn-primary"
-              style={{ height: 34, padding: '0 16px' }}
-              onClick={() => setIsEditing(true)}
-            >
-              <Pencil size={13} />
-              编辑任务
-            </button>
-          </div>
         </>
       ) : (
         /* ==================== EDIT MODE ==================== */
@@ -463,7 +412,7 @@ export function TaskDetailPanel({
                 onChange={(e) => setTitle(e.target.value)}
                 onBlur={commitTitle}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.shiftKey) {
                     e.preventDefault();
                     (e.target as HTMLTextAreaElement).blur();
                   }
@@ -477,24 +426,24 @@ export function TaskDetailPanel({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               onBlur={commitNotes}
-              placeholder="添加详细备注、链接或会议纪要..."
+              placeholder="添加备注"
             />
 
             <div className="detail-field">
               <div className="detail-label-row">
                 <div className="detail-label">
                   {hasStartWindow ? <Hourglass size={13} /> : <Calendar size={13} />}
-                  {hasStartWindow ? '限时开放窗口（期间完成即可）' : '截止日期与时间'}
+                  {hasStartWindow ? '限时任务' : '截止时间'}
                 </div>
                 <button
                   type="button"
                   className={`chip-btn ${hasStartWindow ? 'active' : ''}`}
                   style={{ height: 24, fontSize: 11.5, padding: '0 8px' }}
                   onClick={toggleStartWindow}
-                  title="开启后可设置开始开放时间与最晚截止时间"
+                  title="设置开始和截止时间"
                 >
                   <Hourglass size={11} />
-                  {hasStartWindow ? '取消窗口' : '设为限时窗口'}
+                  {hasStartWindow ? '取消限时' : '设为限时'}
                 </button>
               </div>
 
@@ -517,7 +466,7 @@ export function TaskDetailPanel({
 
               {hasStartWindow && (
                 <div className="detail-window-block">
-                  <span className="detail-sub-label">开始开放</span>
+                  <span className="detail-sub-label">开始时间</span>
                   <div className="detail-row-inputs">
                     <input
                       type="date"
@@ -615,12 +564,12 @@ export function TaskDetailPanel({
                 id="detail-location"
                 type="text"
                 className="field-control"
-                placeholder="例如：教3-204、软件楼机房、学习通..."
+                placeholder="添加地点"
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
                 onBlur={commitLocation}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                     e.preventDefault();
                     (e.target as HTMLInputElement).blur();
                   }
@@ -634,7 +583,6 @@ export function TaskDetailPanel({
                 标签
               </div>
               <TagPicker
-                mode="inline"
                 selectedTags={task.tags || []}
                 availableTags={availableTags}
                 onChange={(nextTags) => onUpdateTask(task.id, { tags: nextTags })}
@@ -719,7 +667,7 @@ export function TaskDetailPanel({
                         }
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) (e.target as HTMLInputElement).blur();
                       }}
                     />
                     <button
@@ -738,11 +686,11 @@ export function TaskDetailPanel({
                   <input
                     type="text"
                     className="subtask-input"
-                    placeholder="添加子任务，按回车保存..."
+                    placeholder="添加子任务"
                     value={newSubtaskTitle}
                     onChange={(e) => setNewSubtaskTitle(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                         e.preventDefault();
                         handleAddSub();
                       }
@@ -771,8 +719,12 @@ export function TaskDetailPanel({
               onClick={() => onDeleteTask(task.id)}
             >
               <Trash2 size={14} />
-              删除任务
+              删除
             </button>
+            <span className="detail-created" title={new Date(task.createdAt).toLocaleString('zh-CN')}>
+              <Clock size={12} />
+              {new Date(task.createdAt).toLocaleDateString('zh-CN')} 创建
+            </span>
             <button
               type="button"
               className="btn-primary"
@@ -783,7 +735,7 @@ export function TaskDetailPanel({
               }}
             >
               <Check size={14} />
-              完成编辑
+              完成
             </button>
           </div>
         </>

@@ -23,7 +23,6 @@ import {
   RefreshCw,
   Send,
   Settings,
-  SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
@@ -56,10 +55,7 @@ import {
   checkRescheduleConflicts,
 } from '../utils/aiActions';
 import { generateId, nowIso } from '../utils/id';
-import type { MobileDockMode } from '../utils/dockMode';
-import { APP_VERSION } from '../utils/version';
 import type { AiTransitionPhase } from './AiTransitionOverlay';
-import { DockModePicker } from './DockModePicker';
 import { GeminiStarIcon } from './GeminiStarIcon';
 
 interface AiAssistantDrawerProps {
@@ -69,8 +65,6 @@ interface AiAssistantDrawerProps {
   data: AppDataSnapshot;
   aiConfig: AiConfig;
   cloudUserEmail?: string | null;
-  mobileDockMode: MobileDockMode;
-  onChangeMobileDockMode: (mode: MobileDockMode) => void;
   onUpdateAiConfig: (next: AiConfig) => Promise<{ synced: boolean; error?: string }>;
   onRefreshNextPlan: () => Promise<void>;
   onExecuteReschedule: (action: AiRescheduleCourseAction) => boolean;
@@ -106,8 +100,6 @@ export function AiAssistantDrawer({
   data,
   aiConfig,
   cloudUserEmail,
-  mobileDockMode,
-  onChangeMobileDockMode,
   onUpdateAiConfig,
   onRefreshNextPlan,
   onExecuteReschedule,
@@ -131,6 +123,7 @@ export function AiAssistantDrawer({
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [manualModel, setManualModel] = useState(false);
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
   const [configFeedback, setConfigFeedback] = useState<{
     type: 'success' | 'error';
@@ -144,14 +137,19 @@ export function AiAssistantDrawer({
   useEffect(() => {
     if (open) {
       setTab(initialTab);
-      setDraftConfig(aiConfig);
+      setShowKey(false);
+      setManualModel(false);
       setConfigFeedback(null);
     }
-  }, [open, initialTab, aiConfig]);
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (open) setDraftConfig(aiConfig);
+  }, [open, aiConfig]);
 
   useEffect(() => {
     const el = chatScrollRef.current;
-    if (el && tab === 'chat') {
+    if (el && tab === 'chat' && messages.length > 0) {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     }
   }, [messages, sending, tab]);
@@ -161,7 +159,7 @@ export function AiAssistantDrawer({
     [draftConfig.providerId],
   );
 
-  // Merge preset models + remotely fetched models + current custom model
+  // Show a separate ID field only for custom models.
   const selectableModels = useMemo(() => {
     const map = new Map<string, string>();
     for (const m of currentPreset.models) {
@@ -170,11 +168,9 @@ export function AiAssistantDrawer({
     for (const id of remoteModels) {
       if (!map.has(id)) map.set(id, id);
     }
-    if (draftConfig.model.trim() && !map.has(draftConfig.model.trim())) {
-      map.set(draftConfig.model.trim(), `${draftConfig.model.trim()} (当前自定义)`);
-    }
     return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
-  }, [currentPreset, remoteModels, draftConfig.model]);
+  }, [currentPreset, remoteModels]);
+  const customModel = manualModel || !selectableModels.some((model) => model.id === draftConfig.model);
 
   const activePresetForChat = useMemo(
     () => AI_PROVIDER_PRESETS.find((p) => p.id === aiConfig.providerId) || AI_PROVIDER_PRESETS[0],
@@ -347,6 +343,7 @@ export function AiAssistantDrawer({
     const preset = AI_PROVIDER_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
     setRemoteModels([]);
+    setManualModel(false);
     setDraftConfig((prev) => ({
       ...prev,
       providerId: preset.id,
@@ -366,7 +363,7 @@ export function AiAssistantDrawer({
       }
       setConfigFeedback({
         type: 'success',
-        text: `已成功拉取 ${list.length} 个可用模型，请在下方下拉框选择。`,
+        text: `找到 ${list.length} 个可用模型。`,
       });
     } catch (err) {
       setConfigFeedback({
@@ -384,7 +381,7 @@ export function AiAssistantDrawer({
       if (res.synced) {
         setConfigFeedback({
           type: 'success',
-          text: `已保存并同步到云端账号（${cloudUserEmail}），同账号的手机与电脑将自动生效。`,
+          text: `已同步至 ${cloudUserEmail}。`,
         });
       } else {
         setConfigFeedback({
@@ -395,7 +392,7 @@ export function AiAssistantDrawer({
     } else {
       setConfigFeedback({
         type: 'success',
-        text: 'AI 配置已保存在本机（当前未登录云端账号；在手机和电脑登录同一邮箱后即可自动多端同步）。',
+        text: 'AI 设置已保存到本机。',
       });
     }
   };
@@ -562,9 +559,8 @@ export function AiAssistantDrawer({
               </>
             ) : (
               <>
-                <GeminiStarIcon size={17} variant="gemini" style={{ flexShrink: 0 }} />
-                <span>AI 助手</span>
-                {apiReady && quickChatModels.length > 0 ? (
+                <span className="ai-header-title">AI 助手</span>
+                {apiReady && quickChatModels.length > 0 && (
                   <select
                     className="ai-header-model-select"
                     value={aiConfig.model}
@@ -582,15 +578,6 @@ export function AiAssistantDrawer({
                       </option>
                     ))}
                   </select>
-                ) : (
-                  <button
-                    type="button"
-                    className="ai-mode-badge"
-                    onClick={() => setTab('config')}
-                    title="点击配置 AI API 密钥"
-                  >
-                    配置模型
-                  </button>
                 )}
               </>
             )}
@@ -607,15 +594,17 @@ export function AiAssistantDrawer({
                 <Trash2 size={15} />
               </button>
             )}
-            <button
-              type="button"
-              className={`icon-btn icon-btn-sm ${tab === 'config' ? 'active' : ''}`}
-              onClick={() => setTab((t) => (t === 'chat' ? 'config' : 'chat'))}
-              title="模型与 API 设置"
-              aria-label="模型与 API 设置"
-            >
-              <Settings size={16} />
-            </button>
+            {tab === 'chat' && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setTab('config')}
+                title="模型与 API 设置"
+                aria-label="模型与 API 设置"
+              >
+                <Settings size={18} />
+              </button>
+            )}
             <button
               type="button"
               className="icon-btn icon-btn-sm"
@@ -634,104 +623,28 @@ export function AiAssistantDrawer({
           <>
             <div ref={chatScrollRef} className="ai-chat-scroll">
               {messages.length === 0 && (
-                <div className="ai-gemini-empty">
-                  <div className="ai-gemini-hero">
-                    <div className="ai-gemini-orb">
-                      <GeminiStarIcon size={22} variant="gemini" />
-                    </div>
-                    <h3 className="ai-gemini-title">有什么可以帮你？</h3>
-                    <p className="ai-gemini-sub">
-                      一句话增删改任务、改考场、调课、管列表或切换外观，也支持直接传文件识图导入。
-                    </p>
-                  </div>
-
-                  <div className="ai-starter-cards">
-                    <button
-                      type="button"
-                      className="ai-starter-card"
-                      onClick={() => chatFileInputRef.current?.click()}
-                      disabled={readingFiles}
-                    >
-                      <span className="ai-starter-icon">
-                        <Paperclip size={15} />
-                      </span>
-                      <span className="ai-starter-body">
-                        <strong>上传或 Ctrl+V 粘贴截图 / 文件</strong>
-                        <span>自动识图添加在线限时考试，或导入考试总表与课表</span>
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="ai-starter-card"
-                      onClick={() => fillPromptDraft('把明天的第3-4节调到下周四上午1-2节')}
-                    >
-                      <span className="ai-starter-icon">
-                        <CalendarClock size={15} />
-                      </span>
-                      <span className="ai-starter-body">
-                        <strong>智能调课并查冲突</strong>
-                        <span>自动避开撞课并给出当天空闲节次</span>
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="ai-starter-card"
-                      onClick={() =>
-                        fillPromptDraft('形势与政策网考，明天8点开始到30号23:59结束，在学习通完成')
-                      }
-                    >
-                      <span className="ai-starter-icon">
-                        <ListPlus size={15} />
-                      </span>
-                      <span className="ai-starter-body">
-                        <strong>一句话记任务或限时考试</strong>
-                        <span>支持普通日程与「开始~截止」限时窗口</span>
-                      </span>
-                    </button>
-                  </div>
-
-                  <div className="ai-quick-ask-section">
-                    <span className="ai-quick-ask-label">常用快问</span>
-                    <div className="ai-quick-ask-grid">
+                <div className="ai-welcome">
+                  <GeminiStarIcon size={36} variant="gemini" />
+                  <h2>今天想安排什么？</h2>
+                  <div className="ai-suggestions">
+                    {[
+                      { label: '下一节课', icon: BookOpen, prompt: '下一节课在什么时候？在哪个教室？' },
+                      { label: '明日课表', icon: CalendarClock, prompt: '明天有哪些课？分别在什么时间和教室？' },
+                      { label: '近期考试', icon: GraduationCap, prompt: '最近有哪些考试？分别在什么时间和考场？' },
+                      { label: '未来 7 天', icon: Sparkles, prompt: '我未来 7 天有哪些待办或限时任务？' },
+                      { label: '添加任务', icon: ListPlus, draft: true, prompt: '明天晚上 8 点整理课堂笔记' },
+                      { label: '调整课程', icon: RefreshCw, draft: true, prompt: '把明天的第3-4节调到下周四上午1-2节' },
+                    ].map(({ label, icon: Icon, prompt, draft }) => (
                       <button
+                        key={label}
                         type="button"
-                        className="ai-quick-ask-btn"
-                        disabled={sending}
-                        onClick={() => sendQuestion('下一节课在什么时候？在哪个教室？')}
+                        disabled={sending || readingFiles}
+                        onClick={() => draft || attachments.length ? fillPromptDraft(prompt) : sendQuestion(prompt)}
                       >
-                        <BookOpen size={14} />
-                        <span>下一节课</span>
+                        <Icon size={16} />
+                        {label}
                       </button>
-                      <button
-                        type="button"
-                        className="ai-quick-ask-btn"
-                        disabled={sending}
-                        onClick={() => sendQuestion('明天有哪些课？分别在什么时间和教室？')}
-                      >
-                        <CalendarClock size={14} />
-                        <span>明天什么课</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="ai-quick-ask-btn"
-                        disabled={sending}
-                        onClick={() => sendQuestion('最近有哪些考试？分别在什么时间和考场？')}
-                      >
-                        <GraduationCap size={14} />
-                        <span>考试什么时候</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="ai-quick-ask-btn"
-                        disabled={sending}
-                        onClick={() => sendQuestion('我未来 7 天有哪些待办或限时任务？')}
-                      >
-                        <Sparkles size={14} />
-                        <span>本周任务</span>
-                      </button>
-                    </div>
+                    ))}
                   </div>
                 </div>
               )}
@@ -1875,18 +1788,8 @@ export function AiAssistantDrawer({
                 ref={chatInputRef}
                 type="text"
                 className="field-control"
-                style={{ borderRadius: 999, padding: '0 14px', height: 40 }}
-                placeholder={
-                  readingFiles
-                    ? '正在解析上传的文件...'
-                    : attachments.length > 0
-                      ? attachments.every((a) => a.detectedRole === 'image')
-                        ? '直接回车即可自动识图（考试/任务/课表），或补充说明...'
-                        : attachments.every((a) => a.detectedRole === 'personal-timetable')
-                          ? '直接回车即可一键解析并导入整学期课表，或输入筛选条件...'
-                          : '输入你的班级/需求（如：我是2521804班，导入所有考试）...'
-                      : '粘贴截图(Ctrl+V)、传文件，或直接说：调课、加任务...'
-                }
+                aria-label="消息"
+                placeholder={readingFiles ? '正在读取文件…' : attachments.length ? '补充说明或直接发送' : '提问或添加任务'}
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
                 disabled={sending || readingFiles}
@@ -1903,40 +1806,27 @@ export function AiAssistantDrawer({
             </form>
           </>
         ) : (
-          <div className="detail-body">
-            <div className={`info-banner ${cloudUserEmail ? 'success' : ''}`}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, marginBottom: 2 }}>
-                <KeyRound size={14} />
-                {cloudUserEmail ? `云同步账号：${cloudUserEmail}` : '当前未登录云端账号（仅本机生效）'}
-              </div>
-              {cloudUserEmail
-                ? '点击下方「保存配置」后，密钥会按账号隔离同步到同一邮箱登录的手机与电脑端；所有模型请求仍由客户端直连服务商，不经过第三方中转。'
-                : '密钥目前仅保存在本机。在电脑和手机右上角头像处登录同一个邮箱账号，即可自动互通 API 配置。'}
+          <div className="detail-body ai-config">
+            <div className="ai-key-note">
+              <KeyRound size={15} />
+              <span>
+                {cloudUserEmail ? `保存后，密钥会同步到 ${cloudUserEmail}。` : '密钥仅保存在本机。'}
+                请求直达所选服务商。
+              </span>
             </div>
-
             {configFeedback && (
-              <div className={`info-banner ${configFeedback.type}`}>{configFeedback.text}</div>
+              <div role="status" className={`info-banner ${configFeedback.type}`}>{configFeedback.text}</div>
             )}
-
             <div className="detail-field">
-              <span className="detail-label">1. 选择模型服务商（一键填充）</span>
-              <div className="quick-chips">
-                {AI_PROVIDER_PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`chip-btn ${draftConfig.providerId === p.id ? 'active' : ''}`}
-                    onClick={() => applyPreset(p.id)}
-                  >
-                    {p.name}
-                  </button>
-                ))}
-              </div>
-              <span className="view-subtitle">{currentPreset.hint}</span>
+              <label className="detail-label" htmlFor="ai-provider">服务商</label>
+              <select id="ai-provider" className="field-control" value={currentPreset.id}
+                onChange={(e) => applyPreset(e.target.value)}>
+                {AI_PROVIDER_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
             </div>
 
             <div className="detail-field">
-              <label className="detail-label" htmlFor="ai-url">API Base URL（OpenAI 兼容）</label>
+              <label className="detail-label" htmlFor="ai-url">接口地址（OpenAI 兼容）</label>
               <input
                 id="ai-url"
                 type="url"
@@ -1971,7 +1861,7 @@ export function AiAssistantDrawer({
 
             <div className="detail-field">
               <div className="detail-label" style={{ justifyContent: 'space-between' }}>
-                <label htmlFor="ai-model-select">2. 选择模型（支持预设 / 拉取线上 / 手动填写）</label>
+                <label htmlFor={selectableModels.length ? 'ai-model-select' : 'ai-model'}>模型</label>
                 <button
                   type="button"
                   className="btn-text"
@@ -1980,7 +1870,7 @@ export function AiAssistantDrawer({
                   disabled={fetchingModels}
                 >
                   <CloudDownload size={13} />
-                  {fetchingModels ? '拉取中...' : '拉取线上模型'}
+                  {fetchingModels ? '获取中…' : '获取模型'}
                 </button>
               </div>
 
@@ -1988,75 +1878,65 @@ export function AiAssistantDrawer({
                 <select
                   id="ai-model-select"
                   className="field-control"
-                  value={draftConfig.model}
-                  onChange={(e) => setDraftConfig({ ...draftConfig, model: e.target.value })}
+                  value={customModel ? '' : draftConfig.model}
+                  onChange={(e) => {
+                    const model = e.target.value;
+                    setManualModel(!model);
+                    if (model) setDraftConfig({ ...draftConfig, model });
+                  }}
                 >
                   {selectableModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
+                    <option key={m.id} value={m.id}>{m.label}</option>
                   ))}
+                  <option value="">自定义模型</option>
                 </select>
               )}
-
-              <input
-                id="ai-model"
-                type="text"
-                className="field-control"
-                placeholder="或直接输入任意模型 ID，如 deepseek-chat / gpt-4o-mini"
-                value={draftConfig.model}
-                onChange={(e) => setDraftConfig({ ...draftConfig, model: e.target.value })}
-              />
+              {customModel && (
+                <input
+                  id="ai-model"
+                  type="text"
+                  className="field-control"
+                  aria-label="模型 ID"
+                  placeholder="输入模型 ID"
+                  value={draftConfig.model}
+                  onChange={(e) => {
+                    setManualModel(true);
+                    setDraftConfig({ ...draftConfig, model: e.target.value });
+                  }}
+                />
+              )}
             </div>
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="btn-primary" onClick={handleSaveConfig}>
                 <Check size={14} />
-                保存配置
+                保存
               </button>
               <button type="button" className="btn-tonal" onClick={handleTest} disabled={testing}>
                 <RefreshCw size={14} className={testing ? 'spin' : ''} />
-                {testing ? '测试中...' : '测试连接并立即分析'}
+                {testing ? '测试中…' : '保存并测试分析'}
               </button>
             </div>
 
             <div className="nav-divider" style={{ margin: '4px 0' }} />
 
-            <label className="toggle-row">
+            <button
+              type="button"
+              className="preference-row"
+              role="switch"
+              aria-checked={draftConfig.autoAnalyzeOnOpen}
+              onClick={() => {
+                const next = { ...draftConfig, autoAnalyzeOnOpen: !draftConfig.autoAnalyzeOnOpen };
+                setDraftConfig(next);
+                onUpdateAiConfig(next);
+              }}
+            >
               <span>
-                <div style={{ fontWeight: 500 }}>打开应用时自动调用 AI 分析</div>
-                <div className="view-subtitle">默认 15 分钟内复用缓存，避免浪费 Token</div>
+                启动时自动分析
+                <span className="view-subtitle" style={{ display: 'block' }}>15 分钟内复用上次结果</span>
               </span>
-              <input
-                type="checkbox"
-                checked={draftConfig.autoAnalyzeOnOpen}
-                onChange={(e) => {
-                  const next = { ...draftConfig, autoAnalyzeOnOpen: e.target.checked };
-                  setDraftConfig(next);
-                  onUpdateAiConfig(next);
-                }}
-              />
-            </label>
-
-            <div className="nav-divider" style={{ margin: '4px 0' }} />
-
-            <div className="detail-field">
-              <div
-                className="detail-label"
-                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <SlidersHorizontal size={13} color="var(--primary)" />
-                  手机端底栏与 AI 入口方案
-                </span>
-                <span className="version-tag-pill">v{APP_VERSION}</span>
-              </div>
-              <DockModePicker
-                compact
-                value={mobileDockMode}
-                onChange={onChangeMobileDockMode}
-              />
-            </div>
+              <span className="setting-switch" />
+            </button>
           </div>
         )}
       </aside>

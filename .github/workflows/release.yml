@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing version tag to build, e.g. v1.1.8'
+        description: 'Existing version tag to build, e.g. v1.1.9'
         required: true
         type: string
 
@@ -136,7 +136,7 @@ jobs:
         run: |
           # The hosted runner can use the upstream Google and Maven Central repositories directly.
           sed -i '/maven.aliyun.com/d' build.gradle
-          gradle --no-daemon --console=plain -PisolatedPreview :app:assembleDebug
+          gradle --no-daemon --console=plain -PisolatedPreview=cloud :app:assembleDebug
         working-directory: mobile/android
       - name: Verify test package, Android permissions, signature and bundled schools
         run: |
@@ -145,8 +145,8 @@ jobs:
           "$tools/apksigner" verify "$apk"
           manifest=$("$tools/aapt" dump badging "$apk")
           code=$(awk '$1=="versionCode" {print $2}' mobile/android/app/build.gradle)
-          grep -F "package: name='com.longer.tasks.preview.v$code' versionCode='$code' versionName='${RELEASE_TAG#v}'" <<< "$manifest"
-          grep -F "application-label:'日程清单 ${RELEASE_TAG#v}（测试版）'" <<< "$manifest"
+          grep -F "package: name='com.longer.tasks.preview.v$code.cloud' versionCode='$code' versionName='${RELEASE_TAG#v}'" <<< "$manifest"
+          grep -F "application-label:'日程清单 ${RELEASE_TAG#v}（云同步测试版）'" <<< "$manifest"
           permissions=$(grep "^uses-permission: name='android.permission\." <<< "$manifest")
           test "$permissions" = "uses-permission: name='android.permission.INTERNET'"
           unzip -tq "$apk" 'assets/public/assets/schools-*.js' 'assets/public/assets/schoolDiscovery-*.js' \
@@ -193,5 +193,5 @@ jobs:
         run: |
           gh release create "$RELEASE_TAG" release-artifacts/* \
             --verify-tag --prerelease \
-            --title "日程清单 $RELEASE_TAG（含 Android 调试版）" \
+            --title "日程清单 $RELEASE_TAG（云同步测试版）" \
             --notes-file release-notes.md

@@ -13,8 +13,8 @@ android {
         applicationId "com.longer.tasks"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 20
-        versionName "1.1.8"
+        versionCode 21
+        versionName "1.1.9"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
@@ -32,11 +32,13 @@ android {
     }
     buildTypes {
         debug {
-            // CI signs with an ephemeral debug key. Keep earlier test data accessible
-            // by installing each published preview alongside the previous one.
+            // CI and local previews use different debug signatures, even for the
+            // same version. Keep both installations and their local data separate.
+            def cloudPreview = project.findProperty('isolatedPreview') == 'cloud'
+            def previewLabel = cloudPreview ? "云同步测试版" : "测试版"
             applicationIdSuffix = project.hasProperty('isolatedPreview') ?
-                    ".preview.v${android.defaultConfig.versionCode}" : ".preview"
-            resValue "string", "preview_title", "日程清单 ${android.defaultConfig.versionName}（测试版）"
+                    ".preview.v${android.defaultConfig.versionCode}" + (cloudPreview ? ".cloud" : "") : ".preview"
+            resValue "string", "preview_title", "日程清单 ${android.defaultConfig.versionName}（${previewLabel}）"
         }
         release {
             minifyEnabled false

@@ -15,6 +15,8 @@ interface TaskRowProps {
   list?: TaskList;
   subtasks: Subtask[];
   showListBadge: boolean;
+  contextDate?: string;
+  searchQuery?: string;
   selected: boolean;
   draggable?: boolean;
   isDragOver?: boolean;
@@ -32,6 +34,8 @@ export function TaskRow({
   list,
   subtasks,
   showListBadge,
+  contextDate,
+  searchQuery,
   selected,
   draggable = false,
   isDragOver = false,
@@ -48,6 +52,13 @@ export function TaskRow({
   const dueToday = !task.isCompleted && !win.isWindow && isDueToday(task.dueDate) && !overdue;
   const completedSubCount = subtasks.filter((s) => s.isCompleted).length;
   const displayLocation = extractLocationFromTask(task);
+  const dueLabel = contextDate && task.dueDate === contextDate && !overdue
+    ? task.dueTime
+    : formatRelativeDue(task.dueDate, task.dueTime);
+  const matchIndex = searchQuery ? task.notes.toLowerCase().indexOf(searchQuery) : -1;
+  const noteMatch = matchIndex >= 0
+    ? (matchIndex > 12 ? '…' : '') + task.notes.slice(Math.max(0, matchIndex - 12))
+    : '';
 
   return (
     <div
@@ -63,13 +74,13 @@ export function TaskRow({
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
+        if (e.currentTarget === e.target && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault();
           onSelect();
         }
       }}
     >
-      {draggable && !task.isCompleted ? (
+      {draggable && !task.isCompleted && (
         <span
           className="drag-grip"
           title="拖拽排序"
@@ -77,8 +88,6 @@ export function TaskRow({
         >
           <GripVertical size={14} />
         </span>
-      ) : (
-        <span style={{ width: 6, flexShrink: 0 }} />
       )}
 
       <button
@@ -96,11 +105,11 @@ export function TaskRow({
       <div className="task-content">
         <div className={`task-title ${task.isCompleted ? 'completed' : ''}`}>{task.title}</div>
 
-        {task.notes && !task.isCompleted && (
-          <div className="task-note-preview">{task.notes}</div>
+        {noteMatch && (
+          <div className="task-note-preview">{noteMatch}</div>
         )}
 
-        {(task.dueDate ||
+        {(win.isWindow || dueLabel ||
           displayLocation ||
           (task.tags && task.tags.length > 0) ||
           (showListBadge && list) ||
@@ -124,34 +133,34 @@ export function TaskRow({
                     {win.phase === 'open' || win.phase === 'ending_soon' ? (
                       <span className="window-live-dot" />
                     ) : (
-                      <Hourglass size={11} />
+                      <Hourglass size={13} />
                     )}
                     {win.badgeText}
                   </span>
                 )}
                 <span className="meta-pill subtle" title="限时开放时间范围">
-                  <Clock size={11} />
+                  <Clock size={13} />
                   {win.rangeLabel}
                 </span>
               </>
             ) : (
-              task.dueDate && (
+              dueLabel && (
                 <span className={`meta-pill ${overdue ? 'overdue' : dueToday ? 'today' : ''}`}>
-                  <Calendar size={11} />
-                  {formatRelativeDue(task.dueDate, task.dueTime)}
+                  {contextDate === task.dueDate && !overdue ? <Clock size={13} /> : <Calendar size={13} />}
+                  {dueLabel}
                 </span>
               )
             )}
 
             {displayLocation && !task.isCompleted && (
               <span className="meta-pill subtle" title={`地点：${displayLocation}`}>
-                <MapPin size={11} />
+                <MapPin size={13} />
                 {displayLocation}
               </span>
             )}
 
             {task.tags &&
-              task.tags.map((tag) => {
+              task.tags.slice(0, 2).map((tag) => {
                 const style = getTagColorStyle(tag);
                 return (
                   <span
@@ -164,16 +173,18 @@ export function TaskRow({
                 );
               })}
 
+            {task.tags && task.tags.length > 2 && <span className="meta-pill">+{task.tags.length - 2}</span>}
+
             {task.repeatRule !== 'none' && (
               <span className="meta-pill subtle" title={REPEAT_LABELS[task.repeatRule]}>
-                <Repeat size={11} />
-                {REPEAT_LABELS[task.repeatRule]}
+                <Repeat size={13} />
+                <span className="repeat-text">{REPEAT_LABELS[task.repeatRule]}</span>
               </span>
             )}
 
             {subtasks.length > 0 && (
               <span className="meta-pill subtle">
-                <ListChecks size={11} />
+                <ListChecks size={13} />
                 {completedSubCount}/{subtasks.length}
               </span>
             )}
@@ -214,7 +225,7 @@ export function TaskRow({
             onToggleStar();
           }}
         >
-          <Star size={16} fill={task.isStarred ? 'currentColor' : 'none'} />
+          <Star size={18} fill={task.isStarred ? 'currentColor' : 'none'} />
         </button>
       </div>
     </div>

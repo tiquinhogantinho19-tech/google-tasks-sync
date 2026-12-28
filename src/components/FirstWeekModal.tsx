@@ -152,7 +152,7 @@ export function FirstWeekModal({
         <div className="modal-header">
           <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <CalendarDays size={19} color="var(--primary)" />
-            设置学期第 1 周
+            设置第 1 周
           </h3>
           <button type="button" className="icon-btn icon-btn-sm" onClick={onClose} aria-label="关闭">
             <X size={18} />
@@ -163,7 +163,7 @@ export function FirstWeekModal({
           {/* Method 1: Set by "Which week is today?" */}
           <div className="detail-field">
             <label className="detail-label" htmlFor="fw-current-week">
-              方式一：按「今天是第几周」快速反推（最方便）
+              当前周次
             </label>
             <div className="week-stepper-row">
               <button
@@ -176,7 +176,7 @@ export function FirstWeekModal({
                 <Minus size={15} />
               </button>
               <div className="week-stepper-center">
-                <span className="week-stepper-prefix">今天是第</span>
+                <span className="week-stepper-prefix">第</span>
                 <input
                   id="fw-current-week"
                   type="number"
@@ -216,7 +216,7 @@ export function FirstWeekModal({
           {/* Method 2: Pick exact Week 1 date */}
           <div className="detail-field">
             <label className="detail-label" htmlFor="fw-start-date">
-              方式二：直接选择第 1 周开学日期（任选该周一天，自动对齐周一）
+              第 1 周开学日期
             </label>
             <input
               id="fw-start-date"
@@ -230,28 +230,28 @@ export function FirstWeekModal({
             />
             {pickedIsNotMonday && (
               <span className="fw-hint">
-                已自动将所选日期对齐到该周周一：<strong>{normalizedMonday}</strong>
+                已对齐到周一 <strong>{normalizedMonday}</strong>
               </span>
             )}
           </div>
 
           {/* Quick presets */}
           <div className="detail-field">
-            <span className="detail-label">快捷设定</span>
+            <span className="detail-label">设为第 1 周</span>
             <div className="quick-chips">
               <button
                 type="button"
                 className={`chip-btn ${normalizedMonday === todayMonday ? 'active' : ''}`}
                 onClick={() => applyPickedDate(todayMonday)}
               >
-                本周设为第 1 周
+                本周
               </button>
               <button
                 type="button"
                 className={`chip-btn ${normalizedMonday === nextWeekMonday ? 'active' : ''}`}
                 onClick={() => applyPickedDate(nextWeekMonday)}
               >
-                下周设为第 1 周
+                下周
               </button>
               {anchorDateYmd && anchorMonday && anchorMonday !== todayMonday && (
                 <button
@@ -259,7 +259,7 @@ export function FirstWeekModal({
                   className={`chip-btn ${normalizedMonday === anchorMonday ? 'active' : ''}`}
                   onClick={() => applyPickedDate(anchorMonday)}
                 >
-                  把 {anchorDateYmd.slice(5)} 所在周设为第 1 周
+                  {anchorDateYmd.slice(5)} 所在周
                 </button>
               )}
               {normalizedMonday !== normalizeToMondayYMD(settings.semesterStartDate) && (
@@ -298,7 +298,7 @@ export function FirstWeekModal({
             <div className="fw-preview-row">
               <span className="fw-preview-label">第 1 周范围</span>
               <span className="fw-preview-val">
-                {week1Range.monday}（周一）~ {week1Range.sunday}（周日）
+                {week1Range.monday} 至 {week1Range.sunday}
               </span>
             </div>
             <div className="fw-preview-row">
@@ -322,7 +322,7 @@ export function FirstWeekModal({
           </button>
           <button type="submit" className="btn-primary">
             <Check size={15} />
-            保存并同步日历与课表
+            保存
           </button>
         </div>
       </form>

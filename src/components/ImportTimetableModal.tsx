@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Camera,
   CameraOff,
+  ChevronDown,
   Check,
   Clock,
   Copy,
@@ -15,10 +16,7 @@ import {
   Lock,
   LogIn,
   QrCode,
-  Share2,
-  Sparkles,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -58,12 +56,13 @@ import {
   type SavedPortalEntry,
 } from '../utils/campusPortal';
 import { playSoftSwitchTick } from '../utils/uiSound';
+import { ImportActions, ImportSources } from './ImportControls';
 import { SchoolPortalPicker, type PortalLaunch } from './SchoolPortalPicker';
 
-export type ImportTimetableMode = 'file' | 'portal' | 'qr' | 'share';
+type ImportTimetableMode = 'file' | 'portal' | 'qr' | 'share';
 
 interface ImportTimetableModalProps {
-  initialMode?: ImportTimetableMode;
+  suspended?: boolean;
   courses: CourseItem[];
   settings: TimetableSettings;
   aiConfig: AiConfig;
@@ -78,7 +77,7 @@ interface ImportTimetableModalProps {
 }
 
 export function ImportTimetableModal({
-  initialMode = 'file',
+  suspended = false,
   courses,
   settings,
   aiConfig,
@@ -86,7 +85,7 @@ export function ImportTimetableModal({
   onImport,
   onOpenAiSettings,
 }: ImportTimetableModalProps) {
-  const [mode, setMode] = useState<ImportTimetableMode>(initialMode);
+  const [mode, setMode] = useState<ImportTimetableMode>('portal');
   const [rawText, setRawText] = useState('');
   const [rawHtml, setRawHtml] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
@@ -211,16 +210,16 @@ export function ImportTimetableModal({
       if (parsedCourses.length > 0) {
         const periodNote =
           periods.length > 0
-            ? `，并自动识别出动态作息时间表（共 ${periods.length} 节，第1节 ${periods[0].start}-${periods[0].end}）`
+            ? `，含 ${periods.length} 节作息时间`
             : '';
         setMessage({
           type: 'success',
-          text: `解析成功（${format}）：共识别 ${parsedCourses.length} 门课程${periodNote}。`,
+          text: `识别到 ${parsedCourses.length} 门课${periodNote}，请核对。`,
         });
       } else {
         setMessage({
           type: 'error',
-          text: warning || '本地规则未能识别出课程，可点下方「AI 智能分析」精准提取复杂版式。',
+          text: warning || '未识别到课程，请检查内容或用 AI 识别。',
         });
       }
     },
@@ -346,7 +345,7 @@ export function ImportTimetableModal({
             kind: 'unsupported',
             title: '未在图片中识别到二维码',
             message:
-              '请确认图片中包含完整清晰的二维码；如果你上传的是整周课表截图，直接点下方按钮切换「截图 / PDF 导课」即可。',
+              '请使用完整清晰的二维码。课表截图请从「文件」导入。',
             rawText: '',
           });
           return;
@@ -409,8 +408,8 @@ export function ImportTimetableModal({
           setMessage({
             type: 'info',
             text: doc.isScannedPdf
-              ? `检测到扫描版 PDF（${doc.pageCount || 1} 页），已自动转成清晰图片，点击「AI 智能分析」即可识图提取课表与上下课时间。`
-              : '已载入课表截图，点击「AI 智能分析」即可自动识别课程与该校上下课时间。',
+              ? `扫描版 PDF（${doc.pageCount || 1} 页）已转为图片，请用 AI 识别。`
+              : '已载入截图，请用 AI 识别。',
           });
           return;
         }
@@ -447,7 +446,7 @@ export function ImportTimetableModal({
 
   // Support Ctrl+V pasting a QR screenshot or timetable screenshot directly when modal is open
   useEffect(() => {
-    if (busy || qrBusy || mode === 'share' || mode === 'portal') return;
+    if (suspended || busy || qrBusy || mode === 'share' || mode === 'portal') return;
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -468,13 +467,13 @@ export function ImportTimetableModal({
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [busy, qrBusy, mode, handleQrImageSelected, handleFileSelected]);
+  }, [suspended, busy, qrBusy, mode, handleQrImageSelected, handleFileSelected]);
 
   const startCameraScan = async () => {
     setCameraError(null);
     setQrOutcome(null);
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('当前浏览器/环境不支持直接调用摄像头，请点左侧「选择二维码图片」从相册或拍照识别。');
+      setCameraError('无法调用摄像头，请选择二维码图片。');
       return;
     }
 
@@ -536,7 +535,7 @@ export function ImportTimetableModal({
     } catch {
       stopCamera();
       setCameraError(
-        '未能获取摄像头权限（或设备无可用镜头）。可直接点左侧「选择二维码图片」从相册导入，手机端也可直接拍照。',
+        '摄像头不可用，请选择二维码图片。',
       );
     }
   };
@@ -573,7 +572,7 @@ export function ImportTimetableModal({
     if (!hasAiApiKey(aiConfig)) {
       setMessage({
         type: 'error',
-        text: '尚未配置 AI API 密钥。点击右侧按钮填好密钥后即可支持 PDF / Excel / Word / 截图智能解析。',
+        text: '请先配置 AI 密钥。',
       });
       return;
     }
@@ -689,6 +688,7 @@ export function ImportTimetableModal({
     setMode(nextMode);
   };
 
+  const hasText = Boolean((rawHtml || rawText).trim());
   const canOpenQrUrlInPortal =
     portalSupported &&
     qrOutcome?.kind === 'auth_gated' &&
@@ -696,28 +696,12 @@ export function ImportTimetableModal({
     qrOutcome.platform !== '完美校园' &&
     qrOutcome.platform !== 'WakeUp 课程表';
 
+  if (suspended) return null;
   return (
-    <div className="modal-backdrop timetable-import-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
-      <div className="modal-card timetable-import" style={{ maxWidth: 680 }} onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop timetable-import-backdrop" role="dialog" aria-modal="true" aria-labelledby="import-heading" onClick={onClose}>
+      <div className="modal-card timetable-import" style={{ maxWidth: 580 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {mode === 'portal' ? (
-              <Globe size={19} color="var(--primary)" />
-            ) : mode === 'qr' ? (
-              <QrCode size={19} color="var(--primary)" />
-            ) : mode === 'share' ? (
-              <Share2 size={19} color="var(--primary)" />
-            ) : (
-              <Upload size={19} color="var(--primary)" />
-            )}
-            {mode === 'portal'
-              ? '教务登录导课'
-              : mode === 'qr'
-                ? '二维码导入课表'
-                : mode === 'share'
-                  ? '分享当前课表二维码'
-                  : '导入并自动分析动态课表'}
-          </h3>
+          <h3 className="modal-title" id="import-heading">{mode === 'share' ? '分享课表' : '导入课表'}</h3>
           <button type="button" className="icon-btn icon-btn-sm" onClick={onClose} aria-label="关闭">
             <X size={18} />
           </button>
@@ -759,115 +743,58 @@ export function ImportTimetableModal({
         />
 
         <div className="modal-body">
-          <div className="import-mode-tabs import-mode-tabs-4" role="tablist" aria-label="课表导入方式">
-            <button
-              type="button"
-              role="tab"
-              disabled={portalBusy || busy || qrBusy}
-              aria-selected={mode === 'file'}
-              className={`import-mode-tab ${mode === 'file' ? 'active' : ''}`}
-              onClick={() => switchTab('file')}
-            >
-              <Upload size={13} />
-              <span>截图 / PDF</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              disabled={portalBusy || busy || qrBusy}
-              aria-selected={mode === 'portal'}
-              className={`import-mode-tab ${mode === 'portal' ? 'active' : ''}`}
-              onClick={() => switchTab('portal')}
-            >
-              <Globe size={13} />
-              <span>教务登录</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              disabled={portalBusy || busy || qrBusy}
-              aria-selected={mode === 'qr'}
-              className={`import-mode-tab ${mode === 'qr' ? 'active' : ''}`}
-              onClick={() => switchTab('qr')}
-            >
-              <QrCode size={13} />
-              <span>二维码导入</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              disabled={portalBusy || busy || qrBusy}
-              aria-selected={mode === 'share'}
-              className={`import-mode-tab ${mode === 'share' ? 'active' : ''}`}
-              onClick={() => switchTab('share')}
-            >
-              <Share2 size={13} />
-              <span>分享二维码</span>
-            </button>
+          <div className="import-mode-tabs" role="tablist" aria-label="课表导入与分享">
+            {([['portal', '教务登录'], ['file', '文件'], ['qr', '二维码'], ['share', '分享']] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                disabled={portalBusy || busy || qrBusy}
+                aria-selected={mode === key}
+                className={`import-mode-tab ${mode === key ? 'active' : ''}`}
+                onClick={() => switchTab(key)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
-          {/* ======================== TAB 1: FILE / SCREENSHOT IMPORT ======================== */}
           {mode === 'file' && (
             <>
-              <div className="info-banner">
-                现已支持 <strong>PDF (.pdf)</strong>、<strong>Excel (.xlsx/.xls)</strong>、
-                <strong>Word (.docx)</strong>、<strong>.ics</strong>、<strong>教务网页 (.html)</strong>、
-                <strong>CSV / JSON</strong>、<strong>课表截图</strong>与<strong>粘贴文字</strong>。自动识别学校作息时间（如{' '}
-                <code>08:30-10:30</code> 或 <code>08:00-09:40</code>）并动态调整课表网格。
-              </div>
+              <ImportSources
+                busy={busy}
+                onFile={() => fileInputRef.current?.click()}
+                onImage={() => imageInputRef.current?.click()}
+              />
+              <details className="settings-section import-help">
+                <summary>支持的格式与示例<ChevronDown size={16} /></summary>
+                <p>支持 PDF、Excel、Word、ICS、教务网页、CSV、JSON 和纯文本。截图和扫描件需要 AI 识别。</p>
+                <div className="quick-chips">
+                  <button type="button" className="chip-btn" onClick={downloadCsvTemplate}>
+                    <Download size={14} />
+                    CSV 模板
+                  </button>
 
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <button
-                  type="button"
-                  className="chip-btn active"
-                  style={{ height: 34 }}
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={busy}
-                >
-                  <FileText size={14} />
-                  上传课表文件
-                </button>
-
-                <button
-                  type="button"
-                  className="chip-btn"
-                  style={{ height: 34 }}
-                  onClick={() => imageInputRef.current?.click()}
-                  disabled={busy}
-                >
-                  <ImageIcon size={14} />
-                  上传课表截图 (AI 识图)
-                </button>
-
-                <button
-                  type="button"
-                  className="chip-btn"
-                  style={{ height: 34 }}
-                  onClick={downloadCsvTemplate}
-                >
-                  <Download size={14} />
-                  CSV 模板
-                </button>
-
-                <button
-                  type="button"
-                  className="chip-btn"
-                  style={{ height: 34 }}
-                  onClick={() => {
-                    setImageDataUrl(null);
-                    setRawHtml(null);
-                    setFileName(null);
-                    setPortalFallback(false);
-                    setQrOutcome(null);
-                    setRawText(SAMPLE_TIMETABLE_TEXT);
-                    const res = autoParseTimetable(SAMPLE_TIMETABLE_TEXT, null, settings);
-                    applyParseResult(res.courses, res.detectedPeriods, res.detectedFormat);
-                  }}
-                >
-                  <FileSpreadsheet size={13} />
-                  测试 08:30-10:30 示例
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    className="chip-btn"
+                    disabled={busy}
+                    onClick={() => {
+                      setImageDataUrl(null);
+                      setRawHtml(null);
+                      setFileName(null);
+                      setPortalFallback(false);
+                      setQrOutcome(null);
+                      setRawText(SAMPLE_TIMETABLE_TEXT);
+                      const res = autoParseTimetable(SAMPLE_TIMETABLE_TEXT, null, settings);
+                      applyParseResult(res.courses, res.detectedPeriods, res.detectedFormat);
+                    }}
+                  >
+                    <FileSpreadsheet size={13} />
+                    载入示例
+                  </button>
+                </div>
+              </details>
 
               {imageDataUrl && (
                 <div className="import-image-preview">
@@ -886,8 +813,9 @@ export function ImportTimetableModal({
               <textarea
                 disabled={busy}
                 className="detail-notes-input"
-                rows={4}
-                placeholder={`上传 PDF / Excel / Word 会自动提取文本到这里，也可以直接粘贴教务课表文字（或 Ctrl+V 粘贴课表截图）：\n周一 08:30-10:30 高等数学 1-16周 教1-203 张老师\n周二 10:45-12:45 Java Web 1-16周 机房B302 林老师`}
+                rows={3}
+                aria-label="课表文字"
+                placeholder="或粘贴课表文字、截图"
                 value={rawText}
                 onChange={(e) => {
                   clearPreview();
@@ -898,26 +826,16 @@ export function ImportTimetableModal({
                 }}
               />
 
-              {(imageDataUrl || rawText.trim()) && (
-                <div className="portal-privacy-note">
-                  <Lock size={13} />
-                  AI 分析会将上方文字和图片发送至所选模型。请先移除个人信息，本地分析无需上传。
-                </div>
+              {(imageDataUrl || hasText) && (
+                <ImportActions
+                  busy={busy}
+                  aiConfig={aiConfig}
+                  hasText={hasText}
+                  onLocal={handleLocalParse}
+                  onAi={handleAiParse}
+                  onOpenAiSettings={onOpenAiSettings}
+                />
               )}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <button type="button" className="btn-tonal" onClick={handleLocalParse} disabled={busy}>
-                  自动分析（本地免费）
-                </button>
-                <button type="button" className="btn-primary" onClick={handleAiParse} disabled={busy}>
-                  <Sparkles size={14} />
-                  {busy ? '分析中...' : `AI 智能分析${hasAiApiKey(aiConfig) ? ` (${aiConfig.model})` : ''}`}
-                </button>
-                {!hasAiApiKey(aiConfig) && (
-                  <button type="button" className="btn-text" onClick={onOpenAiSettings}>
-                    去配置 AI 密钥与模型 →
-                  </button>
-                )}
-              </div>
             </>
           )}
 
@@ -946,7 +864,7 @@ export function ImportTimetableModal({
                   </span>
                   {(rawText.trim() || imageDataUrl) && (
                     <button type="button" className="btn-tonal" onClick={() => setMode('file')}>
-                      检查提取内容后再分析
+                      检查提取内容
                     </button>
                   )}
                 </div>
@@ -956,7 +874,7 @@ export function ImportTimetableModal({
                 <div className="portal-recent-section">
                   <div className="detail-label" style={{ gap: 5 }}>
                     <History size={13} />
-                    <span>最近使用的教务入口</span>
+                    <span>最近使用</span>
                   </div>
                   <div className="portal-recent-chips">
                     {recentPortals.map((entry) => (
@@ -1001,7 +919,7 @@ export function ImportTimetableModal({
           {mode === 'qr' && (
             <>
               <div className="info-banner">
-                支持离线识别<strong>日程清单分享二维码</strong>、<strong>JSON / ICS / 文本课表二维码</strong>；如识别到<strong>完美校园、学习通、教务内网</strong>等需登录态的二维码，会自动识别并引导一键切换至「截图 / PDF 导课」或「教务登录」。
+                支持离线课表二维码。需要登录的链接请通过「教务登录」导入。
               </div>
 
               <div
@@ -1022,8 +940,7 @@ export function ImportTimetableModal({
                   <QrCode size={26} />
                 </div>
                 <div className="qr-dropzone-text">
-                  <strong>{qrBusy ? '正在识别二维码...' : '上传、拖入或 Ctrl+V 粘贴二维码图片'}</strong>
-                  <span>支持手机相册截图、微信保存的课表二维码图片，全程本地离线识别</span>
+                  <strong>{qrBusy ? '正在识别二维码...' : '拖入或粘贴二维码'}</strong>
                 </div>
                 <div className="qr-dropzone-actions">
                   <button
@@ -1033,7 +950,7 @@ export function ImportTimetableModal({
                     disabled={qrBusy}
                   >
                     <ImageIcon size={14} />
-                    选择二维码图片
+                    选择图片
                   </button>
                   <button
                     type="button"
@@ -1042,7 +959,7 @@ export function ImportTimetableModal({
                     disabled={qrBusy}
                   >
                     {cameraActive ? <CameraOff size={14} /> : <Camera size={14} />}
-                    {cameraActive ? '停止扫码' : '摄像头扫码'}
+                    {cameraActive ? '停止扫码' : '扫码'}
                   </button>
                 </div>
               </div>
@@ -1061,7 +978,7 @@ export function ImportTimetableModal({
                 <input
                   type="text"
                   className="modal-input"
-                  placeholder="也可以直接粘贴日程清单分享口令（GTS1:...）或二维码文本"
+                  placeholder="粘贴口令或二维码文本"
                   value={qrInputText}
                   onChange={(e) => setQrInputText(e.target.value)}
                   onKeyDown={(e) => {
@@ -1190,32 +1107,17 @@ export function ImportTimetableModal({
               {courses.length === 0 ? (
                 <div className="qr-share-empty">
                   <QrCode size={32} color="var(--text-muted)" />
-                  <strong>当前课表为空，暂无可分享课程</strong>
-                  <p>先导入或添加课程后，就可以在这里生成离线课表二维码发给同班同学，或在新设备扫码一键同步。</p>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-                    <button type="button" className="btn-primary" onClick={() => switchTab('portal')}>
-                      <Globe size={14} />
-                      教务登录导课
-                    </button>
-                    <button type="button" className="btn-tonal" onClick={() => switchTab('qr')}>
-                      <QrCode size={14} />
-                      扫码导入
-                    </button>
-                    <button type="button" className="btn-tonal" onClick={() => switchTab('file')}>
-                      <Upload size={14} />
-                      截图 / PDF
-                    </button>
-                  </div>
+                  <strong>添加课程后即可分享</strong>
                 </div>
               ) : (
                 <>
-                  <div className="info-banner">
-                    已将当前课表（<strong>{courses.length} 门课</strong> +{' '}
-                    <strong>{settings.periods.length} 节作息时间</strong>）离线压缩打包。同学或你自己的其他设备打开本应用「二维码导入」即可秒级还原，无需登录或联网。
+                  <div className="portal-instructions">
+                    {courses.length} 门课 · {settings.periods.length} 节作息
+                    <br />二维码和口令包含课表信息，请仅分享给信任的人。
                   </div>
 
                   {shareBusy ? (
-                    <div className="qr-share-loading">正在生成高清课表二维码...</div>
+                    <div className="qr-share-loading">正在生成二维码…</div>
                   ) : shareQr ? (
                     <div className="qr-share-card">
                       {shareQr.qrDataUrl ? (
@@ -1224,7 +1126,7 @@ export function ImportTimetableModal({
                         </div>
                       ) : (
                         <div className="info-banner error" style={{ width: '100%' }}>
-                          当前课表课程数量较多（压缩后 {shareQr.charLength} 字符），超出单张二维码舒适扫码容量，请直接复制下方分享口令发送给对方粘贴导入。
+                          课表过大，无法生成单张二维码。请改用分享口令。
                         </div>
                       )}
 
@@ -1274,7 +1176,7 @@ export function ImportTimetableModal({
             <div className="detected-periods-box">
               <div className="detail-label" style={{ justifyContent: 'space-between' }}>
                 <span>
-                  检测到分享方学期设置：
+                  学期设置
                   <strong>{detectedSemester.semesterName || '当前学期'}</strong>
                   {detectedSemester.semesterStartDate
                     ? `（第1周周一 ${detectedSemester.semesterStartDate}）`
@@ -1286,7 +1188,7 @@ export function ImportTimetableModal({
                     checked={applyDetectedSemester}
                     onChange={(e) => setApplyDetectedSemester(e.target.checked)}
                   />
-                  同步开学周设置
+                  更新开学周
                 </label>
               </div>
             </div>
@@ -1297,7 +1199,7 @@ export function ImportTimetableModal({
               <div className="detail-label" style={{ justifyContent: 'space-between' }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                   <Clock size={13} color="var(--primary)" />
-                  已自动检测到的作息时间表（{detectedPeriods.length} 节）
+                  作息时间（{detectedPeriods.length} 节）
                 </span>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 500 }}>
                   <input
@@ -1305,7 +1207,7 @@ export function ImportTimetableModal({
                     checked={applyDetectedPeriods}
                     onChange={(e) => setApplyDetectedPeriods(e.target.checked)}
                   />
-                  同步更新课表时间轴
+                  更新作息
                 </label>
               </div>
               <div className="quick-chips" style={{ marginTop: 6 }}>
@@ -1368,21 +1270,17 @@ export function ImportTimetableModal({
           )}
         </div>
 
-        {(mode !== 'portal' || drafts.length > 0 || portalFallback) && (
+        {mode !== 'share' && drafts.length > 0 && (
           <div className="modal-footer">
-            <button type="button" className="btn-text" onClick={onClose}>
-              {mode === 'share' ? '关闭' : '取消'}
+            <button type="button" className="btn-text" onClick={onClose}>取消</button>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={busy || qrBusy || portalBusy}
+              onClick={confirmImport}
+            >
+              {replaceAll && courses.length > 0 ? '替换并导入' : '确认导入'} {drafts.length} 门
             </button>
-            {mode !== 'share' && (
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={drafts.length === 0 || busy || qrBusy || portalBusy}
-                onClick={confirmImport}
-              >
-                确认导入 {drafts.length > 0 ? `(${drafts.length} 门)` : ''}
-              </button>
-            )}
           </div>
         )}
       </div>

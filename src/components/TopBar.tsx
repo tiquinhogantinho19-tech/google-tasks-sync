@@ -1,87 +1,63 @@
-import { useEffect, useRef, useState } from 'react';
-import {
-  Cloud,
-  CloudOff,
-  Menu,
-  Moon,
-  RefreshCw,
-  Search,
-  Sun,
-  Volume2,
-  VolumeX,
-  X,
-} from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { Menu, Search, X } from 'lucide-react';
 import type { AuthUserInfo, SyncState } from '../types';
 import { getAppIconUrl, type AppIconId } from '../utils/appIcon';
 import type { AiStarOrigin } from './AiTransitionOverlay';
 import { GeminiStarIcon } from './GeminiStarIcon';
 
 interface TopBarProps {
-  theme: 'light' | 'dark';
   appIcon: AppIconId;
-  onToggleTheme: () => void;
-  uiSoundEnabled: boolean;
-  onToggleUiSound: () => void;
+  sidebarExpanded: boolean;
   onToggleSidebar: () => void;
   searchQuery: string;
+  mobileSearchOpen: boolean;
+  onMobileSearchChange: (open: boolean) => void;
   onSearchChange: (q: string) => void;
   syncState: SyncState;
   user: AuthUserInfo | null;
   aiConfigured: boolean;
   onOpenAi: (origin?: AiStarOrigin) => void;
   onOpenSyncModal: () => void;
-  onManualSync: () => void;
 }
 
 export function TopBar({
-  theme,
   appIcon,
-  onToggleTheme,
-  uiSoundEnabled,
-  onToggleUiSound,
   onToggleSidebar,
+  sidebarExpanded,
   searchQuery,
+  mobileSearchOpen,
+  onMobileSearchChange,
   onSearchChange,
   syncState,
   user,
   aiConfigured,
   onOpenAi,
   onOpenSyncModal,
-  onManualSync,
 }: TopBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key !== '/') return;
+      if (e.isComposing || e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('[role="dialog"], .sidebar.mobile-open, .g-menu')) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       e.preventDefault();
-      setMobileSearchOpen(true);
+      onMobileSearchChange(true);
       setTimeout(() => inputRef.current?.focus(), 0);
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, []);
+  }, [onMobileSearchChange]);
 
-  const syncMeta = (() => {
-    switch (syncState) {
-      case 'synced':
-        return { label: '云端已同步', cls: 'synced', icon: <Cloud size={14} /> };
-      case 'syncing':
-      case 'connecting':
-        return { label: '同步中...', cls: 'syncing', icon: <RefreshCw size={14} className="spin" /> };
-      case 'offline':
-        return { label: '离线缓存', cls: '', icon: <CloudOff size={14} /> };
-      case 'error':
-        return { label: '同步异常', cls: 'error', icon: <CloudOff size={14} /> };
-      case 'disconnected':
-        return { label: '登录同步', cls: '', icon: <Cloud size={14} /> };
-      default:
-        return { label: '本地模式', cls: '', icon: <Cloud size={14} /> };
-    }
-  })();
+  const status = {
+    synced: '已同步',
+    syncing: '正在同步',
+    connecting: '正在连接',
+    offline: '离线',
+    error: '同步异常',
+    disconnected: '登录同步',
+    local: '仅本机',
+  }[syncState];
 
   const avatarChar = user?.email ? user.email.charAt(0).toUpperCase() : '我';
 
@@ -93,6 +69,8 @@ export function TopBar({
           className="icon-btn sidebar-toggle-btn"
           onClick={onToggleSidebar}
           aria-label="切换导航栏"
+          aria-controls="workspace-sidebar"
+          aria-expanded={sidebarExpanded}
           title="导航栏"
         >
           <Menu size={20} />
@@ -111,13 +89,15 @@ export function TopBar({
           ref={inputRef}
           type="text"
           className="topbar-search"
-          placeholder="搜索任务、备注或子任务..."
+          aria-label="搜索任务"
+          placeholder="搜索任务"
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') {
+            if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+              e.stopPropagation();
               onSearchChange('');
-              setMobileSearchOpen(false);
+              onMobileSearchChange(false);
               inputRef.current?.blur();
             }
           }}
@@ -129,7 +109,7 @@ export function TopBar({
             aria-label="清除搜索"
             onClick={() => {
               onSearchChange('');
-              setMobileSearchOpen(false);
+              onMobileSearchChange(false);
             }}
           >
             <X size={16} />
@@ -147,7 +127,7 @@ export function TopBar({
           className="icon-btn mobile-search-btn"
           aria-label="搜索"
           onClick={() => {
-            setMobileSearchOpen(true);
+            onMobileSearchChange(true);
             setTimeout(() => inputRef.current?.focus(), 20);
           }}
         >
@@ -166,51 +146,16 @@ export function TopBar({
               size: 16,
             });
           }}
-          title="打开 AI 助手（对话调课、传文件导入考试或课表）"
+          title="AI 助手"
           aria-label="打开 AI 助手"
         >
           <span
             data-ai-star-anchor="desktop"
             style={{ display: 'inline-grid', placeItems: 'center' }}
           >
-            <GeminiStarIcon size={15} variant="gemini" />
+            <GeminiStarIcon size={18} variant="gemini" />
           </span>
-          <span className="sync-pill-text">AI</span>
-        </button>
-
-        <button
-          type="button"
-          className={`icon-btn sound-toggle-btn ${uiSoundEnabled ? 'sound-on' : 'sound-off'}`}
-          onClick={onToggleUiSound}
-          title={uiSoundEnabled ? '交互音效已开启 · 点击静音' : '交互音效已静音 · 点击开启'}
-          aria-label={uiSoundEnabled ? '静音交互音效' : '开启交互音效'}
-        >
-          {uiSoundEnabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
-        </button>
-
-        <button
-          type="button"
-          className={`icon-btn sync-icon-btn ${syncMeta.cls}`}
-          onClick={syncState === 'synced' ? onManualSync : onOpenSyncModal}
-          title={
-            syncState === 'synced'
-              ? `${syncMeta.label} · 点击立即刷新`
-              : `${syncMeta.label} · 点击管理云端同步`
-          }
-          aria-label={syncMeta.label}
-        >
-          {syncMeta.icon}
-          <span className="sync-status-dot" />
-        </button>
-
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={onToggleTheme}
-          aria-label="切换深色或浅色主题"
-          title={theme === 'light' ? '深色外观' : '浅色外观'}
-        >
-          {theme === 'light' ? <Moon size={19} /> : <Sun size={19} />}
+          <span className="sync-pill-text">AI 助手</span>
         </button>
 
         <button
@@ -218,9 +163,13 @@ export function TopBar({
           className="avatar-btn"
           onClick={onOpenSyncModal}
           aria-label="账号与云端同步设置"
-          title={user ? `${user.email} · 点击管理同步` : '账号与同步设置'}
+          title={`账号与设置 · ${status}`}
+          aria-description={status}
         >
           {avatarChar}
+          {syncState !== 'local' && syncState !== 'disconnected' && (
+            <span className={`account-status ${syncState}`} aria-hidden="true" />
+          )}
         </button>
       </div>
     </header>

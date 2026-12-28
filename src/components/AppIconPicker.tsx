@@ -21,6 +21,8 @@ export function AppIconPicker({ value, onChange }: AppIconPickerProps) {
             key={opt.id}
             type="button"
             role="radio"
+            title={opt.label}
+            aria-label={opt.label}
             aria-checked={selected}
             className={`app-icon-card ${selected ? 'selected' : ''}`}
             onClick={() => {
@@ -42,13 +44,6 @@ export function AppIconPicker({ value, onChange }: AppIconPickerProps) {
                   <Check size={11} strokeWidth={3} />
                 </span>
               )}
-            </div>
-            <div className="app-icon-meta">
-              <span className="app-icon-name">
-                {opt.label}
-                {opt.badge && <span className="dock-mode-badge">{opt.badge}</span>}
-              </span>
-              <span className="app-icon-desc">{opt.desc}</span>
             </div>
           </button>
         );

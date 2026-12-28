@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Clock } from 'lucide-react';
-import type { CourseItem, TaskList } from './types';
+import type { ActiveView, CourseItem, TaskList } from './types';
 import { useTasksApp } from './hooks/useTasksApp';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
@@ -8,7 +8,7 @@ import { TaskListView } from './components/TaskListView';
 import { CalendarView } from './components/CalendarView';
 import { TimetableView } from './components/TimetableView';
 import { CourseEditModal, CoursePreviewModal } from './components/CourseModals';
-import { ImportTimetableModal, type ImportTimetableMode } from './components/ImportTimetableModal';
+import { ImportTimetableModal } from './components/ImportTimetableModal';
 import { ImportExamModal } from './components/ImportExamModal';
 import { SmartScheduleQueryModal } from './components/SmartScheduleQueryModal';
 import { CourseDedupeModal } from './components/CourseDedupeModal';
@@ -19,7 +19,8 @@ import {
   type AiTransitionPhase,
 } from './components/AiTransitionOverlay';
 import { TaskDetailPanel } from './components/TaskDetailPanel';
-import { MobileNav, QuickAddSheet } from './components/MobileNav';
+import { MobileNav } from './components/MobileNav';
+import { QuickAddSheet } from './components/QuickAddSheet';
 import { SyncModal } from './components/SyncModal';
 import { ListModal } from './components/ListModal';
 import { evaluateTaskTimeGuard, formatFullDateCN, getTodayYMD, type TaskTimeGuardResult } from './utils/date';
@@ -32,11 +33,21 @@ export function App() {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia('(max-width: 768px)').matches);
+
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 768px)');
+    const onChange = () => {
+      setMobileLayout(media.matches);
+      setMobileDrawerOpen(false);
+    };
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
+
   const [syncModalOpen, setSyncModalOpen] = useState(false);
-  const [importModalState, setImportModalState] = useState<{
-    open: boolean;
-    mode: ImportTimetableMode;
-  }>({ open: false, mode: 'file' });
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [importExamOpen, setImportExamOpen] = useState(false);
   const [smartQueryOpen, setSmartQueryOpen] = useState(false);
   const [dedupeModalOpen, setDedupeModalOpen] = useState(false);
@@ -168,7 +179,7 @@ export function App() {
   });
   const [quickSheetOpen, setQuickSheetOpen] = useState(false);
   const [quickSheetDate, setQuickSheetDate] = useState<string | null>(null);
-  const [focusQuickAddTrigger, setFocusQuickAddTrigger] = useState(0);
+  const [quickSheetTag, setQuickSheetTag] = useState('');
   const [emailVerifiedNotice, setEmailVerifiedNotice] = useState(false);
   const [courseInspect, setCourseInspect] = useState<{
     mode: 'preview' | 'edit';
@@ -191,6 +202,11 @@ export function App() {
   // Native Android back-button / gesture handler (registered on window for Capacitor WebView)
   const nativeBackHandlerRef = useRef<() => boolean>(() => false);
   nativeBackHandlerRef.current = () => {
+    const firstWeek = document.querySelector<HTMLElement>('.first-week-backdrop');
+    if (firstWeek) {
+      firstWeek.click();
+      return true;
+    }
     if (timeGuardDialog) {
       setTimeGuardDialog(null);
       return true;
@@ -215,8 +231,8 @@ export function App() {
       setImportExamOpen(false);
       return true;
     }
-    if (importModalState.open) {
-      setImportModalState((prev) => ({ ...prev, open: false }));
+    if (importModalOpen) {
+      setImportModalOpen(false);
       return true;
     }
     if (syncModalOpen) {
@@ -252,11 +268,9 @@ export function App() {
       app.setSelectedTaskId(null);
       return true;
     }
-    const mobileSearchEl = document.querySelector('.topbar-search-wrap.mobile-open');
-    if (mobileSearchEl || app.searchQuery.trim()) {
-      const clearBtn = document.querySelector('.topbar-search-wrap .search-clear-btn') as HTMLElement | null;
-      if (clearBtn) clearBtn.click();
-      else app.setSearchQuery('');
+    if (mobileSearchOpen || app.searchQuery.trim()) {
+      setMobileSearchOpen(false);
+      app.setSearchQuery('');
       return true;
     }
     if (!(app.activeView.kind === 'smart' && app.activeView.id === 'today')) {
@@ -279,32 +293,36 @@ export function App() {
       const tag = (e.target as HTMLElement)?.tagName;
       const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
-        if (timeGuardDialog) setTimeGuardDialog(null);
+        if (document.querySelector('.g-menu')) return;
+        const childDialog = document.querySelector<HTMLElement>('.first-week-backdrop, .timetable-root .modal-backdrop');
+        if (childDialog) childDialog.click();
+        else if (timeGuardDialog) setTimeGuardDialog(null);
         else if (courseInspect) setCourseInspect(null);
         else if (aiPhase === 'open' || aiPhase === 'entering') closeAiWithTransition();
         else if (dedupeModalOpen) setDedupeModalOpen(false);
         else if (smartQueryOpen) setSmartQueryOpen(false);
         else if (importExamOpen) setImportExamOpen(false);
-        else if (importModalState.open) setImportModalState((prev) => ({ ...prev, open: false }));
+        else if (importModalOpen) setImportModalOpen(false);
         else if (syncModalOpen) setSyncModalOpen(false);
         else if (listModalState.open) setListModalState({ open: false, editing: null });
         else if (quickSheetOpen) setQuickSheetOpen(false);
+        else if (mobileDrawerOpen) setMobileDrawerOpen(false);
         else if (app.selectedTaskId) app.setSelectedTaskId(null);
+        else if (mobileSearchOpen || app.searchQuery) {
+          app.setSearchQuery('');
+          setMobileSearchOpen(false);
+        }
         return;
       }
 
       if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'n' || e.key === 'N')) {
+        if (document.querySelector('[role="dialog"], .modal-backdrop, .g-menu, .sidebar.mobile-open')) return;
         e.preventDefault();
-        const isSpecialView =
-          app.activeView.kind === 'smart' &&
-          (app.activeView.id === 'calendar' || app.activeView.id === 'timetable');
-        if (window.innerWidth <= 768 || isSpecialView) {
-          setQuickSheetDate(getTodayYMD());
-          setQuickSheetOpen(true);
-        } else {
-          setFocusQuickAddTrigger((c) => c + 1);
-        }
+        const trigger = document.querySelector<HTMLButtonElement>('[data-new-task]');
+        if (trigger) trigger.click();
+        else openTaskSheet(getTodayYMD());
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -316,40 +334,38 @@ export function App() {
     dedupeModalOpen,
     smartQueryOpen,
     importExamOpen,
-    importModalState.open,
+    importModalOpen,
     syncModalOpen,
     listModalState.open,
     quickSheetOpen,
+    mobileDrawerOpen,
     app.selectedTaskId,
     app.activeView,
+    mobileSearchOpen,
+    app.searchQuery,
   ]);
 
   const handleToggleSidebar = () => {
-    if (window.innerWidth <= 768) {
+    if (mobileLayout) {
       setMobileDrawerOpen((o) => !o);
     } else {
       setSidebarCollapsed((c) => !c);
     }
   };
 
-  const handleComposeClick = () => {
-    const defaultDate =
-      app.activeView.kind === 'smart' &&
-      (app.activeView.id === 'today' || app.activeView.id === 'scheduled')
-        ? getTodayYMD()
-        : null;
+  function selectView(view: ActiveView) {
+    if (aiPhase === 'open' || aiPhase === 'entering') closeAiWithTransition();
+    setMobileSearchOpen(false);
+    app.setSearchQuery('');
+    app.setSelectedTaskId(null);
+    app.setActiveView(view);
+  }
 
-    const isSpecialView =
-      app.activeView.kind === 'smart' &&
-      (app.activeView.id === 'calendar' || app.activeView.id === 'timetable');
-
-    if (window.innerWidth <= 768 || isSpecialView) {
-      setQuickSheetDate(defaultDate || getTodayYMD());
-      setQuickSheetOpen(true);
-    } else {
-      setFocusQuickAddTrigger((c) => c + 1);
-    }
-  };
+  function openTaskSheet(date: string | null, tag = '') {
+    setQuickSheetDate(date);
+    setQuickSheetTag(tag);
+    setQuickSheetOpen(true);
+  }
 
   const isCalendarView =
     !app.searchQuery.trim() && app.activeView.kind === 'smart' && app.activeView.id === 'calendar';
@@ -358,47 +374,21 @@ export function App() {
 
   const currentListId = app.activeView.kind === 'list' ? app.activeView.id : app.defaultListId;
 
-  const todayBanner =
-    app.remainingTodayCourses.length > 0 ? (
-      <div className="today-classes-bar" aria-label="今日待上课程">
-        <span className="today-classes-label">今日待上</span>
-        <div className="today-courses-pills">
-          {app.remainingTodayCourses.map((s) => (
-            <button
-              key={s.course.id}
-              type="button"
-              className="today-course-chip"
-              onClick={() => openCoursePreview(s.course, getTodayYMD())}
-            >
-              <span className="list-dot" style={{ width: 6, height: 6, background: s.course.color }} />
-              <span className="today-course-time">{s.startTime}</span>
-              <strong>{s.course.name}</strong>
-              {s.course.location && (
-                <span className="today-course-loc">{s.course.location}</span>
-              )}
-            </button>
-          ))}
-        </div>
-      </div>
-    ) : null;
-
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-dock={app.mobileDockMode}>
       <TopBar
-        theme={app.theme}
         appIcon={app.appIcon}
-        onToggleTheme={app.toggleTheme}
-        uiSoundEnabled={app.uiSoundEnabled}
-        onToggleUiSound={app.toggleUiSound}
         onToggleSidebar={handleToggleSidebar}
+        sidebarExpanded={mobileLayout ? mobileDrawerOpen : !sidebarCollapsed}
         searchQuery={app.searchQuery}
+        mobileSearchOpen={mobileLayout && (mobileSearchOpen || !!app.searchQuery)}
+        onMobileSearchChange={setMobileSearchOpen}
         onSearchChange={app.setSearchQuery}
         syncState={app.syncState}
         user={app.user}
         aiConfigured={hasAiApiKey(app.aiConfig)}
         onOpenAi={(origin) => openAiWithTransition('chat', origin)}
         onOpenSyncModal={() => setSyncModalOpen(true)}
-        onManualSync={() => app.refreshCloudData(false)}
       />
 
       <div className="app-body">
@@ -407,16 +397,9 @@ export function App() {
           mobileOpen={mobileDrawerOpen}
           onCloseMobile={() => setMobileDrawerOpen(false)}
           activeView={app.activeView}
-          onSelectView={(view) => {
-            app.setActiveView(view);
-            app.setSearchQuery('');
-          }}
+          onSelectView={selectView}
           lists={app.data.lists}
           counts={app.counts}
-          onQuickCreate={handleComposeClick}
-          onImportTimetable={(mode = 'file') => setImportModalState({ open: true, mode })}
-          onOpenSmartQuery={() => setSmartQueryOpen(true)}
-          onImportExams={() => setImportExamOpen(true)}
           onOpenNewList={() => setListModalState({ open: true, editing: null })}
           onEditList={(list) => setListModalState({ open: true, editing: list })}
         />
@@ -431,7 +414,7 @@ export function App() {
               onDeleteCourse={app.deleteCourse}
               onRemoveCourseWeeks={app.removeCourseWeeks}
               onUpdateSettings={app.updateTimetableSettings}
-              onOpenImport={(mode = 'file') => setImportModalState({ open: true, mode })}
+              onOpenImport={() => setImportModalOpen(true)}
               onOpenSmartQuery={() => setSmartQueryOpen(true)}
               onOpenDedupe={() => setDedupeModalOpen(true)}
             />
@@ -446,17 +429,15 @@ export function App() {
               onSelectTask={(id) => app.setSelectedTaskId(id)}
               onToggleComplete={handleGuardedToggleComplete}
               onToggleStar={app.toggleTaskStar}
-              onQuickAddForDate={(ymd) => {
-                setQuickSheetDate(ymd);
-                setQuickSheetOpen(true);
-              }}
+              onQuickAddForDate={openTaskSheet}
               onPreviewCourse={openCoursePreview}
-              onJumpTimetable={() => app.setActiveView({ kind: 'smart', id: 'timetable' })}
+              onJumpTimetable={() => selectView({ kind: 'smart', id: 'timetable' })}
               onOpenImportExams={() => setImportExamOpen(true)}
               onUpdateTimetableSettings={app.updateTimetableSettings}
             />
           ) : (
             <TaskListView
+              key={app.searchQuery.trim() ? 'search' : `${app.activeView.kind}-${app.activeView.id}`}
               activeView={app.activeView}
               lists={app.data.lists}
               tasks={app.data.tasks}
@@ -464,32 +445,19 @@ export function App() {
               courses={app.data.courses}
               timetableSettings={app.data.timetableSettings}
               availableTags={app.availableTags}
-              defaultListId={app.defaultListId}
               selectedTaskId={app.selectedTaskId}
               searchQuery={app.searchQuery}
               sortMode={app.sortMode}
-              focusQuickAddTrigger={focusQuickAddTrigger}
-              todayBanner={todayBanner}
+              remainingCourses={app.remainingTodayCourses}
+              onQuickAdd={openTaskSheet}
               onChangeSortMode={app.setSortMode}
               onSelectTask={(id) => app.setSelectedTaskId(id)}
-              onAddTask={app.addTask}
               onCreateCustomTag={app.createCustomTag}
               onToggleComplete={handleGuardedToggleComplete}
               onToggleStar={app.toggleTaskStar}
               onReorderTasks={app.reorderTasks}
               onRescheduleOverdue={app.rescheduleOverdueToToday}
               onClearCompleted={app.clearCompletedTasks}
-              onSelectView={(view) => {
-                app.setActiveView(view);
-                app.setSearchQuery('');
-              }}
-              viewCounts={{
-                today: app.counts.today,
-                all: app.counts.all,
-                starred: app.counts.starred,
-              }}
-              onJumpScheduled={() => app.setActiveView({ kind: 'smart', id: 'all' })}
-              onJumpTimetable={() => app.setActiveView({ kind: 'smart', id: 'timetable' })}
               onPreviewCourse={openCoursePreview}
               onEditCurrentList={(list) => setListModalState({ open: true, editing: list })}
             />
@@ -519,23 +487,8 @@ export function App() {
         activeView={app.activeView}
         aiPhase={aiPhase}
         dockMode={app.mobileDockMode}
-        onSelectView={(view) => {
-          if (aiPhase === 'open' || aiPhase === 'entering') {
-            closeAiWithTransition();
-          }
-          app.setActiveView(view);
-          app.setSearchQuery('');
-        }}
+        onSelectView={selectView}
         onOpenAi={(origin) => openAiWithTransition('chat', origin)}
-        onOpenQuickAdd={() => {
-          const defaultDate =
-            app.activeView.kind === 'smart' &&
-            (app.activeView.id === 'today' || app.activeView.id === 'scheduled')
-              ? getTodayYMD()
-              : null;
-          setQuickSheetDate(defaultDate);
-          setQuickSheetOpen(true);
-        }}
       />
 
       <QuickAddSheet
@@ -544,29 +497,27 @@ export function App() {
         availableTags={app.availableTags}
         defaultListId={currentListId}
         defaultDueDate={quickSheetDate}
+        defaultTag={quickSheetTag}
         defaultStarred={app.activeView.kind === 'smart' && app.activeView.id === 'starred'}
         onCreateCustomTag={app.createCustomTag}
         onClose={() => setQuickSheetOpen(false)}
         onAdd={app.addTask}
       />
 
-      {importModalState.open && (
+      {importModalOpen && (
         <ImportTimetableModal
-          initialMode={importModalState.mode}
+          suspended={aiDrawerVisible}
           courses={app.data.courses}
           settings={app.data.timetableSettings}
           aiConfig={app.aiConfig}
-          onClose={() => setImportModalState((prev) => ({ ...prev, open: false }))}
+          onClose={() => setImportModalOpen(false)}
           onImport={app.importCoursesBatch}
-          onOpenAiSettings={() => {
-            setImportModalState((prev) => ({ ...prev, open: false }));
-            openAiWithTransition('config');
-          }}
+          onOpenAiSettings={() => openAiWithTransition('config')}
         />
       )}
 
       <ImportExamModal
-        open={importExamOpen}
+        open={importExamOpen && !aiDrawerVisible}
         lists={app.data.lists}
         courses={app.data.courses}
         settings={app.data.timetableSettings}
@@ -574,23 +525,17 @@ export function App() {
         onClose={() => setImportExamOpen(false)}
         onImportTasks={app.importExamTasksBatch}
         onUpdateSettings={app.updateTimetableSettings}
-        onOpenAiSettings={() => {
-          setImportExamOpen(false);
-          openAiWithTransition('config');
-        }}
+        onOpenAiSettings={() => openAiWithTransition('config')}
       />
 
       <SmartScheduleQueryModal
-        open={smartQueryOpen}
+        open={smartQueryOpen && !aiDrawerVisible}
         existingCourses={app.data.courses}
         settings={app.data.timetableSettings}
         aiConfig={app.aiConfig}
         onClose={() => setSmartQueryOpen(false)}
         onImportCourses={(courses, replaceAll) => app.importCoursesBatch(courses, replaceAll)}
-        onOpenAiSettings={() => {
-          setSmartQueryOpen(false);
-          openAiWithTransition('config');
-        }}
+        onOpenAiSettings={() => openAiWithTransition('config')}
       />
 
       <CourseDedupeModal
@@ -613,8 +558,6 @@ export function App() {
         data={app.data}
         aiConfig={app.aiConfig}
         cloudUserEmail={app.user?.email || null}
-        mobileDockMode={app.mobileDockMode}
-        onChangeMobileDockMode={app.setMobileDockMode}
         onUpdateAiConfig={app.updateAiConfig}
         onRefreshNextPlan={app.refreshAiNextPlan}
         onExecuteReschedule={app.applyAiRescheduleAction}
@@ -630,6 +573,10 @@ export function App() {
 
       <SyncModal
         open={syncModalOpen}
+        theme={app.theme}
+        onToggleTheme={app.toggleTheme}
+        uiSoundEnabled={app.uiSoundEnabled}
+        onToggleUiSound={app.toggleUiSound}
         onClose={() => setSyncModalOpen(false)}
         supabaseConfig={app.supabaseConfig}
         user={app.user}
@@ -686,7 +633,7 @@ export function App() {
               }
               onOpenTimetable={() => {
                 setCourseInspect(null);
-                app.setActiveView({ kind: 'smart', id: 'timetable' });
+                selectView({ kind: 'smart', id: 'timetable' });
               }}
             />
           );
@@ -724,6 +671,10 @@ export function App() {
           if (listModalState.editing) {
             app.updateList(listModalState.editing.id, { name, color });
           } else {
+            setMobileDrawerOpen(false);
+            setMobileSearchOpen(false);
+            app.setSelectedTaskId(null);
+            app.setSearchQuery('');
             app.addList(name, color);
           }
         }}

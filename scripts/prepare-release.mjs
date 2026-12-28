@@ -4,7 +4,6 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const { version } = JSON.parse(await readFile('package.json', 'utf8'));
-const schools = JSON.parse(await readFile('src/data/schools.json', 'utf8'));
 const directory = 'release-artifacts';
 const expected = [
   `tasks-${version}-windows-x64-setup.exe`,
@@ -27,9 +26,14 @@ await writeFile('release-notes.md', `# 日程清单 v${version}
 
 ## 本次更新
 
-- 打开「课表 → 导入与设置 → 教务登录导课」，输入校名或简称。从本机目录的 ${schools.length} 所学校中匹配到唯一学校或选定学校后，应用自动从官网查找教务管理系统、统一身份认证和 WebVPN，无需手动搜索。
-- 应用只读取学校官网和相关校内公开栏目，不携带登录凭据。找到的入口直接显示域名，少数学校保留标有「内置」的备用入口。请核对域名后自行登录并完成验证。
-- 学校未公开入口、仅限校内访问或使用动态页面时，可能只能找到部分入口。可重试或粘贴学校提供的网址。网页版如遇跨域限制，还可在本机识别保存的官网 HTML。
+- 首页先显示今天的课程和待办，未来 7 天的安排在宽屏上并排显示，在手机上向下滚动查看。
+- 手机课表首次打开按天显示，可切换到全周。重叠课程在窄屏上会合并显示数量，点开可逐门查看或编辑。
+- 打开「课表 → ⋮ → 导入与分享」，可以按校名查找教务入口，也可以导入文件、识别二维码或分享课表。
+- 打开右上角头像，可切换深色模式、调整音效与导航样式，或备份和恢复数据。
+
+## 云端同步
+
+Android、Windows 和网页版已内置同一项目的公开连接配置。在各端点击右上角头像，使用同一邮箱账号「登录并同步」。已有账号可直接登录，无需填写项目地址或密钥。新注册后如收到验证邮件，请先完成邮箱验证。
 
 ## 下载与使用
 
@@ -38,11 +42,11 @@ await writeFile('release-notes.md', `# 日程清单 v${version}
 - Android 测试版 \`tasks-${version}-android-debug.apk\`，使用调试签名。
 - \`SHA256SUMS.txt\` 包含三个安装包的 SHA-256 校验值。
 
-Windows 和 Android 可在内嵌窗口登录后打开整周课表，点击「提取当前页课表」。网页版请在新窗口登录，保存课表网页、PDF 或截图后返回导入。
+导课前请核对学校和域名，自行登录并完成验证。在 Windows 和 Android 内嵌窗口打开整周课表，点击「提取当前页课表」。网页版可在新窗口登录后导入保存的课表网页、PDF 或截图。
 
 ## 安装与数据迁移
 
-GitHub 构建机的调试签名可能不同。「日程清单 ${version}（测试版）」可与旧版并排安装，保留旧版本机数据。已同步的数据可登录同一账号获取。仅存在手机本机的数据，请先在旧版导出 JSON 备份，再到测试版导入。确认数据完整前请保留旧版。
+Android「日程清单 ${version}（云同步测试版）」可与旧版及同版本的离线预览版并排安装，各自保留本机数据。已同步的数据可登录同一账号获取。仅存在旧版本机的数据，请先在旧版导出 JSON 备份，再按需导入。请在确认数据完整后再移除旧版。
 
 Windows 安装包目前没有发行者代码签名。
 `);

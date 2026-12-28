@@ -302,7 +302,7 @@ export function SmartScheduleQueryModal({
     } else if (hasGeneric) {
       setStatusMsg({
         type: 'info',
-        text: `已载入 ${newlyParsed.map((x) => x.fileName).join('、')}，请输入你的班级/课程/姓名后点「AI 智能识别查课表」。`,
+        text: `已载入 ${newlyParsed.length} 个文件。`,
       });
     }
 
@@ -398,13 +398,13 @@ export function SmartScheduleQueryModal({
       if (localRes.entries.length > 0 || localRes.unscheduledHints.length > 0) {
         runLocalQuery(q);
         setAiSummary(
-          `当前未配置 AI 密钥，已使用本地高精度总表引擎秒出 ${localRes.entries.length} 条匹配排课；配置 AI 密钥后还可支持自然语言筛选、复杂非标表识图与课表智能追问。`,
+          `本地匹配到 ${localRes.entries.length} 条排课。`,
         );
         return;
       }
       setStatusMsg({
         type: 'error',
-        text: '尚未配置 AI API 密钥，无法调用大模型解析非标准文件或截图。点击下方「去配置 AI 密钥」即可开启。',
+        text: '本地未找到匹配项。截图和非标准课表需要设置 AI。',
       });
       return;
     }
@@ -510,10 +510,7 @@ export function SmartScheduleQueryModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Sparkles size={19} color="var(--primary)" />
-            AI 智能查课表（支持学院总表 & 多实验室矩阵表）
-          </h3>
+          <h3 className="modal-title">查询学院总课表</h3>
           <button type="button" className="icon-btn icon-btn-sm" onClick={onClose} aria-label="关闭">
             <X size={18} />
           </button>
@@ -531,7 +528,7 @@ export function SmartScheduleQueryModal({
                 disabled={busy}
               >
                 <Upload size={14} />
-                上传排课总表 / 实验安排表（可多选 Excel / PDF / Word）
+                选择文件
               </button>
 
               <button
@@ -542,7 +539,7 @@ export function SmartScheduleQueryModal({
                 disabled={busy}
               >
                 <ImageIcon size={14} />
-                上传课表截图
+                选择截图
               </button>
 
               <button
@@ -552,7 +549,7 @@ export function SmartScheduleQueryModal({
                 onClick={() => setShowPasteBox((v) => !v)}
               >
                 <ClipboardList size={14} />
-                {showPasteBox ? '收起粘贴框' : '粘贴文本'}
+                {showPasteBox ? '收起' : '粘贴'}
               </button>
 
               {sources.length > 0 && (
@@ -600,11 +597,7 @@ export function SmartScheduleQueryModal({
             </div>
 
             {sources.length === 0 ? (
-              <div className="info-banner" style={{ marginTop: 8 }}>
-                把学院发来的<strong>《实验教学安排表》</strong>（多工作表机房矩阵）和/或
-                <strong>《学院排课总表》</strong>（也可上传 PDF / Word / 截图）传进来，输入你的
-                <strong>班级号、专业方向、老师、课程或实验室</strong>，系统会自动跨表识别合并，既可直接按周查看，也能一键追加到你的课表。
-              </div>
+              <p className="sq-source-hint">可多选 Excel、PDF 或 Word 排课表、实验安排表。</p>
             ) : (
               <div className="sq-source-list">
                 {sources.map((src) => (
@@ -639,7 +632,7 @@ export function SmartScheduleQueryModal({
                 className="detail-notes-input"
                 rows={3}
                 style={{ marginTop: 8 }}
-                placeholder="可以直接粘贴学院排课通知、机房安排或课程表文本..."
+                placeholder="粘贴排课通知、实验安排或课表"
                 value={pastedText}
                 onChange={(e) => setPastedText(e.target.value)}
               />
@@ -660,7 +653,7 @@ export function SmartScheduleQueryModal({
                 <input
                   type="text"
                   className="field-control sq-main-input"
-                  placeholder="输入班级号 / 老师 / 课程 / 实验室，或一句话描述（如：2521804 或 2421804 大数据方向）"
+                  placeholder="班级、教师、课程或实验室"
                   value={queryText}
                   onChange={(e) => setQueryText(e.target.value)}
                 />
@@ -675,36 +668,13 @@ export function SmartScheduleQueryModal({
                   </button>
                 )}
               </div>
-
-              <button
-                type="submit"
-                className="btn-primary"
-                style={{ height: 38, flexShrink: 0 }}
-                disabled={busy}
-              >
-                <Sparkles size={14} />
-                {busy ? '识别中...' : hasAiApiKey(aiConfig) ? 'AI 智能识别' : '智能识别查课表'}
-              </button>
-
-              {totalStructuredEntries > 0 && hasAiApiKey(aiConfig) && (
-                <button
-                  type="button"
-                  className="btn-tonal"
-                  style={{ height: 38, flexShrink: 0 }}
-                  onClick={() => runLocalQuery()}
-                  disabled={busy}
-                  title="不消耗 AI 额度，使用本地精确引擎直接跨表筛选"
-                >
-                  极速筛选
-                </button>
-              )}
             </div>
 
             <div className="sq-query-sub-row">
               <input
                 type="text"
                 className="field-control sq-sub-input"
-                placeholder="可选补充筛选（如方向：应用软件 / 大数据 / 移动开发，或课程名）"
+                placeholder="补充关键词（可选）"
                 value={extraFilter}
                 onChange={(e) => setExtraFilter(e.target.value)}
               />
@@ -724,16 +694,36 @@ export function SmartScheduleQueryModal({
                   ),
                 )}
               </select>
+            </div>
 
-              {!hasAiApiKey(aiConfig) && (
+            {hasAiApiKey(aiConfig) && (
+              <span className="portal-privacy-note">AI 查询会发送课表内容至所选模型，请先移除个人信息。</span>
+            )}
+            <div className="import-actions">
+              <button
+                type="submit"
+                className="btn-primary"
+                style={{ height: 38, flexShrink: 0 }}
+                disabled={busy}
+              >
+                {hasAiApiKey(aiConfig) && <Sparkles size={14} />}
+                {busy ? '查询中…' : hasAiApiKey(aiConfig) ? 'AI 查询' : '查询'}
+              </button>
+
+              {totalStructuredEntries > 0 && hasAiApiKey(aiConfig) && (
                 <button
                   type="button"
-                  className="btn-text"
-                  style={{ height: 32, fontSize: 12 }}
-                  onClick={onOpenAiSettings}
+                  className="btn-tonal"
+                  style={{ height: 38, flexShrink: 0 }}
+                  onClick={() => runLocalQuery()}
+                  disabled={busy}
+                  title="仅在本机筛选课表"
                 >
-                  配置 AI 密钥 →
+                  本地查询
                 </button>
+              )}
+              {!hasAiApiKey(aiConfig) && (
+                <button type="button" className="btn-text" onClick={onOpenAiSettings}>设置 AI</button>
               )}
             </div>
 
@@ -1126,7 +1116,7 @@ export function SmartScheduleQueryModal({
                     <input
                       type="text"
                       className="sq-followup-input"
-                      placeholder="对这份查出的课表继续追问 AI（如：第11周去哪个机房？周四下午有哪些实验？）"
+                      placeholder="继续询问这份课表"
                       value={followUpQ}
                       onChange={(e) => setFollowUpQ(e.target.value)}
                       disabled={followUpBusy}
@@ -1148,8 +1138,8 @@ export function SmartScheduleQueryModal({
           )}
         </div>
 
-        <div className="modal-footer sq-footer">
-          {results.length > 0 ? (
+        {results.length > 0 && (
+          <div className="modal-footer sq-footer">
             <label className="sq-import-mode">
               <input
                 type="checkbox"
@@ -1160,17 +1150,10 @@ export function SmartScheduleQueryModal({
                   setResults((prev) => applySelectionDefaults(prev, nextReplace));
                 }}
               />
-              <span>替换全部现有课表（默认关闭：追加合并并自动跳过已有课程）</span>
+              <span>替换现有课表</span>
             </label>
-          ) : (
-            <span className="fw-hint">可纯查看不导入，也可一键合并进你的个人课表与日历</span>
-          )}
-
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn-text" onClick={onClose}>
-              关闭
-            </button>
-            {results.length > 0 && (
+            <div className="view-actions">
+              <button type="button" className="btn-text" onClick={onClose}>取消</button>
               <button
                 type="button"
                 className="btn-primary"
@@ -1178,13 +1161,11 @@ export function SmartScheduleQueryModal({
                 onClick={handleImportSelected}
               >
                 <Check size={15} />
-                {replaceAll
-                  ? `替换导入 ${selectedCount} 条`
-                  : `追加导入 ${selectedCount} 条到课表`}
+                {replaceAll ? '替换并导入' : '追加导入'} {selectedCount} 条
               </button>
-            )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

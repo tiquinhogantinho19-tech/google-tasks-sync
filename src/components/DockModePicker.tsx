@@ -9,7 +9,6 @@ import { GeminiStarIcon } from './GeminiStarIcon';
 interface DockModePickerProps {
   value: MobileDockMode;
   onChange: (mode: MobileDockMode) => void;
-  compact?: boolean;
 }
 
 function DockPreviewDiagram({ mode }: { mode: MobileDockMode }) {
@@ -66,9 +65,9 @@ function DockPreviewDiagram({ mode }: { mode: MobileDockMode }) {
   );
 }
 
-export function DockModePicker({ value, onChange, compact = false }: DockModePickerProps) {
+export function DockModePicker({ value, onChange }: DockModePickerProps) {
   return (
-    <div className={`dock-mode-picker ${compact ? 'compact' : ''}`}>
+    <div className="dock-mode-picker">
       <div className="dock-mode-grid" role="radiogroup" aria-label="移动端底栏与 AI 入口样式">
         {MOBILE_DOCK_MODE_OPTIONS.map((opt) => {
           const selected = value === opt.id;
@@ -77,6 +76,7 @@ export function DockModePicker({ value, onChange, compact = false }: DockModePic
               key={opt.id}
               type="button"
               role="radio"
+              title={opt.desc}
               aria-checked={selected}
               className={`dock-mode-card ${selected ? 'selected' : ''}`}
               onClick={() => {
@@ -89,14 +89,12 @@ export function DockModePicker({ value, onChange, compact = false }: DockModePic
               <DockPreviewDiagram mode={opt.id} />
               <div className="dock-mode-card-head">
                 <span className="dock-mode-card-title">{opt.label}</span>
-                {opt.badge && <span className="dock-mode-badge">{opt.badge}</span>}
                 {selected && (
                   <span className="dock-mode-check" aria-hidden="true">
                     <Check size={12} strokeWidth={2.8} />
                   </span>
                 )}
               </div>
-              <p className="dock-mode-card-desc">{opt.desc}</p>
             </button>
           );
         })}

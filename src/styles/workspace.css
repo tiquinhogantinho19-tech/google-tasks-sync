@@ -1,0 +1,259 @@
+/* Workspace header and navigation */
+button:focus-visible, summary:focus-visible, [role="button"]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.account-status {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  right: -1px;
+  bottom: 0;
+  border-radius: 50%;
+  border: 2px solid var(--bg-shell);
+  background: var(--text-muted);
+}
+.account-status.synced { background: #21a465; }
+.account-status.error { background: var(--danger); }
+.account-status.syncing, .account-status.connecting { background: var(--primary); }
+
+.topbar .ai-trigger-pill {
+  height: 38px;
+  margin-right: 6px;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+.topbar .ai-trigger-pill:hover { background: var(--nav-hover-bg); color: var(--primary); }
+
+.nav-item.active { font-weight: 600; }
+.nav-item-left .list-dot { width: 9px; height: 9px; margin: 0 4.5px; }
+.list-edit-trigger:focus-visible { opacity: 1; }
+.sidebar.collapsed:not(.mobile-open) { visibility: hidden; }
+
+@media (min-width: 769px) {
+  .topbar { justify-content: flex-start; }
+  .topbar-left { flex-basis: var(--sidebar-width); }
+  .topbar-right { margin-left: auto; }
+  .topbar-search-wrap { max-width: 540px; }
+  .nav-item { height: 44px; }
+  .sidebar { padding-top: 18px; }
+  .nav-divider { margin: 14px 12px; background: var(--border-subtle); }
+  .main-paper { box-shadow: none; }
+}
+
+@media (max-width: 768px) {
+  .topbar .brand-logo-3d { width: 27px; height: 27px; }
+  .topbar .brand-title { font-size: 16px; font-weight: 500; }
+  .topbar .mobile-open { height: 54px; background: var(--bg-surface); }
+  .sidebar .nav-item { height: 46px; }
+  .sidebar-mobile-title { font-size: 15px; }
+  .account-status { border-color: var(--bg-surface); }
+
+  /* The navigation bar reserves its own space. The active mark tracks the
+     existing swipe gesture in both the three- and four-destination layouts. */
+  .mobile-nav-wrap {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom));
+    padding: 0 8px env(safe-area-inset-bottom);
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border-light);
+    z-index: 65;
+  }
+
+  .lens-dock {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: min(100%, 480px);
+    padding: 0 8px;
+    height: 58px;
+    user-select: none;
+    touch-action: pan-y;
+  }
+  .lens-dock-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: 360px; }
+  .dock-mode-split .lens-dock { width: min(75%, 360px); }
+
+  .lens-tab-btn, .lens-ai-orb-btn {
+    z-index: 1;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 2px;
+    height: 58px;
+    color: var(--text-secondary);
+    transition: color 160ms;
+  }
+  .lens-orb {
+    position: absolute;
+    top: 20px;
+    width: min(58px, 21%);
+    height: 30px;
+    border-radius: var(--radius-pill);
+    background: var(--nav-active-bg);
+    pointer-events: none;
+    transition: left 190ms cubic-bezier(0.2, 0, 0, 1), transform 180ms ease;
+  }
+  .lens-orb.dragging, .lens-orb.no-transition { transition: none; }
+  .lens-tab-btn.in-lens { color: var(--nav-active-text); }
+  .lens-tab-btn.in-lens .lens-tab-label { font-weight: 600; }
+  .lens-tab-label, .lens-ai-orb-label { font-size: 11px; line-height: 16px; font-weight: 500; }
+  .lens-icon-wrap, .ai-star-anchor-glyph {
+    display: inline-grid;
+    place-items: center;
+    height: 30px;
+    line-height: 1;
+    transition: transform 160ms ease;
+  }
+  .lens-dock.is-dragging .lens-icon-wrap { transition: none; }
+  .ai-star-anchor-glyph.is-morphing, .lens-icon-wrap.is-morphing { opacity: 0; }
+  .lens-ai-orb-btn { width: min(25%, 120px); }
+  .lens-ai-orb-btn::before {
+    position: absolute;
+    content: "";
+    left: 0;
+    width: 1px;
+    height: 26px;
+    background: var(--border-subtle);
+  }
+  .mobile-ai-fab {
+    display: grid;
+    place-items: center;
+    position: fixed;
+    right: 16px;
+    bottom: calc(var(--mobile-nav-height) + 14px + env(safe-area-inset-bottom));
+    width: 48px;
+    height: 48px;
+    border-radius: 16px;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-fab);
+    z-index: 60;
+  }
+  /* Leave room to scroll the last action above the optional floating button. */
+  .app-shell[data-dock="google-fab"] :is(.task-scroll, .tt-grid-scroll, .tt-mobile-list, .calendar-agenda) {
+    padding-bottom: 76px;
+  }
+}
+
+/* Reusable page actions and alignment */
+.page-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  height: 40px;
+  padding: 0 18px 0 14px;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 500;
+  background: var(--primary);
+  color: var(--on-primary);
+  border-radius: var(--radius-pill);
+  transition: background-color 140ms;
+}
+.page-add:hover { background: var(--primary-hover); }
+.page-add:active { transform: scale(.97); }
+
+@media (max-width: 768px) {
+  .page-add { width: 36px; height: 36px; padding: 0; border-radius: 50%; }
+  .page-add span { display: none; }
+}
+
+.section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  margin-bottom: 4px;
+}
+.section-heading h2 {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  margin: 0;
+}
+.section-heading h2.overdue { color: var(--danger); }
+.quiet-empty { margin: 8px 0; font-size: 14px; color: var(--text-muted); }
+
+/* Settings */
+.sync-settings .modal-header { gap: 10px; }
+.sync-settings .version-tag-pill {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+  background: none;
+  padding: 0;
+  margin-right: auto;
+}
+.sync-settings .modal-body { gap: 0; }
+.sync-settings .modal-body > * { flex-shrink: 0; }
+.sync-settings .modal-body > :not(.settings-section, .preferences) { margin-bottom: 14px; }
+.sync-settings .sync-advanced { padding: 4px 0; border: 0; background: transparent; }
+.sync-advanced > summary { color: var(--primary); font-size: 13px; }
+.sync-settings .sync-help { color: var(--text-muted); font-size: 13px; }
+.account-summary { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.account-summary span { color: var(--text-muted); font-size: 13px; }
+.preferences, .settings-section { border-top: 1px solid var(--border-light); }
+.preference-row, .settings-section summary {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.preference-row svg, .settings-section summary svg { color: var(--text-secondary); flex: none; }
+.settings-section summary::-webkit-details-marker { display: none; }
+.settings-section summary svg:last-child { margin-left: auto; transition: transform 150ms ease; }
+.settings-section[open] summary svg:last-child { transform: rotate(180deg); }
+.setting-switch {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  width: 37px;
+  height: 22px;
+  border-radius: 16px;
+  background: var(--border-strong);
+  transition: background-color 150ms;
+}
+.setting-switch::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  margin-left: 3px;
+  background: var(--bg-surface);
+  border-radius: 50%;
+  transition: transform 150ms;
+}
+[aria-checked="true"] .setting-switch { background: var(--primary); }
+[aria-checked="true"] .setting-switch::before { transform: translateX(15px); background: var(--on-primary); }
+.settings-fields { display: grid; gap: 10px; min-width: 0; padding: 4px 0 16px; }
+.settings-fields > * { min-width: 0; }
+.settings-fields .detail-label { margin-top: 6px; }
+.backup-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 12px; }
+.dock-mode-card { min-width: 0; }
+.dock-mode-card-head { justify-content: center; }
+.dock-mode-check { margin-left: 0; width: 14px; height: 14px; }
+.dock-preview-stage { padding: 4px 2px; }
+.dock-preview-pill { min-width: 0; max-width: 100%; }
+.dock-preview-ai-circle { flex: 0 0 17px; }
+.dock-preview-row { gap: 3px; }
+.dock-preview-star-slot { max-width: 11px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-orb, .lens-icon-wrap, .ai-star-anchor-glyph, .setting-switch::before { transition: none; }
+}

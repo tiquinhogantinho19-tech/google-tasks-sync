@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
-  Cloud,
+  ChevronDown,
+  Database,
   Copy,
   Download,
   LogOut,
   Palette,
   RefreshCw,
-  SlidersHorizontal,
+  Moon,
+  Volume2,
   Upload,
   X,
 } from 'lucide-react';
@@ -22,6 +24,10 @@ import { DockModePicker } from './DockModePicker';
 
 interface SyncModalProps {
   open: boolean;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
+  uiSoundEnabled: boolean;
+  onToggleUiSound: () => void;
   onClose: () => void;
   supabaseConfig: SupabaseConfig | null;
   user: AuthUserInfo | null;
@@ -45,6 +51,10 @@ interface SyncModalProps {
 
 export function SyncModal({
   open,
+  theme,
+  onToggleTheme,
+  uiSoundEnabled,
+  onToggleUiSound,
   onClose,
   supabaseConfig,
   user,
@@ -100,7 +110,7 @@ export function SyncModal({
     setConfigError(null);
     try {
       onSaveConfig(result.url, result.anonKey);
-      setFeedback({ type: 'success', text: '云端配置已保存，请使用邮箱和密码登录或注册。' });
+      setFeedback({ type: 'success', text: '已连接，使用邮箱登录或注册。' });
     } catch {
       setFeedback({ type: 'error', text: '未能保存云端配置，请检查设备是否允许本地存储后重试。' });
     }
@@ -120,7 +130,7 @@ export function SyncModal({
         if (err) setFeedback({ type: 'error', text: err });
         else {
           setPassword('');
-          setFeedback({ type: 'success', text: '登录成功，已连接云端实时同步！' });
+          setFeedback({ type: 'success', text: '已登录，同步已开启。' });
         }
       } else {
         const { error, needsConfirm } = await onSignUp(email.trim(), password);
@@ -129,11 +139,11 @@ export function SyncModal({
         } else if (needsConfirm) {
           setFeedback({
             type: 'success',
-            text: '注册成功！请查收验证邮件，完成激活后再登录。',
+            text: '请先查收验证邮件，激活后登录。',
           });
         } else {
           setPassword('');
-          setFeedback({ type: 'success', text: '注册并登录成功！' });
+          setFeedback({ type: 'success', text: '已注册并登录。' });
         }
       }
     } catch {
@@ -159,10 +169,8 @@ export function SyncModal({
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sync-settings-title" onClick={onClose}>
       <div className="modal-card sync-settings" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3 id="sync-settings-title" className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Cloud size={20} color="var(--primary)" />
-            云同步与设置
-          </h3>
+          <h3 id="sync-settings-title" className="modal-title">账号与设置</h3>
+          <span className="version-tag-pill">v{APP_VERSION}</span>
           <button type="button" className="icon-btn icon-btn-sm" onClick={onClose} aria-label="关闭">
             <X size={18} />
           </button>
@@ -180,15 +188,12 @@ export function SyncModal({
           {/* Signed in Cloud Panel */}
           {supabaseConfig && user ? (
             <>
-              <div className="info-banner success">
-                <div style={{ fontWeight: 600, marginBottom: 2 }}>已开启手机 / 电脑自动实时云同步</div>
-                <div>当前账号：{user.email}</div>
-                <div>
-                  状态：{syncState === 'synced' ? '实时在线（增删改自动同步，无需手动上传）' : syncState === 'offline' ? '离线缓存模式' : '同步中'}
-                  {lastSyncedAt ? ` · 最近同步 ${lastSyncedAt.toLocaleTimeString('zh-CN')}` : ''}
-                </div>
+              <div className="account-summary">
+                <strong>{user.email}</strong>
+                <span>{syncState === 'synced' ? '已同步' : syncState === 'offline' ? '离线' : syncState === 'error' ? '同步异常' : '同步中'}
+                  {lastSyncedAt && ` · ${lastSyncedAt.toLocaleTimeString('zh-CN')}`}
+                </span>
               </div>
-
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                 <button
                   type="button"
@@ -207,7 +212,7 @@ export function SyncModal({
                 {supabaseConfig.source === 'local' && (
                   <button type="button" className="btn-tonal" onClick={handleCopyShareLink}>
                     {copiedLink ? <Check size={14} /> : <Copy size={14} />}
-                    {copiedLink ? '已复制手机配置链接' : '复制手机一键配置链接'}
+                    {copiedLink ? '已复制' : '复制配置链接'}
                   </button>
                 )}
 
@@ -230,11 +235,6 @@ export function SyncModal({
           {/* Configured Supabase, not signed in yet */}
           {supabaseConfig && !user ? (
             <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div className="info-banner">
-                云端服务已就绪。
-                手机和电脑登录<strong>同一个邮箱账号</strong>即可实时共享所有日程。
-              </div>
-
               <div className="tabs-bar">
                 <button
                   type="button"
@@ -242,7 +242,7 @@ export function SyncModal({
                   onClick={() => setAuthTab('login')}
                   disabled={busy}
                 >
-                  登录账号
+                  登录
                 </button>
                 <button
                   type="button"
@@ -250,7 +250,7 @@ export function SyncModal({
                   onClick={() => setAuthTab('signup')}
                   disabled={busy}
                 >
-                  注册新账号
+                  注册
                 </button>
               </div>
 
@@ -261,7 +261,7 @@ export function SyncModal({
                   name="email"
                   type="email"
                   className="field-control"
-                  placeholder="邮箱地址（如 me@example.com）"
+                  placeholder="邮箱地址"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
@@ -279,7 +279,7 @@ export function SyncModal({
                   type="password"
                   autoComplete={authTab === 'login' ? 'current-password' : 'new-password'}
                   className="field-control"
-                  placeholder="密码（至少 6 位）"
+                  placeholder="至少 6 位"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   minLength={6}
@@ -297,7 +297,7 @@ export function SyncModal({
                       setFeedback(null);
                     }}
                   >
-                    修改/断开云端地址
+                    断开自建云端
                   </button>
                 ) : (
                   <span />
@@ -312,16 +312,13 @@ export function SyncModal({
           {/* A missing packaged service is distinct from account sign-in. */}
           {!supabaseConfig ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div className="info-banner">
-                <strong>当前版本未连接云端服务</strong>
-                <p className="sync-help">日程仍保存在本机。请安装已配置云同步的最新版，随后使用邮箱和密码登录。</p>
-              </div>
+              <p className="sync-help">此版本未配置云端，日程保存在本机。</p>
 
               <details className="sync-advanced">
-                <summary>高级：连接自建云端</summary>
+                <summary>自建云端（高级）</summary>
                 <div className="sync-config-fields">
                   <p className="sync-help" id="sync-config-help">
-                    仅供自行部署时使用。请从 Supabase 项目设置复制项目地址和公开密钥，完成数据库初始化后连接。邮箱和密码请在连接后的账号登录页填写。
+                    请填写已初始化的 Supabase 项目地址和公开密钥。切勿在此输入邮箱或密码。
                   </p>
                   <div className="detail-field">
                     <label className="detail-label" htmlFor="sb-url">
@@ -376,54 +373,30 @@ export function SyncModal({
             </div>
           ) : null}
 
-          {/* App Icon Style Switcher */}
-          <div style={{ borderTop: '1px solid var(--border-light)', paddingTop: 12 }}>
-            <div
-              className="detail-label"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                marginBottom: 8,
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Palette size={13} color="var(--primary)" />
-                应用图标样式（桌面与顶栏同步）
-              </span>
-              <span className="version-tag-pill">v{APP_VERSION}</span>
-            </div>
-            <AppIconPicker value={appIcon} onChange={onChangeAppIcon} />
+          <div className="preferences">
+            <button type="button" className="preference-row" role="switch" aria-checked={theme === 'dark'} onClick={onToggleTheme}>
+              <Moon size={17} />深色模式<span className="setting-switch" />
+            </button>
+            <button type="button" className="preference-row" role="switch" aria-checked={uiSoundEnabled} onClick={onToggleUiSound}>
+              <Volume2 size={17} />交互音效<span className="setting-switch" />
+            </button>
           </div>
 
-          {/* Mobile Dock Layout Switcher */}
-          <div style={{ borderTop: '1px solid var(--border-light)', paddingTop: 12 }}>
-            <div
-              className="detail-label"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                marginBottom: 8,
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <SlidersHorizontal size={13} color="var(--primary)" />
-                手机端底栏与 AI 入口方案
-              </span>
+          <details className="settings-section">
+            <summary><Palette size={17} />外观与导航<ChevronDown size={16} /></summary>
+            <div className="settings-fields">
+              <span className="detail-label">应用图标</span>
+              <AppIconPicker value={appIcon} onChange={onChangeAppIcon} />
+              <span className="detail-label">手机底栏</span>
+              <DockModePicker value={mobileDockMode} onChange={onChangeMobileDockMode} />
             </div>
-            <DockModePicker value={mobileDockMode} onChange={onChangeMobileDockMode} />
-          </div>
-
-          {/* JSON Backup Section */}
-          <div style={{ borderTop: '1px solid var(--border-light)', paddingTop: 12 }}>
-            <div className="detail-label" style={{ marginBottom: 8 }}>
-              本地备份与恢复（随时导出自己的数据）
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          </details>
+          <details className="settings-section">
+            <summary><Database size={17} />备份与恢复<ChevronDown size={16} /></summary>
+            <div className="backup-actions">
               <button type="button" className="chip-btn" style={{ height: 34 }} onClick={onExportJson}>
                 <Download size={14} />
-                导出 JSON 备份
+                导出备份
               </button>
               <button
                 type="button"
@@ -432,7 +405,7 @@ export function SyncModal({
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Upload size={14} />
-                导入 JSON 备份
+                导入备份
               </button>
               <input
                 ref={fileInputRef}
@@ -445,11 +418,11 @@ export function SyncModal({
                   if (!file) return;
                   const err = await onImportJson(file);
                   if (err) setFeedback({ type: 'error', text: err });
-                  else setFeedback({ type: 'success', text: '备份导入成功！' });
+                  else setFeedback({ type: 'success', text: '备份已导入。' });
                 }}
               />
             </div>
-          </div>
+          </details>
         </div>
       </div>
     </div>

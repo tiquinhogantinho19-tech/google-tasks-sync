@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Check, Plus, Tag, X } from 'lucide-react';
+import { useState } from 'react';
+import { Check, Plus, X } from 'lucide-react';
 import {
   PRESET_TAGS,
   getTagColorStyle,
@@ -12,8 +12,6 @@ interface TagPickerProps {
   onChange: (nextTags: string[]) => void;
   onCreateCustomTag: (tagName: string) => void;
   onDeleteCustomTag?: (tagName: string) => void;
-  /** 'popover' keeps quick-add ultra-clean like Gmail's Label button; 'inline' shows chips directly in Detail Panel */
-  mode?: 'inline' | 'popover';
 }
 
 export function TagPicker({
@@ -22,152 +20,26 @@ export function TagPicker({
   onChange,
   onCreateCustomTag,
   onDeleteCustomTag,
-  mode = 'inline',
 }: TagPickerProps) {
-  const [open, setOpen] = useState(false);
   const [addingCustom, setAddingCustom] = useState(false);
   const [draft, setDraft] = useState('');
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onOutside = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-        setAddingCustom(false);
-        setDraft('');
-      }
-    };
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-        setAddingCustom(false);
-      }
-    };
-    document.addEventListener('mousedown', onOutside);
-    window.addEventListener('keydown', onEsc);
-    return () => {
-      document.removeEventListener('mousedown', onOutside);
-      window.removeEventListener('keydown', onEsc);
-    };
-  }, [open]);
 
   const toggleTag = (tag: string) => {
-    // Single-select category model (Google style): pick one label or tap again to clear
-    if (selectedTags.includes(tag)) {
-      onChange([]);
-    } else {
-      onChange([tag]);
-    }
-    if (mode === 'popover') {
-      setOpen(false);
-    }
+    onChange(selectedTags.includes(tag) ? [] : [tag]);
   };
 
   const commitCustomTag = () => {
     const clean = normalizeTagName(draft);
-    if (!clean) {
-      setAddingCustom(false);
-      setDraft('');
-      return;
+    if (clean) {
+      onCreateCustomTag(clean);
+      onChange([clean]);
     }
-    onCreateCustomTag(clean);
-    onChange([clean]);
     setDraft('');
     setAddingCustom(false);
-    if (mode === 'popover') {
-      setOpen(false);
-    }
   };
 
   const isPreset = (name: string) => PRESET_TAGS.some((p) => p.name === name);
 
-  if (mode === 'popover') {
-    const picked = selectedTags[0];
-    const pickedStyle = picked ? getTagColorStyle(picked) : undefined;
-    return (
-      <div className="g-menu-wrap" ref={wrapRef}>
-        <button
-          type="button"
-          className={`chip-btn ${picked ? 'active' : ''}`}
-          style={
-            pickedStyle
-              ? { color: pickedStyle.color, background: pickedStyle.background, borderColor: 'transparent' }
-              : undefined
-          }
-          onClick={() => setOpen((o) => !o)}
-          aria-expanded={open}
-          title="选择任务分类标签（单选）"
-        >
-          <Tag size={12} />
-          {picked || '标签'}
-        </button>
-
-        {open && (
-          <div className="g-menu tag-popover-menu" role="menu">
-            <div className="tag-popover-list">
-              {availableTags.map((tag) => {
-                const active = selectedTags.includes(tag);
-                const style = getTagColorStyle(tag);
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    className={`g-menu-item ${active ? 'tag-row-active' : ''}`}
-                    role="menuitemcheckbox"
-                    aria-checked={active}
-                    onClick={() => toggleTag(tag)}
-                  >
-                    <span className="g-menu-check">{active && <Check size={14} />}</span>
-                    <span
-                      className="tag-color-dot"
-                      style={{ background: style.color }}
-                    />
-                    <span className="g-menu-text">{tag}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="g-menu-divider" />
-
-            <div className="tag-custom-row">
-              <input
-                ref={inputRef}
-                type="text"
-                className="tag-custom-input"
-                placeholder="新建自定义标签..."
-                maxLength={16}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    commitCustomTag();
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="icon-btn icon-btn-sm"
-                style={{ width: 26, height: 26 }}
-                disabled={!draft.trim()}
-                onClick={commitCustomTag}
-                title="添加自定义标签"
-                aria-label="添加自定义标签"
-              >
-                <Plus size={14} />
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  // Inline Google M3 Filter Chips (used in Detail Panel & Mobile Sheet)
   return (
     <div className="tag-inline-wrap">
       {availableTags.map((tag) => {
@@ -180,6 +52,7 @@ export function TagPicker({
               type="button"
               className={`tag-select-chip ${active ? 'active' : ''}`}
               style={active ? { color: style.color, background: style.background, borderColor: 'transparent' } : undefined}
+              aria-pressed={active}
               onClick={() => toggleTag(tag)}
             >
               {active && <Check size={12} strokeWidth={2.5} />}
@@ -204,7 +77,8 @@ export function TagPicker({
       {addingCustom ? (
         <div className="tag-inline-creator">
           <input
-            ref={inputRef}
+            autoFocus
+            aria-label="新标签名"
             type="text"
             className="tag-inline-input"
             placeholder="输入标签名"
@@ -213,10 +87,11 @@ export function TagPicker({
             onChange={(e) => setDraft(e.target.value)}
             onBlur={commitCustomTag}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
                 commitCustomTag();
-              } else if (e.key === 'Escape') {
+              } else if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                e.stopPropagation();
                 setAddingCustom(false);
                 setDraft('');
               }
@@ -227,10 +102,7 @@ export function TagPicker({
         <button
           type="button"
           className="tag-select-chip add-custom"
-          onClick={() => {
-            setAddingCustom(true);
-            setTimeout(() => inputRef.current?.focus(), 20);
-          }}
+          onClick={() => setAddingCustom(true)}
         >
           <Plus size={12} />
           <span>自定义</span>

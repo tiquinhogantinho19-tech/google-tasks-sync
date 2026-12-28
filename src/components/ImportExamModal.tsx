@@ -2,12 +2,9 @@ import { useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   CalendarCog,
-  FileText,
-  GraduationCap,
-  Image as ImageIcon,
+  ChevronDown,
   MapPin,
   Search,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -30,6 +27,7 @@ import {
   type ExamDraft,
 } from '../utils/examParser';
 import type { ExcelSheetData } from '../utils/documentExtractor';
+import { ImportActions, ImportSources } from './ImportControls';
 import { hasAiApiKey, parseExamsWithAi } from '../services/aiService';
 import { normalizeToMondayYMD } from '../utils/timetable';
 import { FirstWeekModal } from './FirstWeekModal';
@@ -108,8 +106,8 @@ export function ImportExamModal({
         setMessage({
           type: 'info',
           text: doc.isScannedPdf
-            ? `检测到扫描版 PDF，已自动转成清晰图片，点击「AI 智能识别考试」即可自动识别全部考试与周次。`
-            : '已载入考试表截图，点击「AI 智能识别考试」即可自动识别考试日期、周次和考场。',
+            ? `已将扫描版 PDF 转为图片，请用 AI 识别。`
+            : '已载入截图，请用 AI 识别。',
         });
         return;
       }
@@ -127,10 +125,8 @@ export function ImportExamModal({
           type: structRes.exams.length > 0 ? 'success' : 'info',
           text:
             structRes.exams.length > 0
-              ? `已智能解析多工作表考试总表（扫描 ${structRes.examSheetsScanned} 个考试表${
-                  structRes.publicCourseSheetUsed ? ' + 公共课考试' : ''
-                }），共提取 ${structRes.exams.length} 场考试！填上班级号后点「本地规则提取」可秒筛。`
-              : `已载入多工作表考试总表（共 ${structRes.totalBeforeFilter} 场全院考试），请输入班级号（如 2521804）再点提取。`,
+              ? `识别到 ${structRes.exams.length} 场考试，可按班级筛选。`
+              : `共 ${structRes.totalBeforeFilter} 场考试，请输入班级号再解析。`,
         });
         return;
       }
@@ -145,12 +141,12 @@ export function ImportExamModal({
         setExams(localRes.exams);
         setMessage({
           type: 'success',
-          text: `已从 ${doc.formatLabel} 中提取出 ${localRes.exams.length} 场考试并自动换算了对应日期，你也可以点「AI 智能识别考试」做更精准的筛选与识别。`,
+          text: `识别到 ${localRes.exams.length} 场考试，请核对日期。`,
         });
       } else {
         setMessage({
           type: 'info',
-          text: `已提取 ${doc.formatLabel}（共 ${doc.text.length} 字）。点击下方「AI 智能识别考试」可按你的班级/学院精准识别每场考试在第几周并自动换算日期！`,
+          text: `已读取 ${doc.formatLabel}，请核对内容或用 AI 识别。`,
         });
       }
     } catch (err) {
@@ -174,7 +170,7 @@ export function ImportExamModal({
       if (res.exams.length > 0) {
         setMessage({
           type: 'success',
-          text: `多表精准提取成功：扫描 ${res.examSheetsScanned} 个周次表，共匹配 ${res.exams.length} 场考试！`,
+          text: `从 ${res.examSheetsScanned} 个表中找到 ${res.exams.length} 场考试。`,
         });
       } else {
         setMessage({
@@ -198,12 +194,12 @@ export function ImportExamModal({
     if (res.exams.length > 0) {
       setMessage({
         type: 'success',
-        text: `本地提取成功：共识别 ${res.exams.length} 场考试（已根据开学日期自动换算周次与具体日期）。`,
+        text: `识别到 ${res.exams.length} 场考试，请核对日期。`,
       });
     } else {
       setMessage({
         type: 'error',
-        text: res.warnings[0] || '本地规则未识别出考试，建议使用「AI 智能识别考试」。',
+        text: res.warnings[0] || '未识别到考试，请核对内容或用 AI 识别。',
       });
     }
   };
@@ -212,7 +208,7 @@ export function ImportExamModal({
     if (!hasAiApiKey(aiConfig)) {
       setMessage({
         type: 'error',
-        text: '尚未配置 AI API 密钥。配置好密钥后即可让 AI 自动识别复杂学院考试 PDF / Excel / 截图并按班级筛选。',
+        text: '请先配置 AI 密钥。',
       });
       return;
     }
@@ -321,62 +317,30 @@ export function ImportExamModal({
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 720 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card exam-import" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <GraduationCap size={20} color="var(--primary)" />
-            AI 导入考试安排表（自动识别周次与日期）
-          </h3>
+          <h3 className="modal-title">导入考试安排</h3>
           <button type="button" className="icon-btn icon-btn-sm" onClick={onClose} aria-label="关闭">
             <X size={18} />
           </button>
         </div>
 
         <div className="modal-body">
-          <div className="info-banner">
-            上传学院发来的 <strong>Excel (.xlsx/.xls)</strong>、<strong>PDF (.pdf)</strong>、
-            <strong>Word (.docx)</strong> 或<strong>截图/通知文本</strong>（如软件学院全部考试安排），
-            系统会结合你的开学周一（<code>{normalizeToMondayYMD(settings.semesterStartDate)}</code>）自动把「第几周 周几」换算成真实考试日期并批量加入日程与月历。{' '}
-            <button
-              type="button"
-              className="agenda-week-link"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 3, verticalAlign: 'baseline' }}
-              onClick={() => setFirstWeekOpen(true)}
-            >
-              <CalendarCog size={12} />
-              修改第1周
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            <button
-              type="button"
-              className="chip-btn active"
-              style={{ height: 34 }}
-              onClick={() => fileInputRef.current?.click()}
-              disabled={busy}
-            >
-              <FileText size={14} />
-              上传考试表 (PDF / Excel / Word / CSV)
-            </button>
-
+          <ImportSources
+            busy={busy}
+            onFile={() => fileInputRef.current?.click()}
+            onImage={() => imageInputRef.current?.click()}
+          />
+          <details className="settings-section import-help">
+            <summary>支持的格式与示例<ChevronDown size={16} /></summary>
+            <p>支持 Excel、PDF、Word、CSV、网页和纯文本。截图和扫描件需要 AI 识别。</p>
             <button
               type="button"
               className="chip-btn"
-              style={{ height: 34 }}
-              onClick={() => imageInputRef.current?.click()}
               disabled={busy}
-            >
-              <ImageIcon size={14} />
-              上传考试表截图 (AI 识图)
-            </button>
-
-            <button
-              type="button"
-              className="chip-btn"
-              style={{ height: 34 }}
               onClick={() => {
                 setImageDataUrl(null);
+                setExcelSheets(null);
                 setRawText(SAMPLE_SOFTWARE_COLLEGE_EXAMS);
                 const res = parseExamsLocally(SAMPLE_SOFTWARE_COLLEGE_EXAMS, settings, {
                   filterKeyword,
@@ -388,7 +352,7 @@ export function ImportExamModal({
                   res.exams.length > 0
                     ? {
                         type: 'success',
-                        text: `已载入「软件学院期末考试示例」并自动识别出 ${res.exams.length} 场考试及对应周次与日期！`,
+                        text: `示例中有 ${res.exams.length} 场考试。`,
                       }
                     : {
                         type: 'error',
@@ -397,32 +361,37 @@ export function ImportExamModal({
                 );
               }}
             >
-              测试软件学院考试示例
+              载入示例
             </button>
+          </details>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.xlsx,.xls,.docx,.csv,.tsv,.txt,.html,.htm"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) handleFileSelected(f);
+            }}
+          />
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) handleFileSelected(f);
+            }}
+          />
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,.xlsx,.xls,.docx,.csv,.tsv,.txt,.html,.htm"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = '';
-                if (f) handleFileSelected(f);
-              }}
-            />
-            <input
-              ref={imageInputRef}
-              type="file"
-              accept="image/*"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = '';
-                if (f) handleFileSelected(f);
-              }}
-            />
-          </div>
+          <button type="button" className="exam-start" onClick={() => setFirstWeekOpen(true)}>
+            <CalendarCog size={16} />
+            第 1 周周一 · {normalizeToMondayYMD(settings.semesterStartDate)}
+            <span>调整</span>
+          </button>
 
           {imageDataUrl && (
             <div className="import-image-preview">
@@ -438,12 +407,26 @@ export function ImportExamModal({
             </div>
           )}
 
+          <textarea
+            className="detail-notes-input"
+            rows={3}
+            aria-label="考试通知"
+            placeholder="或粘贴考试通知"
+            value={rawText}
+            onChange={(e) => {
+              setRawText(e.target.value);
+              setExcelSheets(null);
+              setExams([]);
+              setMessage(null);
+            }}
+          />
+
           {/* Smart Filter Row for Whole-College Exam Sheets */}
           <div className="exam-filter-row">
             <input
               type="text"
               className="field-control"
-              placeholder="可选筛选：如 软件学院 / 软件工程 / 2521804（留空则导入全部考试）"
+              placeholder="班级、学院或专业（可选）"
               value={filterKeyword}
               onChange={(e) => setFilterKeyword(e.target.value)}
             />
@@ -453,32 +436,20 @@ export function ImportExamModal({
                 checked={onlyMatchMyCourses}
                 onChange={(e) => setOnlyMatchMyCourses(e.target.checked)}
               />
-              <span>仅匹配我课表的课</span>
+              <span>仅课表内课程</span>
             </label>
           </div>
 
-          <textarea
-            className="detail-notes-input"
-            rows={4}
-            placeholder={`上传 PDF / Excel / Word 后文本会自动显示在这里，也可直接粘贴学院考试通知：\n软件学院 2521804 数据结构与算法 第18周 周二 09:00-11:00 教3-204 闭卷`}
-            value={rawText}
-            onChange={(e) => setRawText(e.target.value)}
-          />
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn-tonal" onClick={handleLocalExtract} disabled={busy}>
-              本地自动提取（免费）
-            </button>
-            <button type="button" className="btn-primary" onClick={handleAiExtract} disabled={busy}>
-              <Sparkles size={14} />
-              {busy ? 'AI 识别中...' : `AI 智能识别考试${hasAiApiKey(aiConfig) ? ` (${aiConfig.model})` : ''}`}
-            </button>
-            {!hasAiApiKey(aiConfig) && (
-              <button type="button" className="btn-text" onClick={onOpenAiSettings}>
-                去配置 AI 密钥与模型 →
-              </button>
-            )}
-          </div>
+          {(imageDataUrl || rawText.trim() || excelSheets?.length) ? (
+            <ImportActions
+              busy={busy}
+              aiConfig={aiConfig}
+              hasText={Boolean(rawText.trim() || excelSheets?.length)}
+              onLocal={handleLocalExtract}
+              onAi={handleAiExtract}
+              onOpenAiSettings={onOpenAiSettings}
+            />
+          ) : null}
 
           {message && (
             <div
@@ -614,7 +585,7 @@ export function ImportExamModal({
                     value={targetListId}
                     onChange={(e) => setTargetListId(e.target.value)}
                   >
-                    <option value="__AUTO_EXAM_LIST__">自动归入「考试安排」专属列表</option>
+                    <option value="__AUTO_EXAM_LIST__">考试安排（默认）</option>
                     {lists.map((l) => (
                       <option key={l.id} value={l.id}>
                         {l.name}
@@ -638,7 +609,7 @@ export function ImportExamModal({
                       checked={addReviewBefore}
                       onChange={(e) => setAddReviewBefore(e.target.checked)}
                     />
-                    <span>提前 3 天自动生成「考前复习」提醒</span>
+                    <span>提前 3 天提醒复习</span>
                   </label>
                 </div>
               </div>
@@ -646,17 +617,14 @@ export function ImportExamModal({
           )}
         </div>
 
-        <div className="modal-footer">
-          <button type="button" className="btn-text" onClick={onClose}>取消</button>
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={selectedCount === 0 || busy}
-            onClick={handleConfirmImport}
-          >
-            一键添加 {selectedCount > 0 ? `${selectedCount} 场考试` : '考试'} 到日程
-          </button>
-        </div>
+        {exams.length > 0 && (
+          <div className="modal-footer">
+            <button type="button" className="btn-text" onClick={onClose}>取消</button>
+            <button type="button" className="btn-primary" disabled={selectedCount === 0 || busy} onClick={handleConfirmImport}>
+              导入 {selectedCount} 场考试
+            </button>
+          </div>
+        )}
       </div>
 
       <FirstWeekModal

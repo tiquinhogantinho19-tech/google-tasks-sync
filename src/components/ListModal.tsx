@@ -56,7 +56,7 @@ export function ListModal({
               id="list-name-input"
               type="text"
               className="field-control"
-              placeholder="例如：课程实验、求职准备、购物清单"
+              placeholder="输入列表名称"
               value={name}
               onChange={(e) => setName(e.target.value)}
               autoFocus

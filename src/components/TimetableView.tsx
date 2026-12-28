@@ -4,21 +4,14 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Clock,
-  Eye,
   FileSpreadsheet,
-  Globe,
-  MapPin,
   Minus,
   MoreVertical,
   Pencil,
   Plus,
-  QrCode,
   Settings,
-  Share2,
   Sparkles,
   Upload,
-  User,
   X,
 } from 'lucide-react';
 import {
@@ -44,8 +37,8 @@ import {
 } from '../utils/timetable';
 import { playSoftSwitchTick } from '../utils/uiSound';
 import { CourseEditModal, CoursePreviewModal } from './CourseModals';
+import { CourseLine } from './CourseLine';
 import { FirstWeekModal } from './FirstWeekModal';
-import type { ImportTimetableMode } from './ImportTimetableModal';
 import { detectDuplicateCourseGroups } from '../utils/courseDedupe';
 
 interface TimetableViewProps {
@@ -56,19 +49,16 @@ interface TimetableViewProps {
   onDeleteCourse: (id: string) => void;
   onRemoveCourseWeeks: (id: string, weeks: number[]) => void;
   onUpdateSettings: (next: TimetableSettings) => void;
-  onOpenImport: (mode?: ImportTimetableMode) => void;
+  onOpenImport: () => void;
   onOpenSmartQuery: () => void;
   onOpenDedupe: () => void;
 }
 
-/**
- * 计算同一天内重叠节次课程的左右并排布局（类似 Google Calendar 重叠事件排版），
- * 防止前后半学期换课（如 1-8周线性代数 + 10-17周地球科学概论）或单双周课程在同格互相遮挡！
- */
-function layoutOverlappingDayCourses(
-  dayCourses: CourseItem[],
-  viewWeek: number,
-): Array<{ course: CourseItem; colIndex: number; colCount: number }> {
+type CourseGroup = { courses: CourseItem[]; startPeriod: number; endPeriod: number };
+type WeekSlot = { course: CourseItem; colIndex: number; colCount: number } | CourseGroup;
+
+// Each set of overlapping periods can use the full width of its own day.
+function layoutOverlappingDayCourses(dayCourses: CourseItem[], viewWeek: number, maxColumns: number): WeekSlot[] {
   if (dayCourses.length === 0) return [];
   const sorted = [...dayCourses].sort((a, b) => {
     if (a.startPeriod !== b.startPeriod) return a.startPeriod - b.startPeriod;
@@ -95,7 +85,7 @@ function layoutOverlappingDayCourses(
   }
   if (currentCluster.length > 0) clusters.push(currentCluster);
 
-  const placed: Array<{ course: CourseItem; colIndex: number; colCount: number }> = [];
+  const placed: WeekSlot[] = [];
   for (const cluster of clusters) {
     const colEnds: number[] = [];
     const assigned: Array<{ course: CourseItem; colIndex: number }> = [];
@@ -111,7 +101,11 @@ function layoutOverlappingDayCourses(
       assigned.push({ course: c, colIndex: colIdx });
     }
 
-    const colCount = Math.max(1, colEnds.length);
+    const colCount = colEnds.length;
+    if (colCount > maxColumns) {
+      placed.push({ courses: cluster, startPeriod: cluster[0].startPeriod, endPeriod: Math.max(...colEnds) });
+      continue;
+    }
     for (const item of assigned) {
       placed.push({ course: item.course, colIndex: item.colIndex, colCount });
     }
@@ -146,7 +140,7 @@ export function TimetableView({
     } catch {
       // ignore
     }
-    return 'grid';
+    return 'day';
   });
 
   const toggleMobileViewMode = () => {
@@ -199,6 +193,20 @@ export function TimetableView({
   }>({ open: false, editing: null });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [firstWeekOpen, setFirstWeekOpen] = useState(false);
+  const [group, setGroup] = useState<CourseGroup | null>(null);
+  const [maxColumns, setMaxColumns] = useState(1);
+  const dayColumn = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!dayColumn.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      // Keep each course at least 44px wide after the gutters.
+      setMaxColumns(Math.max(1, Math.floor(entry.contentRect.width / 48)));
+    });
+    observer.observe(dayColumn.current);
+    return () => observer.disconnect();
+  }, []);
+
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
@@ -254,100 +262,96 @@ export function TimetableView({
     [visibleCourses, mobileDay],
   );
 
+  function openCourse(course: CourseItem) {
+    setGroup(null);
+    if (editMode) setCourseModal({ open: true, editing: course });
+    else setPreviewCourse(course);
+  }
+
+  function renderCourse(course: CourseItem) {
+    const range = getCourseTimeRange(course, settings);
+    const active = isCourseActiveInWeek(course, viewWeek);
+    return (
+      <div key={course.id} className={active ? '' : 'tt-inactive'}>
+        <CourseLine
+          session={{ course, startTime: range.start, endTime: range.end }}
+          showPeriod
+          onOpen={() => openCourse(course)}
+        />
+        {!active && <span className="tt-inactive-label">{formatCourseWeeksLabel(course)}</span>}
+      </div>
+    );
+  }
+
   return (
     <div className="timetable-root">
-      <div className="view-header timetable-header">
-        <div className="calendar-nav">
+      <div className="planner-toolbar timetable-header">
+        <div className="planner-nav">
           <button
             type="button"
-            className={`chip-btn tt-today-chip ${viewWeek === realCurrentWeek ? 'is-current-week' : ''}`}
-            style={{ height: 32 }}
-            onClick={() => setViewWeek(realCurrentWeek)}
-          >
-            本周
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm"
-            onClick={() => setViewWeek((w) => Math.max(1, w - 1))}
-            aria-label="上一周"
-          >
-            <ChevronLeft size={18} />
-          </button>
-          <button
-            type="button"
-            className="tt-week-heading"
+            className="planner-title tt-week-heading"
             onClick={() => setFirstWeekOpen(true)}
-            title={`第 ${viewWeek} 周（第 1 周周一：${normalizeToMondayYMD(settings.semesterStartDate)}，点击校准）`}
+            title={`第 1 周周一为 ${normalizeToMondayYMD(settings.semesterStartDate)}，点击调整`}
+            aria-live="polite"
           >
             第 {viewWeek} 周
-            {viewWeek === realCurrentWeek && <span className="week-now-tag">本周</span>}
           </button>
           <button
             type="button"
-            className="icon-btn icon-btn-sm"
-            onClick={() => setViewWeek((w) => Math.min(settings.totalWeeks, w + 1))}
-            aria-label="下一周"
+            className="icon-btn"
+            onClick={() => setViewWeek((w) => w - 1)}
+            aria-label="上一周"
+            disabled={viewWeek <= 1}
           >
-            <ChevronRight size={18} />
+            <ChevronLeft size={19} />
           </button>
-        </div>
-
-        <div className="view-actions">
-          {duplicateGroups.length > 0 && (
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setViewWeek((w) => w + 1)}
+            aria-label="下一周"
+            disabled={viewWeek >= settings.totalWeeks}
+          >
+            <ChevronRight size={19} />
+          </button>
+          {viewWeek !== realCurrentWeek && (
             <button
               type="button"
-              className="chip-btn dedupe-trigger-btn tt-desktop-only-btn"
-              style={{ height: 32 }}
-              onClick={onOpenDedupe}
-              title={`检测到 ${duplicateGroups.length} 组重复课程，点击 AI 一键去重`}
+              className="btn-text tt-today-chip"
+              onClick={() => {
+                setViewWeek(realCurrentWeek);
+                setMobileDay(getDayOfWeekMon1(todayYmd));
+              }}
             >
-              <Sparkles size={13} />
-              去重 ({duplicateGroups.length})
+              本周
             </button>
           )}
+        </div>
 
+        <div className="planner-actions">
+          {editMode && (
+            <button
+              type="button"
+              className="icon-btn active"
+              onClick={toggleEditMode}
+              aria-label="退出编辑模式"
+              title="退出编辑模式"
+            >
+              <Pencil size={16} />
+            </button>
+          )}
           <button
             type="button"
-            className={`chip-btn tt-edit-mode-btn ${editMode ? 'active' : ''}`}
-            style={{ height: 30 }}
-            onClick={toggleEditMode}
-            title={
-              editMode
-                ? '当前为编辑模式（点击课程/空格直接编辑）· 点击切回只读模式'
-                : '当前为只读模式（点击课程放大查看详情）· 点击切换编辑模式'
-            }
-          >
-            {editMode ? <Pencil size={12} /> : <Eye size={12} />}
-            <span>{editMode ? '编辑' : '只读'}</span>
-          </button>
-
-          <button
-            type="button"
-            className="chip-btn tt-mode-toggle-btn"
-            style={{ height: 30 }}
+            className="btn-text tt-mode-toggle-btn"
             onClick={toggleMobileViewMode}
-            title={mobileViewMode === 'grid' ? '切换为按天卡片视图' : '切换为全周网格视图'}
+            title={mobileViewMode === 'grid' ? '按天查看' : '查看全周'}
           >
             {mobileViewMode === 'grid' ? '按天' : '全周'}
           </button>
-
-          <button
-            type="button"
-            className="btn-tonal tt-add-course-btn"
-            style={{ height: 32 }}
-            onClick={() => setCourseModal({ open: true, editing: null })}
-            aria-label="排课"
-            title="添加课程"
-          >
-            <Plus size={15} />
-            <span className="tt-add-course-label">排课</span>
-          </button>
-
           <div className="g-menu-wrap" ref={moreMenuRef}>
             <button
               type="button"
-              className={`icon-btn icon-btn-sm tt-more-btn ${moreMenuOpen ? 'active' : ''}`}
+              className={`icon-btn tt-more-btn ${moreMenuOpen ? 'active' : ''}`}
               onClick={() => setMoreMenuOpen((o) => !o)}
               aria-label="更多课表操作"
               aria-expanded={moreMenuOpen}
@@ -365,47 +369,11 @@ export function TimetableView({
                   role="menuitem"
                   onClick={() => {
                     setMoreMenuOpen(false);
-                    onOpenImport('file');
+                    onOpenImport();
                   }}
                 >
                   <Upload size={15} />
-                  <span className="g-menu-text">导入个人课表</span>
-                </button>
-                <button
-                  type="button"
-                  className="g-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    onOpenImport('portal');
-                  }}
-                >
-                  <Globe size={15} />
-                  <span className="g-menu-text">教务登录导课</span>
-                </button>
-                <button
-                  type="button"
-                  className="g-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    onOpenImport('qr');
-                  }}
-                >
-                  <QrCode size={15} />
-                  <span className="g-menu-text">二维码导入课表</span>
-                </button>
-                <button
-                  type="button"
-                  className="g-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    onOpenImport('share');
-                  }}
-                >
-                  <Share2 size={15} />
-                  <span className="g-menu-text">分享课表二维码</span>
+                  <span className="g-menu-text">导入与分享</span>
                 </button>
                 <button
                   type="button"
@@ -417,7 +385,7 @@ export function TimetableView({
                   }}
                 >
                   <FileSpreadsheet size={15} />
-                  <span className="g-menu-text">查学院课表总表</span>
+                  <span className="g-menu-text">学院总课表</span>
                 </button>
                 {duplicateGroups.length > 0 && (
                   <button
@@ -430,7 +398,7 @@ export function TimetableView({
                     }}
                   >
                     <Sparkles size={15} />
-                    <span className="g-menu-text">AI 一键去重</span>
+                    <span className="g-menu-text">课程去重</span>
                     <span className="g-menu-badge">{duplicateGroups.length}</span>
                   </button>
                 )}
@@ -446,7 +414,7 @@ export function TimetableView({
                   }}
                 >
                   <span className="g-menu-check">{editMode && <Check size={14} />}</span>
-                  <span className="g-menu-text">编辑模式（点击即改课）</span>
+                  <span className="g-menu-text">编辑模式</span>
                 </button>
                 <button
                   type="button"
@@ -468,7 +436,7 @@ export function TimetableView({
                   }}
                 >
                   <CalendarCog size={15} />
-                  <span className="g-menu-text">校准开学第 1 周</span>
+                  <span className="g-menu-text">设置第 1 周</span>
                 </button>
                 <button
                   type="button"
@@ -480,15 +448,29 @@ export function TimetableView({
                   }}
                 >
                   <Settings size={15} />
-                  <span className="g-menu-text">作息与节次设置</span>
+                  <span className="g-menu-text">作息与节次</span>
                 </button>
               </div>
             )}
           </div>
+          <button
+            type="button"
+            className="page-add"
+            onClick={() => setCourseModal({
+              open: true,
+              editing: null,
+              defaultDay: mobileViewMode === 'day' && window.matchMedia('(max-width: 768px)').matches
+                ? mobileDay : getDayOfWeekMon1(todayYmd),
+            })}
+            aria-label="添加课程"
+            title="添加课程"
+          >
+            <Plus size={19} />
+            <span>添加课程</span>
+          </button>
         </div>
       </div>
 
-      {/* Mobile Day Bar (only shown in single-day card mode, hidden in full-week grid mode) */}
       {mobileViewMode === 'day' && (
         <div className="tt-mobile-bar">
           <div className="tt-mobile-days">
@@ -504,10 +486,13 @@ export function TimetableView({
                   className={`tt-mobile-day-btn ${mobileDay === day ? 'active' : ''} ${
                     isToday ? 'today' : ''
                   }`}
+                  aria-pressed={mobileDay === day}
+                  aria-label={`${ymd} ${label}${hasClass ? ' 有课' : ''}`}
+                  aria-current={isToday ? 'date' : undefined}
                   onClick={() => setMobileDay(day)}
                 >
                   <span className="tt-mobile-wd">{label.replace('周', '')}</span>
-                  <span className="tt-mobile-date">{ymd.slice(8)}</span>
+                  <span className="tt-mobile-date">{Number(ymd.slice(8))}</span>
                   {hasClass && <span className="tt-mobile-dot" />}
                 </button>
               );
@@ -516,73 +501,23 @@ export function TimetableView({
         </div>
       )}
 
-      {/* Mobile Day List View */}
       {mobileViewMode === 'day' && (
         <div className="tt-mobile-list">
-          {mobileDayCourses.length === 0 ? (
-            <div className="empty-state" style={{ padding: '44px 16px' }}>
-              <h2 className="empty-title">{WEEKDAY_NAMES_MON[mobileDay - 1]} 没有排课</h2>
-              <p className="empty-desc">可以导入学校课表（自动适配上下课时间），或点击右上角手动添加。</p>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-                <button type="button" className="btn-tonal" onClick={() => onOpenImport('portal')}>
-                  <Globe size={15} />
-                  教务登录导课
+          <div className="tt-selected-date">
+            {Number(weekDates[mobileDay - 1].slice(5, 7))}月{Number(weekDates[mobileDay - 1].slice(8))}日
+            {' · '}{WEEKDAY_NAMES_MON[mobileDay - 1]}
+          </div>
+          {mobileDayCourses.length === 0 && (
+            <div className="planner-empty">
+              {courses.length > 0 ? '当天没有课程' : (
+                <button type="button" className="btn-tonal" onClick={onOpenImport}>
+                  <Upload size={16} />
+                  导入课表
                 </button>
-                <button type="button" className="btn-tonal" onClick={() => onOpenImport('file')}>
-                  <Upload size={15} />
-                  截图 / PDF 导入
-                </button>
-                <button type="button" className="btn-tonal" onClick={() => onOpenImport('qr')}>
-                  <QrCode size={15} />
-                  二维码导入
-                </button>
-              </div>
+              )}
             </div>
-          ) : (
-            mobileDayCourses.map((course) => {
-              const range = getCourseTimeRange(course, settings);
-              const activeNow = isCourseActiveInWeek(course, viewWeek);
-              return (
-                <div
-                  key={course.id}
-                  className={`tt-mobile-card ${activeNow ? '' : 'inactive'}`}
-                  style={{ borderLeftColor: course.color }}
-                  onClick={() => {
-                    if (editMode) {
-                      setCourseModal({ open: true, editing: course });
-                    } else {
-                      setPreviewCourse(course);
-                    }
-                  }}
-                >
-                  <div className="tt-mobile-card-top">
-                    <span className="tt-mobile-course-name">{course.name}</span>
-                    <span className="meta-pill subtle">
-                      {course.startPeriod === course.endPeriod
-                        ? `第${course.startPeriod}节`
-                        : `第${course.startPeriod}-${course.endPeriod}节`}
-                    </span>
-                  </div>
-                  <div className="tt-mobile-card-meta">
-                    <span>
-                      <Clock size={12} /> {range.start}-{range.end}
-                    </span>
-                    {course.location && (
-                      <span>
-                        <MapPin size={12} /> {course.location}
-                      </span>
-                    )}
-                    {course.teacher && (
-                      <span>
-                        <User size={12} /> {course.teacher}
-                      </span>
-                    )}
-                    <span>{formatCourseWeeksLabel(course)}</span>
-                  </div>
-                </div>
-              );
-            })
           )}
+          {mobileDayCourses.map(renderCourse)}
         </div>
       )}
 
@@ -623,10 +558,11 @@ export function TimetableView({
           {[1, 2, 3, 4, 5, 6, 7].map((day) => {
             const isTodayCol = weekDates[day - 1] === todayYmd;
             const dayCourses = visibleCourses.filter((c) => c.dayOfWeek === day);
-            const laidOut = layoutOverlappingDayCourses(dayCourses, viewWeek);
+            const laidOut = layoutOverlappingDayCourses(dayCourses, viewWeek, maxColumns);
             return (
               <div
                 key={day}
+                ref={day === 1 ? dayColumn : undefined}
                 className={`tt-day-col ${isTodayCol ? 'today-col' : ''}`}
                 style={{ height: visiblePeriods.length * ROW_H }}
               >
@@ -652,7 +588,29 @@ export function TimetableView({
                   />
                 ))}
 
-                {laidOut.map(({ course, colIndex, colCount }) => {
+                {laidOut.map(slot => {
+                  if ('courses' in slot) {
+                    const { courses: groupCourses, startPeriod, endPeriod } = slot;
+                    const label = groupCourses.map(c => c.name).join('、');
+                    return (
+                      <button
+                        key={`group-${startPeriod}`}
+                        type="button"
+                        className="tt-course-card tt-group"
+                        style={{ top: (startPeriod - 1) * ROW_H + 2, height: (endPeriod - startPeriod + 1) * ROW_H - 4 }}
+                        title={label}
+                        aria-label={`${WEEKDAY_NAMES_MON[day - 1]}，${groupCourses.length} 门课程，${label}`}
+                        aria-haspopup="dialog"
+                        onClick={() => setGroup(slot)}
+                      >
+                        <span>{groupCourses.length} 门</span>
+                        <span className="tt-group-colors">
+                          {groupCourses.slice(0, 3).map(c => <i key={c.id} style={{ background: c.color }} />)}
+                        </span>
+                      </button>
+                    );
+                  }
+                  const { course, colIndex, colCount } = slot;
                   const activeNow = isCourseActiveInWeek(course, viewWeek);
                   const range = getCourseTimeRange(course, settings);
                   const top = (course.startPeriod - 1) * ROW_H + 2;
@@ -660,6 +618,8 @@ export function TimetableView({
                   const height = span * ROW_H - 4;
                   const widthPct = 100 / colCount;
                   const leftPct = colIndex * widthPct;
+                  const courseInfo = [course.name, formatCourseWeeksLabel(course), `${range.start}-${range.end}`,
+                    course.location, course.teacher].filter(Boolean).join(' · ');
 
                   return (
                     <button
@@ -677,17 +637,9 @@ export function TimetableView({
                         borderLeftColor: course.color,
                         ['--card-accent' as string]: course.color,
                       }}
-                      title={`${course.name} · ${formatCourseWeeksLabel(course)} · ${range.start}-${range.end}${
-                        course.location ? ' · ' + course.location : ''
-                      }${course.teacher ? ' · ' + course.teacher : ''}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (editMode) {
-                          setCourseModal({ open: true, editing: course });
-                        } else {
-                          setPreviewCourse(course);
-                        }
-                      }}
+                      title={courseInfo}
+                      aria-label={courseInfo}
+                      onClick={() => openCourse(course)}
                     >
                       <div className="tt-course-title">{course.name}</div>
                       {(isBigSlotSchedule || span >= 2 || course.startTime) && colCount === 1 && (
@@ -711,7 +663,24 @@ export function TimetableView({
         </div>
       </div>
 
-      {/* Enlarged Read-Only Course Preview Modal */}
+      {group && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tt-group-heading"
+          onClick={() => setGroup(null)}>
+          <div className="modal-card tt-group-picker" onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="modal-title" id="tt-group-heading">
+                {WEEKDAY_NAMES_MON[group.courses[0].dayOfWeek - 1]} · 第 {group.startPeriod}
+                {group.startPeriod !== group.endPeriod && `–${group.endPeriod}`} 节
+              </h3>
+              <button type="button" autoFocus className="icon-btn" aria-label="关闭" onClick={() => setGroup(null)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-body">{group.courses.map(renderCourse)}</div>
+          </div>
+        </div>
+      )}
+
       {previewCourse && (
         <CoursePreviewModal
           course={previewCourse}
@@ -853,7 +822,7 @@ function TimetableSettingsModal({
     <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
       <div className="modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3 className="modal-title">学期与动态作息时间设置</h3>
+          <h3 className="modal-title">学期与作息</h3>
           <button type="button" className="icon-btn icon-btn-sm" onClick={onClose} aria-label="关闭">
             <X size={18} />
           </button>
@@ -887,9 +856,9 @@ function TimetableSettingsModal({
 
           <div className="detail-field">
             <label className="detail-label" htmlFor="sem-start">
-              第 1 周开学日期（任选该周一天自动对齐周一，或直接按「今天第几周」反推）
+              第 1 周（自动对齐周一）
             </label>
-            <div className="detail-row-inputs">
+            <div className="detail-row-inputs semester-start">
               <input
                 id="sem-start"
                 type="date"
@@ -899,7 +868,7 @@ function TimetableSettingsModal({
                   if (e.target.value) setSemesterStartDate(e.target.value);
                 }}
               />
-              <div className="week-stepper-row compact">
+              <div className="week-stepper-row compact" role="group" aria-label="当前周">
                 <button
                   type="button"
                   className="icon-btn icon-btn-sm week-stepper-btn"
@@ -909,11 +878,7 @@ function TimetableSettingsModal({
                   <Minus size={14} />
                 </button>
                 <span className="week-stepper-compact-label">
-                  今天第{' '}
-                  <strong>
-                    {previewTodayWeek >= 1 ? previewTodayWeek : '未开学'}
-                  </strong>{' '}
-                  {previewTodayWeek >= 1 ? '周' : ''}
+                  {previewTodayWeek >= 1 ? <>第 <strong>{previewTodayWeek}</strong> 周</> : '未开学'}
                 </span>
                 <button
                   type="button"
@@ -926,21 +891,20 @@ function TimetableSettingsModal({
               </div>
             </div>
             <span className="fw-hint">
-              第 1 周范围：<strong>{week1Range.monday}</strong>（周一）~{' '}
-              <strong>{week1Range.sunday}</strong>（周日）
+              {week1Range.monday} 至 {week1Range.sunday.slice(5)}
               {' · '}
               <button
                 type="button"
                 className="agenda-week-link"
                 onClick={() => setSemesterStartDate(normalizeToMondayYMD(todayYmd))}
               >
-                将本周设为第 1 周
+                本周设为第 1 周
               </button>
             </span>
           </div>
 
           <div className="detail-field">
-            <span className="detail-label">常见高校作息一键套用（大节制 / 小节制）</span>
+            <span className="detail-label">作息模板</span>
             <div className="quick-chips">
               {SCHEDULE_PRESETS.map((preset) => (
                 <button
@@ -958,11 +922,11 @@ function TimetableSettingsModal({
 
           <div className="detail-field">
             <div className="detail-label" style={{ justifyContent: 'space-between' }}>
-              <span>每节课起止时间（当前共 {periods.length} 节，可自由增删）</span>
+              <span>节次（{periods.length}）</span>
               <button
                 type="button"
                 className="btn-text"
-                style={{ height: 24, padding: '0 8px', fontSize: 12, color: 'var(--primary)' }}
+                style={{ color: 'var(--primary)' }}
                 onClick={addPeriodRow}
                 disabled={periods.length >= 14}
               >
@@ -973,11 +937,11 @@ function TimetableSettingsModal({
             <div className="period-editor-grid">
               {periods.map((p, idx) => (
                 <div key={p.period} className="period-editor-row">
-                  <span className="period-editor-label">第 {p.period} 节</span>
+                  <span className="period-editor-label">{p.period}</span>
                   <input
                     type="time"
                     className="field-control"
-                    style={{ height: 30 }}
+                    aria-label={`第 ${p.period} 节开始时间`}
                     value={p.start}
                     onChange={(e) => updatePeriod(idx, 'start', e.target.value)}
                   />
@@ -985,7 +949,7 @@ function TimetableSettingsModal({
                   <input
                     type="time"
                     className="field-control"
-                    style={{ height: 30 }}
+                    aria-label={`第 ${p.period} 节结束时间`}
                     value={p.end}
                     onChange={(e) => updatePeriod(idx, 'end', e.target.value)}
                   />
@@ -993,7 +957,6 @@ function TimetableSettingsModal({
                     <button
                       type="button"
                       className="icon-btn icon-btn-sm"
-                      style={{ width: 24, height: 24 }}
                       onClick={() => removePeriodRow(idx)}
                       aria-label={`删除第${p.period}节`}
                     >
@@ -1014,7 +977,7 @@ function TimetableSettingsModal({
             onClick={onOpenDedupe}
           >
             <Sparkles size={13} />
-            AI 检查课表重复{duplicateCount > 0 ? ` (${duplicateCount} 组)` : ''}
+            课程去重{duplicateCount > 0 ? ` (${duplicateCount} 组)` : ''}
           </button>
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" className="btn-text" onClick={onClose}>取消</button>
@@ -1030,7 +993,7 @@ function TimetableSettingsModal({
                 })
               }
             >
-              保存设置
+              保存
             </button>
           </div>
         </div>

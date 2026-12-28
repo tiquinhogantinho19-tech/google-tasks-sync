@@ -124,7 +124,7 @@ a {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 16px 0 12px;
+  padding: 0 22px 0 12px;
   background: var(--bg-shell);
   z-index: 20;
   user-select: none;
@@ -280,41 +280,8 @@ a {
   box-shadow: 0 0 0 1px var(--border-strong);
 }
 
-.sync-pill.synced {
-  color: var(--success);
-  box-shadow: none;
-  background: var(--success-bg);
-}
-
-.sync-pill.error {
-  color: var(--danger);
-  box-shadow: none;
-  background: var(--danger-bg);
-}
-
-.sync-pill.syncing {
-  color: var(--primary);
-  box-shadow: none;
-  background: var(--primary-tint);
-}
-
-.sync-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-muted);
-}
-.sync-pill.synced .sync-dot {
-  background: var(--success);
-}
-.sync-pill.error .sync-dot {
-  background: var(--danger);
-}
-.sync-pill.syncing .sync-dot {
-  background: var(--primary);
-}
-
 .avatar-btn {
+  position: relative;
   width: 36px;
   height: 36px;
   border-radius: 50%;
@@ -351,7 +318,7 @@ a {
   min-width: var(--sidebar-width);
   display: flex;
   flex-direction: column;
-  padding: 6px 12px 12px 12px;
+  padding: 14px 8px 12px 14px;
   overflow-y: auto;
   transition: width 0.2s ease, min-width 0.2s ease, padding 0.2s ease, opacity 0.2s ease;
   user-select: none;
@@ -365,36 +332,6 @@ a {
   opacity: 0;
   overflow: hidden;
   pointer-events: none;
-}
-
-.compose-btn {
-  height: 52px;
-  padding: 0 22px 0 18px;
-  margin-bottom: 14px;
-  align-self: flex-start;
-  border-radius: var(--radius-lg);
-  background: var(--fab-bg);
-  color: var(--fab-text);
-  box-shadow: var(--shadow-fab);
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 14.5px;
-  font-weight: 500;
-  transition: background 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
-}
-
-.compose-btn:hover {
-  background: var(--fab-hover);
-  box-shadow: var(--shadow-fab-hover);
-}
-
-.compose-btn:active {
-  transform: scale(0.98);
-}
-
-.compose-plus {
-  color: var(--primary);
 }
 
 .nav-section {
@@ -531,30 +468,6 @@ a {
   flex-shrink: 0;
 }
 
-.view-title-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.view-title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.view-title {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 400;
-  letter-spacing: -0.015em;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .view-subtitle {
   font-size: 12.5px;
   color: var(--text-muted);
@@ -565,164 +478,6 @@ a {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-}
-
-.sort-select {
-  height: 32px;
-  padding: 0 28px 0 12px;
-  border-radius: var(--radius-pill);
-  border: 1px solid transparent;
-  background-color: var(--bg-chip);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235f6368' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-  background-size: 12px 12px;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  outline: none;
-  cursor: pointer;
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  appearance: none;
-  transition: background-color 0.14s ease;
-}
-.sort-select:hover {
-  background-color: var(--bg-chip-hover);
-}
-[data-theme='dark'] .sort-select {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23c4c7c5' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-}
-
-/* Scrollable task area */
-.task-scroll {
-  flex: 1;
-  overflow-y: auto;
-  padding: 16px 28px 36px 28px;
-}
-
-.task-container {
-  max-width: 780px;
-  margin: 0 auto;
-  width: 100%;
-}
-
-/* Pure factual strip for today's unfinished classes (zero AI preachiness) */
-.today-classes-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 6px 4px 12px 4px;
-  margin-bottom: 4px;
-}
-
-.today-classes-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.today-course-time {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-secondary);
-}
-
-/* ==========================================================================
-   Inline Quick Add Bar (Authentic Google Tasks Minimal Style)
-   ========================================================================== */
-.quick-add {
-  border-radius: var(--radius-md);
-  border: 1px solid transparent;
-  background: transparent;
-  margin-bottom: 12px;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
-}
-
-.quick-add.expanded {
-  border-color: var(--primary-soft);
-  background: var(--bg-surface);
-  box-shadow: 0 2px 12px rgba(11, 87, 208, 0.08), 0 0 0 1px var(--primary-soft);
-  margin-bottom: 18px;
-}
-
-.quick-add-collapsed {
-  width: 100%;
-  height: 44px;
-  padding: 0 14px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--primary);
-  font-size: 14px;
-  font-weight: 500;
-  text-align: left;
-  border-radius: var(--radius-md);
-  background: var(--bg-shell);
-  transition: background 0.15s ease;
-}
-.quick-add-collapsed:hover {
-  background: var(--bg-surface-hover);
-}
-
-.quick-add-collapsed-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.quick-add-kbd {
-  font-size: 11px;
-  font-weight: 500;
-  padding: 1px 6px;
-  border-radius: 5px;
-  color: var(--text-muted);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  opacity: 0.72;
-}
-
-.quick-add-body {
-  padding: 12px 14px 10px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.quick-add-input {
-  width: 100%;
-  border: none;
-  outline: none;
-  background: transparent;
-  font-size: 15px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-.quick-add-input::placeholder {
-  color: var(--text-muted);
-  font-weight: 400;
-}
-
-.quick-add-notes {
-  width: 100%;
-  border: none;
-  outline: none;
-  background: transparent;
-  font-size: 13px;
-  color: var(--text-secondary);
-  resize: none;
-}
-
-.quick-add-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-light);
 }
 
 .quick-chips {
@@ -840,42 +595,11 @@ a {
 /* ==========================================================================
    Task Groups & Task Rows
    ========================================================================== */
-.task-group {
-  margin-bottom: 18px;
-}
-
-.task-group-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 8px 6px 4px;
-  margin-bottom: 4px;
-}
-
-.task-group-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.task-group-title.overdue {
-  color: var(--danger);
-}
-
-.task-group-count {
-  font-weight: 500;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .task-row {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 11px 12px 11px 6px;
+  padding: 14px 0;
   border-radius: var(--radius-md);
   border: 1px solid transparent;
   transition: background 0.14s ease, border-color 0.14s ease, opacity 0.18s ease;
@@ -887,8 +611,8 @@ a {
   content: '';
   position: absolute;
   top: 0;
-  left: 44px;
-  right: 12px;
+  left: 32px;
+  right: 0;
   height: 1px;
   background: var(--border-light);
   pointer-events: none;
@@ -919,6 +643,8 @@ a {
 }
 
 .drag-grip {
+  position: absolute;
+  left: -18px;
   width: 16px;
   height: 22px;
   display: grid;
@@ -973,8 +699,8 @@ a {
 }
 
 .task-title {
-  font-size: 14.5px;
-  line-height: 1.45;
+  font-size: 15px;
+  line-height: 1.5;
   color: var(--text-primary);
   word-break: break-word;
 }
@@ -1227,11 +953,12 @@ a {
 
 .detail-row-inputs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
 }
 
 .field-control {
+  min-width: 0;
   height: 36px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
@@ -1294,181 +1021,6 @@ a {
   font-size: 12px;
   color: var(--text-muted);
   flex-shrink: 0;
-}
-
-/* ==========================================================================
-   Google Calendar View (Minimal Monthly Grid + Day Agenda)
-   ========================================================================== */
-.calendar-layout {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(256px, 24vw, 310px);
-  overflow: hidden;
-}
-
-.calendar-main {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  border-right: 1px solid var(--border-light);
-  padding: 12px 16px 16px 16px;
-  overflow: hidden;
-}
-
-.calendar-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-shrink: 0;
-  min-width: 0;
-  margin-bottom: 10px;
-  gap: 10px;
-}
-
-.calendar-nav {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.calendar-month-label {
-  font-size: 17px;
-  font-weight: 500;
-  margin-left: 6px;
-  color: var(--text-primary);
-  white-space: nowrap;
-}
-
-.calendar-weekdays {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  flex-shrink: 0;
-  text-align: center;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  padding-bottom: 6px;
-}
-
-.calendar-grid {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  grid-template-rows: repeat(6, minmax(106px, 1fr));
-  border-top: 1px solid var(--border-light);
-  border-left: 1px solid var(--border-light);
-  border-radius: var(--radius-sm);
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior: contain;
-}
-
-.calendar-cell {
-  border-right: 1px solid var(--border-light);
-  border-bottom: 1px solid var(--border-light);
-  padding: 4px 5px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  cursor: pointer;
-  overflow: hidden;
-  transition: background 0.12s ease;
-  min-width: 0;
-  min-height: 106px;
-}
-
-.calendar-cell:hover {
-  background: var(--bg-surface-hover);
-}
-
-.calendar-cell.selected {
-  background: var(--primary-tint);
-}
-
-.calendar-cell.other-month {
-  opacity: 0.45;
-}
-
-.calendar-day-num {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-  margin: 0 auto 2px auto;
-  flex-shrink: 0;
-}
-
-.calendar-day-num.today {
-  background: var(--primary);
-  color: var(--on-primary);
-  font-weight: 600;
-}
-
-.cal-pill {
-  flex-shrink: 0;
-  max-width: 100%;
-  font-size: 11px;
-  line-height: 16px;
-  padding: 1px 6px;
-  border-radius: 5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: #ffffff;
-  font-weight: 500;
-}
-
-.cal-pill.completed {
-  opacity: 0.45;
-  text-decoration: line-through;
-}
-
-.cal-more {
-  flex-shrink: 0;
-  font-size: 11px;
-  line-height: 14px;
-  color: var(--text-muted);
-  padding-left: 3px;
-}
-
-.cal-dots-mobile {
-  display: none;
-}
-
-.calendar-agenda {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  padding: 16px;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.agenda-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.agenda-date-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-primary);
 }
 
 /* ==========================================================================
@@ -1735,8 +1287,6 @@ a {
    Mobile Navigation, FAB & Bottom Sheet (Hidden on Desktop)
    ========================================================================== */
 .mobile-nav-wrap,
-.mobile-nav,
-.mobile-fab,
 .mobile-ai-fab,
 .mobile-drawer-backdrop,
 .mobile-search-btn,
@@ -1761,10 +1311,6 @@ a {
   :root {
     --sidebar-width: 224px;
   }
-
-  .calendar-main {
-    padding: 10px 12px 12px 12px;
-  }
 }
 
 @media (max-width: 1120px) {
@@ -1779,46 +1325,14 @@ a {
     z-index: 80;
     box-shadow: var(--shadow-modal);
   }
-
-  .calendar-layout {
-    display: flex;
-    flex-direction: column;
-    overflow-y: auto;
-    overflow-x: hidden;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .calendar-main {
-    flex: 0 0 auto;
-    height: auto;
-    border-right: none;
-    border-bottom: 1px solid var(--border-light);
-    overflow: visible;
-  }
-
-  .calendar-grid {
-    flex: none;
-    height: auto;
-    overflow: visible;
-    grid-template-rows: repeat(6, minmax(96px, auto));
-  }
-
-  .calendar-cell {
-    min-height: 96px;
-  }
-
-  .calendar-agenda {
-    flex: 0 0 auto;
-    height: auto;
-    overflow: visible;
-  }
 }
 
 @media (max-width: 768px) {
   .topbar {
-    height: 52px;
-    min-height: 52px;
-    padding: 0 8px 0 4px;
+    height: 54px;
+    min-height: 54px;
+    padding: 0 16px 0 8px;
+    background: var(--bg-surface);
     gap: 4px;
   }
 
@@ -1852,20 +1366,15 @@ a {
   }
 
   .topbar .icon-btn {
-    width: 34px;
-    height: 34px;
-  }
-
-  .topbar .sync-status-dot {
-    right: 5px;
-    bottom: 5px;
+    width: 40px;
+    height: 40px;
   }
 
   .topbar .avatar-btn {
     width: 30px;
     height: 30px;
     font-size: 13px;
-    margin-left: 2px;
+    margin-left: 8px;
     flex-shrink: 0;
   }
 
@@ -1954,7 +1463,8 @@ a {
   .sidebar-mobile-header {
     display: flex;
     align-items: center;
-    padding: 4px 12px 12px 12px;
+    justify-content: space-between;
+    padding: 4px 12px 12px;
   }
 
   .sidebar-mobile-title {
@@ -1984,148 +1494,12 @@ a {
     flex-wrap: wrap;
   }
 
-  .view-title {
-    font-size: 19px;
-  }
-
-  .sort-select {
-    height: 30px;
-    padding: 0 24px 0 10px;
-    font-size: 12px;
-  }
-
-  .task-scroll {
-    padding: 10px 10px 108px 10px;
-  }
-
-  .desktop-quick-add {
-    display: none;
-  }
-
   .drag-grip {
     display: none;
   }
 
-  .task-row {
-    padding: 11px 10px;
-  }
-
   .star-btn {
     opacity: 0.72;
-  }
-
-  .calendar-main {
-    padding: 10px 10px 12px 10px;
-  }
-
-  .calendar-month-label {
-    font-size: 15.5px;
-    margin-left: 2px;
-  }
-
-  .calendar-grid {
-    flex: none;
-    height: auto;
-    overflow: visible;
-    grid-template-rows: repeat(6, minmax(52px, auto));
-  }
-
-  .calendar-cell {
-    min-height: 52px;
-    padding: 4px 2px;
-    align-items: center;
-    justify-content: flex-start;
-  }
-
-  .calendar-agenda {
-    padding: 14px 14px 108px 14px;
-  }
-
-  .cal-pill,
-  .cal-course-pill,
-  .cal-more {
-    display: none;
-  }
-
-  .cal-dots-mobile {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-    margin-top: 2px;
-    flex-wrap: wrap;
-  }
-
-  .cal-dot {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-  }
-
-  /* Material 3 Bottom Navigation Bar */
-  .mobile-nav {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom));
-    padding-bottom: env(safe-area-inset-bottom);
-    background: var(--bg-shell);
-    border-top: 1px solid var(--border-subtle);
-    z-index: 35;
-  }
-
-  .mobile-nav-btn {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-    color: var(--text-secondary);
-    font-size: 11.5px;
-    font-weight: 500;
-  }
-
-  .mobile-nav-pill {
-    width: 56px;
-    height: 30px;
-    border-radius: var(--radius-pill);
-    display: grid;
-    place-items: center;
-    transition: background 0.16s ease, color 0.16s ease;
-  }
-
-  .mobile-nav-btn.active {
-    color: var(--text-primary);
-    font-weight: 600;
-  }
-
-  .mobile-nav-btn.active .mobile-nav-pill {
-    background: var(--nav-active-bg);
-    color: var(--nav-active-text);
-  }
-
-  /* Material 3 Floating Action Button */
-  .mobile-fab {
-    display: grid;
-    place-items: center;
-    position: fixed;
-    right: 14px;
-    bottom: calc(var(--mobile-nav-height) + 14px + env(safe-area-inset-bottom));
-    width: 50px;
-    height: 50px;
-    border-radius: 15px;
-    background: var(--mobile-fab-bg);
-    color: var(--mobile-fab-text);
-    box-shadow: var(--shadow-fab-hover);
-    z-index: 40;
-    transition: transform 0.14s ease;
-  }
-
-  .mobile-fab:active {
-    transform: scale(0.94);
   }
 
   .modal-backdrop {
@@ -2142,75 +1516,6 @@ a {
 
   .modal-footer {
     padding: 10px 16px 14px 16px;
-  }
-
-  .upcoming-day-block {
-    flex-direction: column;
-    gap: 2px;
-    padding: 6px 0;
-  }
-
-  .upcoming-day-block .upcoming-date-col {
-    width: auto;
-    padding: 2px 6px 2px 6px;
-    font-size: 12px;
-    font-weight: 600;
-  }
-
-  .upcoming-day-items {
-    width: 100%;
-  }
-
-  .upcoming-preview-row {
-    gap: 8px;
-    padding: 8px 6px;
-  }
-
-  .upcoming-course-row {
-    align-items: flex-start;
-  }
-
-  .upcoming-course-row .upcoming-course-dot {
-    margin-top: 6px;
-  }
-
-  .upcoming-course-body {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-  }
-
-  .upcoming-course-body .upcoming-row-title {
-    flex: none;
-    width: 100%;
-  }
-
-  .upcoming-course-body .upcoming-course-loc {
-    max-width: 100%;
-    width: 100%;
-    font-size: 11.5px;
-  }
-
-  .upcoming-row-meta {
-    gap: 4px;
-    padding-top: 1px;
-  }
-
-  .upcoming-row-time {
-    font-size: 11.5px;
-  }
-
-  .tt-week-heading {
-    font-size: 14.5px;
-    padding: 3px 6px;
-    margin-left: 0;
-    gap: 4px;
-    white-space: nowrap;
-  }
-
-  .timetable-header .view-actions,
-  .calendar-toolbar-actions {
-    margin-left: auto;
   }
 
   .g-menu {
@@ -2457,24 +1762,6 @@ a {
   overscroll-behavior: contain;
 }
 
-.ai-mode-badge {
-  font-size: 11px;
-  font-weight: 500;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-chip);
-  color: var(--text-secondary);
-  max-width: 150px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ai-mode-badge.ready {
-  background: var(--primary-tint);
-  color: var(--primary);
-}
-
 .ai-chat-scroll {
   flex: 1 1 0%;
   min-height: 0;
@@ -2485,12 +1772,6 @@ a {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-.ai-quick-prompts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .ai-chat-list {
@@ -2532,8 +1813,11 @@ a {
 
 .ai-chat-input-bar {
   flex-shrink: 0;
-  padding: 10px 14px calc(12px + env(safe-area-inset-bottom)) 14px;
-  border-top: 1px solid var(--border-light);
+  margin: 10px 16px calc(16px + env(safe-area-inset-bottom));
+  padding: 6px 8px;
+  border-radius: 30px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-shell);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2549,80 +1833,6 @@ a {
 }
 
 /* ==========================================================================
-   Calendar + Course Fusion Styles
-   ========================================================================== */
-.cal-course-pill {
-  flex-shrink: 0;
-  max-width: 100%;
-  font-size: 11px;
-  line-height: 16px;
-  padding: 1px 6px;
-  border-radius: 5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  background: var(--primary-tint);
-  background: color-mix(in srgb, var(--card-accent, var(--primary)) 12%, var(--bg-surface));
-  color: var(--text-primary);
-  border-left: 3px solid var(--card-accent, var(--primary));
-  font-weight: 500;
-}
-
-.agenda-section {
-  margin-bottom: 14px;
-}
-
-.agenda-section-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  margin-bottom: 8px;
-}
-
-.agenda-course-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.agenda-course-card {
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-shell);
-  border: 1px solid var(--border-light);
-  border-left: 3.5px solid var(--primary);
-  cursor: pointer;
-  transition: background 0.14s ease;
-}
-.agenda-course-card:hover {
-  background: var(--bg-surface-hover);
-}
-
-.agenda-course-name {
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.agenda-course-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 3px;
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-.agenda-course-meta span {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-/* ==========================================================================
    Timetable Weekly Grid (Google Calendar Minimalist Style)
    ========================================================================== */
 .timetable-root {
@@ -2631,11 +1841,6 @@ a {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.timetable-header {
-  flex-wrap: wrap;
-  row-gap: 10px;
 }
 
 .week-switcher {
@@ -2664,15 +1869,6 @@ a {
   background: var(--bg-surface-hover);
 }
 
-.week-now-tag {
-  font-size: 10.5px;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--primary-tint);
-  color: var(--primary);
-  font-weight: 600;
-}
-
 .tt-grid-scroll {
   flex: 1;
   min-height: 0;
@@ -2682,9 +1878,8 @@ a {
 
 .tt-grid-head {
   display: grid;
-  grid-template-columns: 58px repeat(7, minmax(96px, 1fr));
+  grid-template-columns: 58px repeat(7, minmax(0, 1fr));
   width: 100%;
-  min-width: 730px;
   position: sticky;
   top: 0;
   z-index: 5;
@@ -2728,9 +1923,8 @@ a {
 
 .tt-grid-body {
   display: grid;
-  grid-template-columns: 58px repeat(7, minmax(96px, 1fr));
+  grid-template-columns: 58px repeat(7, minmax(0, 1fr));
   width: 100%;
-  min-width: 730px;
   position: relative;
 }
 
@@ -2849,25 +2043,31 @@ a {
 /* Import & Period Settings Helpers */
 .period-editor-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px 12px;
-  max-height: 220px;
-  overflow-y: auto;
-  padding-right: 4px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
 }
-
 .period-editor-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto minmax(0, 1fr) 30px;
+  gap: 7px;
   align-items: center;
-  gap: 5px;
 }
-
 .period-editor-label {
-  font-size: 12px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
   color: var(--text-secondary);
-  min-width: 44px;
 }
-
+.period-editor-row input { min-width: 0; }
+@media (max-width: 420px) {
+  .period-editor-row {
+    grid-template-columns: 18px minmax(0, 1fr) auto minmax(0, 1fr) 30px;
+    gap: 4px;
+  }
+  .period-editor-row input { font-size: 12px; padding-inline: 3px; }
+  .semester-start { grid-template-columns: minmax(0, 1fr) 126px; }
+  .semester-start input { padding-inline: 5px; }
+}
 .import-preview-list {
   display: flex;
   flex-direction: column;
@@ -2922,77 +2122,19 @@ a {
   object-fit: contain;
 }
 
-/* Mobile Timetable Day Picker & Cards */
-.tt-mobile-bar,
-.tt-mobile-list,
-.tt-mode-toggle-btn,
-.tt-head-mobile-label,
-.tt-more-alert-dot {
+/* Mobile timetable grid */
+.tt-head-mobile-label {
   display: none;
 }
 
-.tt-more-btn {
-  position: relative;
-}
-
 @media (max-width: 768px) {
-  .timetable-header {
-    flex-wrap: nowrap;
-    padding: 8px 10px;
-    gap: 6px;
-  }
 
-  .timetable-header .calendar-nav {
-    gap: 1px;
-    min-width: 0;
-  }
-
-  .tt-today-chip {
-    height: 28px !important;
-    padding: 0 8px !important;
-    font-size: 12px !important;
-    margin-right: 2px;
-  }
-
-  .tt-today-chip.is-current-week {
-    display: none;
-  }
-
-  .tt-desktop-only-btn,
-  .tt-add-course-label,
   .tt-head-desktop-label {
     display: none;
   }
 
   .tt-head-mobile-label {
     display: inline;
-  }
-
-  .tt-mode-toggle-btn {
-    display: inline-flex;
-    height: 28px !important;
-    padding: 0 9px !important;
-    font-size: 12px !important;
-  }
-
-  .tt-add-course-btn {
-    width: 30px;
-    height: 30px !important;
-    padding: 0 !important;
-    border-radius: 50% !important;
-    justify-content: center;
-  }
-
-  .tt-more-alert-dot {
-    display: block;
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--warning);
-    border: 1.5px solid var(--bg-surface);
   }
 
   /* Full-Screen 7-Day Mobile Timetable Grid (Zero Horizontal Scroll) */
@@ -3090,123 +2232,16 @@ a {
     padding: 0 3px;
   }
 
-  .tt-mobile-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border-light);
-  }
-
-  .tt-mobile-days {
-    display: grid;
-    grid-template-columns: repeat(7, 1fr);
-    gap: 4px;
-    flex: 1;
-  }
-
-  .tt-mobile-day-btn {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 5px 2px;
-    border-radius: 10px;
-    gap: 1px;
-    color: var(--text-secondary);
-    position: relative;
-  }
-
-  .tt-mobile-day-btn.active {
-    background: var(--nav-active-bg);
-    color: var(--nav-active-text);
-  }
-
-  .tt-mobile-day-btn.today:not(.active) {
-    color: var(--primary);
-    font-weight: 600;
-  }
-
-  .tt-mobile-wd {
-    font-size: 11px;
-  }
-
-  .tt-mobile-date {
-    font-size: 13px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .tt-mobile-dot {
-    width: 4px;
-    height: 4px;
-    border-radius: 50%;
-    background: currentColor;
-  }
-
-  .tt-mobile-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    flex: 1;
-    overflow-y: auto;
-    padding: 12px 14px 96px 14px;
-  }
-
-  .tt-mobile-card {
-    padding: 12px 14px;
-    border-radius: var(--radius-md);
-    background: var(--bg-shell);
-    border: 1px solid var(--border-light);
-    border-left: 4px solid var(--primary);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .tt-mobile-card.inactive {
-    opacity: 0.45;
-  }
-
-  .tt-mobile-card-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .tt-mobile-course-name {
-    font-size: 15px;
-    font-weight: 600;
-  }
-
-  .tt-mobile-card-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    font-size: 12.5px;
-    color: var(--text-secondary);
-  }
-  .tt-mobile-card-meta span {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-
   .hide-on-mobile {
     display: none;
   }
 
-  .period-editor-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* Dynamic Timetable & AI Model Selector Polish */
 .ai-header-model-select {
   height: 26px;
-  max-width: 175px;
+  max-width: 165px;
   padding: 0 22px 0 9px;
   border-radius: var(--radius-pill);
   border: 1px solid transparent;
@@ -3250,6 +2285,15 @@ a {
 }
 
 /* Exam Import Modal */
+.exam-start {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.exam-start span { margin-left: auto; color: var(--primary); }
 .exam-filter-row {
   display: flex;
   align-items: center;
@@ -3380,92 +2424,10 @@ a {
 }
 
 /* ==========================================================================
-   First Week Alignment (Calendar Badges, Agenda Quick Set & Modal)
+   First week settings
    ========================================================================== */
 .first-week-backdrop {
   z-index: 120;
-}
-
-.calendar-toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.calendar-cell-top {
-  width: 100%;
-  flex-shrink: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: center;
-  gap: 2px;
-  margin-bottom: 1px;
-}
-
-.calendar-cell-top .calendar-day-num {
-  margin: 0;
-  grid-column: 2;
-}
-
-.cal-week-spacer {
-  grid-column: 1;
-}
-
-.cal-week-badge {
-  grid-column: 1;
-  justify-self: start;
-  font-size: 10px;
-  line-height: 1.25;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--bg-chip);
-  color: var(--text-muted);
-  font-weight: 600;
-  white-space: nowrap;
-  letter-spacing: -0.01em;
-}
-
-.cal-week-badge.first-week {
-  background: var(--primary-tint);
-  color: var(--primary);
-}
-
-.cal-week-short {
-  display: none;
-}
-
-.agenda-week-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 6px;
-  flex-wrap: wrap;
-}
-
-.agenda-week-pill {
-  height: 24px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  font-size: 11.5px;
-  font-weight: 500;
-  background: var(--bg-chip);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-subtle);
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-
-.agenda-week-pill:hover {
-  background: var(--primary-tint);
-  color: var(--primary);
-  border-color: transparent;
-}
-
-.agenda-week-pill.is-first {
-  background: var(--primary-tint);
-  color: var(--primary);
-  border-color: transparent;
 }
 
 .agenda-week-link {
@@ -3491,7 +2453,8 @@ a {
 }
 
 .week-stepper-row.compact {
-  padding: 4px 8px;
+  padding: 2px 4px;
+  gap: 3px;
   height: 36px;
 }
 
@@ -3585,38 +2548,6 @@ a {
   color: var(--primary);
 }
 
-@media (max-width: 1280px) {
-  .cal-week-full {
-    display: none;
-  }
-
-  .cal-week-short {
-    display: inline;
-  }
-}
-
-@media (max-width: 768px) {
-  .calendar-toolbar {
-    flex-wrap: wrap;
-  }
-
-  .calendar-cell-top {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 1px;
-  }
-
-  .cal-week-spacer {
-    display: none;
-  }
-
-  .cal-week-badge {
-    font-size: 9px;
-    padding: 0 4px;
-  }
-}
-
 /* ==========================================================================
    Smart Schedule Query Modal (Multi-table College & Lab Schedule Viewer)
    ========================================================================== */
@@ -3684,11 +2615,15 @@ a {
 .sq-query-box {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border-radius: var(--radius-lg);
-  background: var(--bg-shell);
-  border: 1px solid var(--border-subtle);
+  gap: 12px;
+}
+.sq-source-hint { font-size: 13px; color: var(--text-muted); margin: 12px 0 0; }
+.sq-query-box .import-actions { flex-direction: row-reverse; }
+.sq-query-sub-row .sq-sub-input { min-width: min(128px, 100%); height: 36px; }
+.sq-query-sub-row .sq-week-select { width: 108px; height: 36px; }
+.sq-footer .view-actions { margin-left: auto; }
+@media (max-width: 360px) {
+  .sq-upload-bar .chip-btn { padding: 0 7px; gap: 4px; }
 }
 
 .sq-query-main-row {
@@ -4220,22 +3155,6 @@ a {
 /* ==========================================================================
    AI One-Click Course Deduplication Modal
    ========================================================================== */
-.dedupe-trigger-btn {
-  background: rgba(227, 116, 0, 0.14) !important;
-  color: #c25e00 !important;
-  border-color: rgba(227, 116, 0, 0.32) !important;
-  font-weight: 600;
-}
-
-.dedupe-trigger-btn:hover {
-  background: rgba(227, 116, 0, 0.22) !important;
-}
-
-[data-theme='dark'] .dedupe-trigger-btn {
-  background: rgba(253, 214, 99, 0.18) !important;
-  color: #fdd663 !important;
-  border-color: rgba(253, 214, 99, 0.35) !important;
-}
 
 .dedupe-modal {
   max-width: 740px;
@@ -4375,8 +3294,14 @@ a {
   gap: 8px;
 }
 
+.course-time summary span { font-size: 13px; color: var(--text-secondary); }
+.course-time .btn-text { margin-top: 8px; color: var(--primary); }
+.course-edit-footer .view-actions { margin-left: auto; }
+.course-delete-actions .btn-text { padding-inline: 6px; }
 .course-delete-actions {
   display: flex;
+  width: 100%;
+  justify-content: space-between;
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
@@ -4991,56 +3916,8 @@ a {
 }
 
 /* ==========================================================================
-   Google Material 3 Popover Menus, Unified "+ 创建", TopBar Sync & Gemini UI
+   Menus & Gemini UI
    ========================================================================== */
-.sync-icon-btn {
-  position: relative;
-}
-
-.sync-status-dot {
-  position: absolute;
-  right: 7px;
-  bottom: 7px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-muted);
-  border: 1.5px solid var(--bg-shell);
-}
-
-.sync-icon-btn.synced .sync-status-dot {
-  background: var(--success);
-}
-
-.sync-icon-btn.syncing .sync-status-dot {
-  background: var(--primary);
-}
-
-.sync-icon-btn.error .sync-status-dot {
-  background: var(--danger);
-}
-
-.compose-wrap {
-  position: relative;
-  margin-bottom: 14px;
-  align-self: flex-start;
-}
-
-.compose-wrap .compose-btn {
-  margin-bottom: 0;
-  padding: 0 18px 0 16px;
-  gap: 10px;
-}
-
-.compose-caret {
-  color: var(--text-muted);
-  transition: transform 0.16s ease;
-}
-
-.compose-btn.open .compose-caret {
-  transform: rotate(180deg);
-}
-
 .g-menu-wrap {
   position: relative;
   display: inline-flex;
@@ -5056,6 +3933,10 @@ a {
   top: calc(100% + 6px);
   left: 0;
   min-width: 216px;
+  max-height: min(460px, 60vh);
+  max-height: min(460px, 60dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
@@ -5075,7 +3956,8 @@ a {
 
 .g-menu-item {
   width: 100%;
-  height: 36px;
+  min-height: 38px;
+  flex-shrink: 0;
   padding: 0 10px;
   border-radius: var(--radius-sm);
   display: flex;
@@ -5138,131 +4020,65 @@ a {
   margin: 4px 6px;
 }
 
-.tt-week-heading {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: 4px;
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
-  font-size: 17px;
-  font-weight: 500;
-  color: var(--text-primary);
-  transition: background 0.14s ease;
-}
-
-.tt-week-heading:hover {
-  background: var(--bg-surface-hover);
-}
-
-.agenda-week-inline-btn {
-  font-size: inherit;
-  color: var(--primary);
-  font-weight: 500;
-  padding: 1px 4px;
-  margin-left: -4px;
-  border-radius: 4px;
-}
-
-.agenda-week-inline-btn:hover {
-  background: var(--primary-tint);
-}
-
-/* Google Gemini-style Empty Welcome in AI Side Panel */
-.ai-gemini-empty {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  padding: 20px 4px 8px 4px;
-}
-
-.ai-gemini-hero {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 0 4px;
-}
-
-.ai-gemini-orb {
-  width: 38px;
-  height: 38px;
-  border-radius: 12px;
-  background: var(--primary-tint);
-  color: var(--primary);
-  display: grid;
-  place-items: center;
-  margin-bottom: 4px;
-}
-
-.ai-gemini-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 500;
-  color: var(--text-primary);
-  letter-spacing: -0.01em;
-}
-
-.ai-gemini-sub {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text-muted);
-  line-height: 1.5;
-}
-
-.ai-starter-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ai-starter-card {
+/* Assistant shortcuts and input */
+.ai-header-title { white-space: nowrap; font-size: 16px; }
+.ai-header-model-select { min-width: 0; text-overflow: ellipsis; }
+.ai-welcome {
   width: 100%;
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  background: var(--bg-shell);
-  border: 1px solid transparent;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  text-align: left;
-  transition: background 0.14s ease, border-color 0.14s ease;
-}
-
-.ai-starter-card:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--primary-soft);
-}
-
-.ai-starter-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  background: var(--bg-surface);
-  color: var(--primary);
-  display: grid;
-  place-items: center;
+  max-width: 330px;
   flex-shrink: 0;
-  box-shadow: 0 1px 2px rgba(60, 64, 67, 0.08);
-}
-
-.ai-starter-body {
+  margin: auto;
+  padding: 24px 4px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+  align-items: center;
 }
-
-.ai-starter-body strong {
-  font-size: 13.5px;
+.ai-welcome h2 {
+  font-size: 22px;
+  letter-spacing: -.02em;
   font-weight: 500;
-  color: var(--text-primary);
+  margin: 14px 0 30px;
 }
-
-.ai-starter-body span {
-  font-size: 12px;
-  color: var(--text-muted);
+.ai-suggestions {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
+.ai-suggestions button {
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  padding-inline: clamp(8px, 4vw, 20px);
+  gap: 10px;
+  font-size: 14px;
+  color: var(--text-secondary);
+  border-radius: 14px;
+  background: var(--bg-shell);
+}
+.ai-suggestions svg { flex-shrink: 0; color: var(--primary); }
+.ai-suggestions button:hover { background: var(--nav-hover-bg); }
+.ai-chat-input-bar .field-control {
+  min-width: 0;
+  height: 44px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.ai-chat-input-bar .field-control:focus { box-shadow: none; }
+.ai-chat-input-bar:focus-within { border-color: var(--primary); }
+.ai-key-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.ai-key-note svg { flex-shrink: 0; margin-top: 2px; }
+.ai-config > * { flex-shrink: 0; }
+.ai-config input, .ai-config select { min-width: 0; }
+.ai-config .detail-label { font-size: 13px; font-weight: 500; }
 
 .ai-attach-thumb {
   width: 34px;
@@ -5382,45 +4198,6 @@ a {
   gap: 6px;
 }
 
-.tag-popover-menu {
-  min-width: 200px;
-}
-
-.tag-popover-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 220px;
-  overflow-y: auto;
-}
-
-.tag-row-active {
-  background: var(--bg-surface-hover);
-}
-
-.tag-custom-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px;
-}
-
-.tag-custom-input {
-  flex: 1;
-  min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  font-size: 12.5px;
-  outline: none;
-}
-
-.tag-custom-input:focus {
-  border-color: var(--primary);
-}
-
 .tag-inline-wrap {
   display: flex;
   align-items: center;
@@ -5504,269 +4281,6 @@ a {
   outline: none;
 }
 
-/* ==========================================================================
-   Today Home: Next 7 Days Minimal Preview (Google Calendar Schedule Style)
-   ========================================================================== */
-.today-quiet-clear {
-  font-size: 13px;
-  color: var(--text-muted);
-  padding: 8px 6px 14px 6px;
-}
-
-.upcoming-week-section {
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-light);
-}
-
-.upcoming-more-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--primary);
-  padding: 3px 8px;
-  border-radius: var(--radius-pill);
-  transition: background 0.14s ease;
-}
-
-.upcoming-more-link:hover {
-  background: var(--primary-tint);
-}
-
-.upcoming-week-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.upcoming-preview-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition: background 0.13s ease;
-}
-
-.upcoming-preview-row:hover {
-  background: var(--bg-surface-hover);
-}
-
-.upcoming-preview-row.selected {
-  background: var(--bg-surface-active);
-}
-
-.upcoming-date-col {
-  width: 72px;
-  flex-shrink: 0;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.upcoming-date-col.is-tomorrow {
-  color: var(--primary);
-}
-
-.upcoming-check {
-  width: 17px;
-  height: 17px;
-  margin-top: 0;
-}
-
-.upcoming-row-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 13.5px;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.upcoming-row-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.upcoming-row-time {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.upcoming-expand-btn {
-  margin-top: 6px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: var(--radius-pill);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  transition: background 0.14s ease, color 0.14s ease;
-}
-
-.upcoming-expand-btn:hover {
-  background: var(--bg-surface-hover);
-  color: var(--primary);
-}
-
-/* ==========================================================================
-   AI Side Panel: Concise 2x2 Quick-Ask Buttons (Google Gemini Style)
-   ========================================================================== */
-.ai-quick-ask-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 4px;
-}
-
-.ai-quick-ask-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  padding-left: 4px;
-}
-
-.ai-quick-ask-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.ai-quick-ask-btn {
-  height: 38px;
-  padding: 0 12px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-
-.ai-quick-ask-btn svg {
-  color: var(--primary);
-  flex-shrink: 0;
-}
-
-.ai-quick-ask-btn:hover:not(:disabled) {
-  background: var(--primary-tint);
-  border-color: transparent;
-  color: var(--primary);
-}
-
-/* Future 7-Day Grouped Courses + Tasks Preview */
-.upcoming-header-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.upcoming-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-shell);
-}
-
-.upcoming-seg-btn {
-  height: 24px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-muted);
-  transition: background 0.14s ease, color 0.14s ease;
-}
-
-.upcoming-seg-btn:hover {
-  color: var(--text-primary);
-}
-
-.upcoming-seg-btn.active {
-  background: var(--bg-surface);
-  color: var(--primary);
-  box-shadow: 0 1px 2px rgba(60, 64, 67, 0.12);
-}
-
-.upcoming-days-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.upcoming-day-block {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 4px 0;
-}
-
-.upcoming-day-block + .upcoming-day-block {
-  border-top: 1px solid var(--border-light);
-  padding-top: 8px;
-}
-
-.upcoming-day-block .upcoming-date-col {
-  padding-top: 8px;
-}
-
-.upcoming-day-items {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.upcoming-course-row {
-  width: 100%;
-  text-align: left;
-}
-
-.upcoming-course-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.upcoming-course-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  margin: 0 4.5px;
-}
-
-.upcoming-course-loc {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  max-width: 150px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
 /* Time-Threshold Secondary Confirmation Dialog (Google M3 Alert Dialog) */
 .time-guard-card {
   max-width: 400px;
@@ -5836,463 +4350,6 @@ a {
   .main-paper {
     border-radius: 0;
     box-shadow: none;
-  }
-}
-
-@media (max-width: 360px) {
-  .brand-title {
-    font-size: 14.5px;
-  }
-
-  .topbar .icon-btn,
-  .topbar .sync-pill {
-    width: 30px;
-    height: 30px;
-  }
-
-  .topbar .avatar-btn {
-    width: 28px;
-    height: 28px;
-    font-size: 12px;
-  }
-}
-
-/* ==========================================================================
-   Mobile Drawer Simplification, Tactile Sound Toggle & 04 Frosted Lens Dock
-   ========================================================================== */
-.sound-toggle-btn.sound-off {
-  color: var(--text-muted);
-  opacity: 0.78;
-}
-
-.mobile-view-switcher {
-  display: none;
-}
-
-@media (max-width: 768px) {
-  .sidebar-toggle-btn {
-    display: none !important;
-  }
-
-  .topbar {
-    padding-left: 12px;
-  }
-
-  .mobile-view-switcher {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px;
-    margin-bottom: 10px;
-    border-radius: var(--radius-pill);
-    background: var(--bg-chip);
-    width: 100%;
-  }
-
-  .mobile-view-pill {
-    flex: 1;
-    height: 32px;
-    border: none;
-    border-radius: var(--radius-pill);
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: 13px;
-    font-weight: 500;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    cursor: pointer;
-    transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
-  }
-
-  .mobile-view-pill.active {
-    background: var(--bg-surface);
-    color: var(--primary);
-    font-weight: 600;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-  }
-
-  .mobile-view-count {
-    font-size: 11px;
-    padding: 0 6px;
-    height: 17px;
-    line-height: 17px;
-    border-radius: 999px;
-    background: var(--primary-tint);
-    color: var(--primary);
-  }
-
-  /* Floating Frosted-Lens Bottom Dock ("04 磨砂透镜" Liquid Glass Style) */
-  .mobile-nav-wrap {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    gap: 10px;
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-    padding: 0 16px;
-    z-index: 65;
-    pointer-events: none;
-  }
-
-  .lens-dock {
-    pointer-events: auto;
-    position: relative;
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    align-items: center;
-    width: min(344px, 100%);
-    height: 62px;
-    padding: 0 8px;
-    border-radius: 999px;
-    touch-action: none;
-    user-select: none;
-    -webkit-user-select: none;
-    cursor: grab;
-    /* Light Frosted Glass Dock */
-    background: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.78) 0%,
-      rgba(236, 243, 254, 0.7) 100%
-    );
-    backdrop-filter: blur(26px) saturate(190%);
-    -webkit-backdrop-filter: blur(26px) saturate(190%);
-    border: 1px solid rgba(255, 255, 255, 0.85);
-    box-shadow:
-      0 12px 32px rgba(15, 28, 56, 0.14),
-      0 2px 8px rgba(15, 28, 56, 0.06),
-      inset 0 1px 1px rgba(255, 255, 255, 0.95),
-      inset 0 -1px 2px rgba(11, 87, 208, 0.08);
-  }
-
-  .lens-dock.lens-dock-3 {
-    grid-template-columns: repeat(3, 1fr);
-    width: min(272px, 100%);
-  }
-
-  .dock-mode-split .lens-dock.lens-dock-3 {
-    width: min(262px, calc(100% - 72px));
-  }
-
-  .lens-dock.lens-dock-3 .lens-orb {
-    width: 72px;
-  }
-
-  .lens-orb.no-transition {
-    transition: none !important;
-  }
-
-  /* Standalone Frosted Glass AI Orb (Scheme 1: Split Dual-Capsule) */
-  .lens-ai-orb-btn {
-    pointer-events: auto;
-    position: relative;
-    width: 62px;
-    height: 62px;
-    border-radius: 999px;
-    flex-shrink: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 2px;
-    color: var(--text-secondary);
-    background: linear-gradient(
-      160deg,
-      rgba(255, 255, 255, 0.84) 0%,
-      rgba(232, 241, 255, 0.76) 100%
-    );
-    backdrop-filter: blur(26px) saturate(190%);
-    -webkit-backdrop-filter: blur(26px) saturate(190%);
-    border: 1px solid rgba(255, 255, 255, 0.9);
-    box-shadow:
-      0 12px 30px rgba(15, 28, 56, 0.14),
-      0 2px 8px rgba(15, 28, 56, 0.06),
-      inset 0 1px 1px rgba(255, 255, 255, 0.96),
-      inset 0 -1px 3px rgba(26, 115, 232, 0.14);
-    transition: transform 0.18s cubic-bezier(0.32, 1.38, 0.48, 1), box-shadow 0.2s ease, color 0.18s ease;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  .lens-ai-orb-btn:active {
-    transform: scale(0.91);
-    color: #1a73e8;
-  }
-
-  [data-theme='dark'] .lens-ai-orb-btn {
-    color: rgba(232, 238, 250, 0.86);
-    background: linear-gradient(
-      160deg,
-      rgba(74, 86, 114, 0.62) 0%,
-      rgba(36, 44, 64, 0.74) 100%
-    );
-    border: 1px solid rgba(255, 255, 255, 0.24);
-    box-shadow:
-      0 14px 34px rgba(0, 0, 0, 0.48),
-      0 2px 10px rgba(0, 0, 0, 0.28),
-      inset 0 1px 1px rgba(255, 255, 255, 0.34),
-      inset 0 -1px 3px rgba(138, 180, 248, 0.18);
-  }
-
-  .lens-ai-orb-label {
-    font-size: 9.5px;
-    font-weight: 600;
-    line-height: 1;
-    letter-spacing: 0.02em;
-    opacity: 0.84;
-  }
-
-  /* Google Native Stacked Gemini FAB (Scheme 2: Google Floating Orb) */
-  .mobile-ai-fab {
-    display: grid;
-    place-items: center;
-    position: fixed;
-    right: 16px;
-    bottom: calc(146px + env(safe-area-inset-bottom, 0px));
-    width: 48px;
-    height: 48px;
-    border-radius: 16px;
-    z-index: 66;
-    color: var(--text-secondary);
-    background: linear-gradient(
-      155deg,
-      rgba(255, 255, 255, 0.94) 0%,
-      rgba(235, 243, 255, 0.9) 100%
-    );
-    backdrop-filter: blur(20px) saturate(180%);
-    -webkit-backdrop-filter: blur(20px) saturate(180%);
-    border: 1px solid rgba(255, 255, 255, 0.92);
-    box-shadow:
-      0 8px 22px rgba(15, 28, 56, 0.16),
-      0 2px 6px rgba(26, 115, 232, 0.1),
-      inset 0 1px 1px rgba(255, 255, 255, 0.95);
-    transition:
-      bottom 0.24s cubic-bezier(0.32, 1.24, 0.48, 1),
-      transform 0.16s ease,
-      color 0.16s ease;
-  }
-
-  .mobile-ai-fab.solo-slot {
-    bottom: calc(86px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .mobile-ai-fab:active {
-    transform: scale(0.92);
-    color: #1a73e8;
-  }
-
-  [data-theme='dark'] .mobile-ai-fab {
-    color: rgba(232, 238, 250, 0.9);
-    background: linear-gradient(
-      155deg,
-      rgba(62, 72, 96, 0.88) 0%,
-      rgba(34, 40, 56, 0.94) 100%
-    );
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    box-shadow:
-      0 10px 26px rgba(0, 0, 0, 0.48),
-      inset 0 1px 1px rgba(255, 255, 255, 0.26);
-  }
-
-  .ai-star-anchor-glyph {
-    display: inline-grid;
-    place-items: center;
-    line-height: 1;
-  }
-
-  .ai-star-anchor-glyph.is-morphing,
-  .lens-icon-wrap.is-morphing {
-    opacity: 0 !important;
-    transition: none !important;
-  }
-
-  .lens-dock.is-dragging {
-    cursor: grabbing;
-  }
-
-  [data-theme='dark'] .lens-dock {
-    /* Dark Deep-Glass Dock matching "04 磨砂透镜" showcase */
-    background: linear-gradient(
-      180deg,
-      rgba(68, 78, 102, 0.56) 0%,
-      rgba(36, 43, 60, 0.66) 100%
-    );
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    box-shadow:
-      0 14px 36px rgba(0, 0, 0, 0.5),
-      0 2px 10px rgba(0, 0, 0, 0.28),
-      inset 0 1px 1px rgba(255, 255, 255, 0.34),
-      inset 0 -1px 2px rgba(140, 180, 255, 0.12);
-  }
-
-  /* Moving Frosted Glass Magnifying Lens Orb */
-  .lens-orb {
-    position: absolute;
-    top: 50%;
-    width: 68px;
-    height: 50px;
-    border-radius: 999px;
-    pointer-events: none;
-    z-index: 1;
-    will-change: left, transform;
-    transition:
-      left 0.44s cubic-bezier(0.32, 1.38, 0.48, 1),
-      transform 0.36s cubic-bezier(0.32, 1.38, 0.48, 1),
-      box-shadow 0.25s ease;
-    /* Light theme crystal magnifying lens */
-    background: radial-gradient(
-      circle at 32% 24%,
-      rgba(255, 255, 255, 0.98) 0%,
-      rgba(226, 239, 255, 0.88) 58%,
-      rgba(194, 224, 255, 0.82) 100%
-    );
-    border: 1.5px solid rgba(255, 255, 255, 0.98);
-    box-shadow:
-      0 6px 18px rgba(11, 87, 208, 0.2),
-      0 2px 5px rgba(11, 87, 208, 0.12),
-      inset 0 2px 5px rgba(255, 255, 255, 1),
-      inset 0 -3px 7px rgba(11, 87, 208, 0.16);
-  }
-
-  .lens-orb::before {
-    content: '';
-    position: absolute;
-    top: 4px;
-    left: 11px;
-    right: 11px;
-    height: 15px;
-    border-radius: 999px;
-    background: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.92) 0%,
-      rgba(255, 255, 255, 0) 100%
-    );
-  }
-
-  .lens-orb::after {
-    content: '';
-    position: absolute;
-    inset: -1px;
-    border-radius: inherit;
-    background: linear-gradient(
-      135deg,
-      rgba(255, 255, 255, 0.72) 0%,
-      rgba(255, 255, 255, 0) 45%,
-      rgba(130, 185, 255, 0.38) 100%
-    );
-    opacity: 0.9;
-  }
-
-  .lens-orb.dragging {
-    transition: transform 0.08s linear;
-    box-shadow:
-      0 10px 26px rgba(11, 87, 208, 0.26),
-      0 2px 8px rgba(11, 87, 208, 0.14),
-      inset 0 2px 6px rgba(255, 255, 255, 1),
-      inset 0 -3px 8px rgba(11, 87, 208, 0.22);
-  }
-
-  [data-theme='dark'] .lens-orb {
-    background: radial-gradient(
-      circle at 32% 24%,
-      rgba(255, 255, 255, 0.97) 0%,
-      rgba(229, 238, 255, 0.9) 62%,
-      rgba(195, 214, 248, 0.84) 100%
-    );
-    border: 1.5px solid rgba(255, 255, 255, 0.95);
-    box-shadow:
-      0 8px 24px rgba(168, 199, 250, 0.28),
-      0 3px 10px rgba(0, 0, 0, 0.35),
-      inset 0 2px 5px rgba(255, 255, 255, 1),
-      inset 0 -3px 8px rgba(110, 145, 220, 0.28);
-  }
-
-  .lens-tab-btn {
-    position: relative;
-    z-index: 2;
-    height: 100%;
-    border: none;
-    background: transparent;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 2px;
-    padding: 0;
-    color: var(--text-muted);
-    cursor: inherit;
-    -webkit-tap-highlight-color: transparent;
-    transition: color 0.18s ease;
-  }
-
-  [data-theme='dark'] .lens-tab-btn {
-    color: rgba(232, 238, 250, 0.72);
-  }
-
-  .lens-tab-btn.in-lens {
-    color: #083d99;
-  }
-
-  [data-theme='dark'] .lens-tab-btn.in-lens {
-    color: #0e1a33;
-  }
-
-  .lens-icon-wrap {
-    display: inline-grid;
-    place-items: center;
-    will-change: transform;
-    transition: transform 0.22s cubic-bezier(0.32, 1.38, 0.48, 1);
-  }
-
-  .lens-dock.is-dragging .lens-icon-wrap {
-    transition: none;
-  }
-
-  .lens-tab-label {
-    font-size: 10px;
-    font-weight: 500;
-    line-height: 1;
-    letter-spacing: 0.01em;
-    opacity: 0.82;
-    transition: opacity 0.18s ease, font-weight 0.18s ease;
-  }
-
-  .lens-tab-btn.in-lens .lens-tab-label {
-    font-weight: 700;
-    opacity: 1;
-  }
-
-  /* Elevate FAB harmoniously above floating glass dock */
-  .mobile-fab {
-    bottom: calc(86px + env(safe-area-inset-bottom, 0px));
-    right: 16px;
-    width: 50px;
-    height: 50px;
-    border-radius: 999px;
-    background: linear-gradient(145deg, #d7e9ff 0%, #b7d9ff 100%);
-    color: #001d35;
-    border: 1px solid rgba(255, 255, 255, 0.8);
-    box-shadow:
-      0 8px 22px rgba(11, 87, 208, 0.22),
-      inset 0 1px 1px rgba(255, 255, 255, 0.9);
-  }
-
-  [data-theme='dark'] .mobile-fab {
-    background: linear-gradient(145deg, #1b5e91 0%, #0d4470 100%);
-    color: #dff0ff;
-    border: 1px solid rgba(194, 231, 255, 0.28);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  }
-
-  .task-scroll {
-    padding-bottom: calc(100px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .timetable-grid-scroll,
-  .timetable-mobile-list {
-    padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -6561,17 +4618,12 @@ a {
   gap: 8px;
 }
 
-.dock-mode-picker.compact .dock-mode-grid {
-  grid-template-columns: 1fr;
-  gap: 8px;
-}
-
 .dock-mode-card {
   text-align: left;
-  padding: 10px;
+  padding: 6px;
   border-radius: var(--radius-md);
   background: var(--bg-shell);
-  border: 1.5px solid var(--border-subtle);
+  border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -6701,17 +4753,6 @@ a {
   color: var(--text-primary);
 }
 
-.dock-mode-badge {
-  font-size: 10px;
-  font-weight: 600;
-  padding: 0 5px;
-  height: 16px;
-  line-height: 16px;
-  border-radius: 999px;
-  background: var(--primary);
-  color: var(--on-primary);
-}
-
 .dock-mode-check {
   margin-left: auto;
   width: 17px;
@@ -6724,19 +4765,6 @@ a {
   flex-shrink: 0;
 }
 
-.dock-mode-card-desc {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--text-secondary);
-}
-
-@media (max-width: 520px) {
-  .dock-mode-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 /* ==========================================================================
    v1.1.1: 3D Tactile Brand Logo, Selectable App Icon Picker & Preview-First UX
    ========================================================================== */
@@ -6745,7 +4773,7 @@ a {
   height: 32px;
   border-radius: 9px;
   background: transparent;
-  box-shadow: 0 2px 6px rgba(15, 28, 56, 0.16);
+  box-shadow: none;
   overflow: hidden;
   padding: 0;
 }
@@ -6759,15 +4787,15 @@ a {
 
 .app-icon-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 
 .app-icon-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  padding: 9px 0;
   border-radius: var(--radius-md);
   background: var(--bg-shell);
   border: 1.5px solid var(--border-subtle);
@@ -6817,30 +4845,6 @@ a {
   place-items: center;
 }
 
-.app-icon-meta {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.app-icon-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-  line-height: 1.25;
-}
-
-.app-icon-desc {
-  font-size: 10.5px;
-  color: var(--text-muted);
-  line-height: 1.35;
-}
-
 /* Timetable Read-Only / Edit Mode Controls */
 .tt-bg-cell.readonly {
   cursor: default;
@@ -6850,71 +4854,10 @@ a {
   background: transparent;
 }
 
-.tt-edit-mode-btn {
-  gap: 4px;
-  white-space: nowrap;
-}
-
-@media (max-width: 768px) {
-  .timetable-header {
-    padding: 8px 8px;
-    gap: 4px;
-  }
-
-  .timetable-header .calendar-nav {
-    gap: 0;
-    flex-shrink: 0;
-  }
-
-  .timetable-header .calendar-nav .icon-btn-sm {
-    width: 26px;
-    height: 26px;
-  }
-
-  .timetable-header .tt-week-heading {
-    font-size: 14px;
-    padding: 2px 5px;
-    margin-left: 0;
-    gap: 4px;
-  }
-
-  .timetable-header .view-actions {
-    gap: 4px;
-  }
-
-  .tt-edit-mode-btn {
-    height: 28px !important;
-    padding: 0 7px !important;
-    font-size: 11.5px !important;
-  }
-
-  .tt-mode-toggle-btn {
-    height: 28px !important;
-    padding: 0 7px !important;
-    font-size: 11.5px !important;
-  }
-
-  .tt-add-course-btn {
-    width: 28px;
-    height: 28px !important;
-  }
-
-  .tt-more-btn {
-    width: 28px;
-    height: 28px;
-  }
-}
-
 /* Shared Enlarged Read-Only Info Preview Cards (CoursePreviewModal & TaskDetailPanel View Mode) */
 .course-preview-card {
   max-width: 460px;
   position: relative;
-}
-
-.course-preview-accent {
-  height: 5px;
-  width: 100%;
-  flex-shrink: 0;
 }
 
 .course-preview-header {
@@ -6952,40 +4895,22 @@ a {
   padding-top: 4px;
 }
 
-.course-preview-footer {
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-
-.info-preview-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
+.course-preview-footer .btn-primary { margin-left: auto; }
+.info-preview-list { display: flex; flex-direction: column; gap: 2px; }
 .info-preview-row {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--bg-shell);
-  border: 1px solid var(--border-light);
+  padding: 9px 0;
 }
-
 .info-preview-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--primary-tint);
-  color: var(--primary);
+  width: 20px;
+  height: 22px;
+  color: var(--text-muted);
   display: inline-grid;
   place-items: center;
   flex-shrink: 0;
-  margin-top: 1px;
 }
-
 .info-preview-content {
   flex: 1;
   min-width: 0;
@@ -6993,13 +4918,14 @@ a {
   flex-direction: column;
   gap: 3px;
 }
-
 .info-preview-label {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-muted);
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
-
 .info-preview-value-row {
   display: flex;
   align-items: center;
@@ -7010,7 +4936,7 @@ a {
 
 .info-preview-value {
   font-size: 14.5px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--text-primary);
   line-height: 1.45;
   word-break: break-word;
@@ -7038,16 +4964,13 @@ a {
 }
 
 /* TaskDetailPanel Read-Only Preview Mode */
-.detail-mode-action-btn {
-  height: 28px !important;
-  padding: 0 10px !important;
-  font-size: 12px !important;
-  gap: 4px;
-}
 
-.detail-preview-body {
-  gap: 14px;
-}
+.detail-preview-body { gap: 14px; }
+.detail-preview-status-pills:empty { display: none; }
+.detail-preview-status-pills .task-tag-pill { height: auto; overflow-wrap: anywhere; }
+.detail-created { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
+.detail-body > *, .modal-body > * { flex-shrink: 0; }
+.detail-body, .modal-body { overflow-wrap: anywhere; }
 
 .detail-preview-hero {
   display: flex;
@@ -7084,15 +5007,6 @@ a {
   gap: 6px;
 }
 
-.detail-preview-empty-hint {
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  background: var(--bg-shell);
-  color: var(--text-muted);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
 .subtask-preview-row {
   width: 100%;
   display: flex;
@@ -7120,12 +5034,6 @@ a {
 .subtask-preview-text.done {
   text-decoration: line-through;
   color: var(--text-muted);
-}
-
-@media (max-width: 400px) {
-  .app-icon-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* v1.1.2: Full-Capability AI Action Diff Cards */
@@ -7169,46 +5077,54 @@ a {
 /* ==========================================================================
    v1.1.3: QR Code Timetable Import, Auth-Gated Redirect & Offline Share QR
    ========================================================================== */
-.import-mode-tabs {
+
+/* File, login, QR, and share use one tab strip, even on small screens. */
+.import-mode-tabs, .import-sources {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  padding: 4px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-shell);
-  border: 1px solid var(--border-light);
-}
-
-.import-mode-tab {
-  min-width: 0;
-  height: 34px;
-  padding: 0 8px;
-  border-radius: var(--radius-pill);
-  display: inline-flex;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: center;
-  justify-content: center;
-  gap: 5px;
-  font-size: 12.5px;
-  font-weight: 500;
+  border-bottom: 1px solid var(--border-light);
+}
+.import-mode-tab {
+  height: 42px;
+  position: relative;
   color: var(--text-secondary);
-  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
-  white-space: nowrap;
-  overflow: hidden;
+  font-size: 14px;
+  border-radius: 8px 8px 0 0;
 }
-
-.import-mode-tab:hover {
-  color: var(--text-primary);
+.import-mode-tab:hover { background: var(--bg-surface-hover); }
+.import-mode-tab.active { color: var(--primary); font-weight: 550; }
+.import-mode-tab.active::after {
+  position: absolute;
+  bottom: -1px;
+  left: 12%;
+  width: 76%;
+  height: 3px;
+  border-radius: 4px 4px 0 0;
+  content: "";
+  background: currentColor;
 }
-
-.import-mode-tab.active {
-  background: var(--bg-surface);
-  color: var(--primary);
-  font-weight: 600;
-  box-shadow: 0 1px 3px rgba(60, 64, 67, 0.14);
+.import-sources {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  border: 0;
 }
-
-[data-theme='dark'] .import-mode-tab.active {
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.36);
+.import-sources .btn-tonal { min-height: 42px; padding: 10px; }
+.import-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.import-help.settings-section { border: none; margin-block: -6px; color: var(--text-secondary); font-size: 13px; }
+.import-help.settings-section summary { min-height: 36px; }
+.import-help p { margin: 0 0 10px; line-height: 1.6; }
+.import-help .quick-chips { margin: 4px 0 8px; }
+.timetable-import .detail-notes-input, .exam-import .detail-notes-input {
+  min-height: 96px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px;
+}
+.timetable-import .detail-notes-input:focus, .exam-import .detail-notes-input:focus { border-color: var(--primary); }
+.portal-login-card { display: flex; flex-direction: column; gap: 14px; }
+@media (max-width: 380px) {
+  .import-mode-tab { font-size: 13px; }
 }
 
 .qr-dropzone {
@@ -7541,11 +5457,6 @@ a {
 }
 
 @media (max-width: 440px) {
-  .import-mode-tab {
-    font-size: 11.5px;
-    padding: 0 6px;
-    gap: 4px;
-  }
 
   .qr-code-paste-row {
     flex-direction: column;
@@ -7556,52 +5467,13 @@ a {
 /* ==========================================================================
    Timetable import and embedded campus portal
    ========================================================================== */
-.import-mode-tabs-4 {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
 
 @media (max-width: 520px) {
-  .import-mode-tabs-4 {
-    border-radius: var(--radius-md);
-  }
-
-  .import-mode-tabs-4 .import-mode-tab {
-    border-radius: var(--radius-sm);
-    flex-direction: column;
-    gap: 3px;
-    font-size: 12px;
-    padding: 5px 1px;
-    height: auto;
-    min-height: 46px;
-    white-space: normal;
-    overflow: visible;
-  }
 
   .modal-card.timetable-import {
     max-height: calc(100vh - 24px);
     max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
-}
-
-@media (max-width: 349px) {
-  .import-mode-tabs-4 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .import-mode-tabs-4 .import-mode-tab {
-    flex-direction: row;
-    min-height: 38px;
-  }
-}
-
-.portal-login-card {
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-  padding: 14px 16px;
-  border-radius: var(--radius-md);
-  background: var(--bg-shell);
-  border: 1px solid var(--border-light);
 }
 
 .timetable-import-backdrop {
@@ -7816,10 +5688,6 @@ a {
 }
 
 @media (max-width: 520px) {
-  .portal-login-card {
-    padding: 12px;
-    gap: 10px;
-  }
 
   .school-entrances label {
     padding: 7px 10px;
