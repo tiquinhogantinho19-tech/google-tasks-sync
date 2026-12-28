@@ -27,6 +27,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(SchoolWebsitePlugin.class);
         super.onCreate(savedInstanceState);
 
         portalBrowserLauncher = registerForActivityResult(

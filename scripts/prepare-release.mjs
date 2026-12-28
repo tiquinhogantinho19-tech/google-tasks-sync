@@ -5,8 +5,6 @@ import path from 'node:path';
 
 const { version } = JSON.parse(await readFile('package.json', 'utf8'));
 const schools = JSON.parse(await readFile('src/data/schools.json', 'utf8'));
-const shortcuts = JSON.parse(await readFile('src/data/school-shortcuts.json', 'utf8'));
-const directCount = Object.values(shortcuts).filter(s => s.academic || s.identity || s.vpn).length;
 const directory = 'release-artifacts';
 const expected = [
   `tasks-${version}-windows-x64-setup.exe`,
@@ -29,10 +27,9 @@ await writeFile('release-notes.md', `# 日程清单 v${version}
 
 ## 本次更新
 
-- 在「课表 → 导入与设置 → 教务登录导课」输入校名即可查找官网。内置 ${schools.length} 条学校记录，支持简称、旧名和英文缩写。重名时请核对地区和域名后再选。
-- ${directCount} 所学校收录了部分教务管理系统、统一身份认证或 WebVPN 直达链接。未收录的入口可点击必应站内搜索，或直接粘贴学校提供的网址。
-- 输入校名时在本机匹配。点击搜索才向必应发送查询，搜索链接不写入最近入口。登录前请核实域名，验证码和身份认证由本人完成。
-- 优化 360px 手机端亮暗主题布局。修复纯数字学号被当作 IP 地址打开的问题。
+- 打开「课表 → 导入与设置 → 教务登录导课」，输入校名或简称。从本机目录的 ${schools.length} 所学校中匹配到唯一学校或选定学校后，应用自动从官网查找教务管理系统、统一身份认证和 WebVPN，无需手动搜索。
+- 应用只读取学校官网和相关校内公开栏目，不携带登录凭据。找到的入口直接显示域名，少数学校保留标有「内置」的备用入口。请核对域名后自行登录并完成验证。
+- 学校未公开入口、仅限校内访问或使用动态页面时，可能只能找到部分入口。可重试或粘贴学校提供的网址。网页版如遇跨域限制，还可在本机识别保存的官网 HTML。
 
 ## 下载与使用
 

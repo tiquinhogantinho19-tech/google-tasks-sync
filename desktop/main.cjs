@@ -13,6 +13,7 @@ const {
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
+const { createSchoolReader } = require('./school-website.cjs');
 
 const APP_SCHEME = 'app';
 const APP_HOST = 'tasks';
@@ -38,6 +39,7 @@ if (!gotLock) {
 
 let mainWindow = null;
 let activePortalWindow = null;
+let schoolReader;
 
 function normalizePortalUrl(raw) {
   const trimmed = String(raw || '').trim();
@@ -456,6 +458,7 @@ function createWindow() {
   // A reload discards the renderer's pending IPC promise. Close its orphaned
   // login window so the next extraction request gets its own result.
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) schoolReader?.close();
     if (isMainFrame && !isSameDocument && activePortalWindow && !activePortalWindow.isDestroyed()) {
       activePortalWindow.close();
     }
@@ -503,10 +506,23 @@ app.whenReady().then(() => {
     }
   });
 
+  const isAppFrame = event => mainWindow && !mainWindow.isDestroyed() && event.senderFrame &&
+    event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame &&
+    event.senderFrame.url.startsWith(`${APP_SCHEME}://${APP_HOST}/`);
+
+  ipcMain.handle('school:read', (event, request) => {
+    if (!isAppFrame(event) || !request) return null;
+    if (!schoolReader) {
+      const hosts = fs.readFileSync(path.join(getWebRoot(), 'school-hosts.txt'), 'utf8');
+      schoolReader = createSchoolReader(new Set(hosts.trim().split(/\r?\n/)));
+    }
+    return schoolReader.read(request);
+  });
+  ipcMain.on('school:cancel', (event, request) => {
+    if (isAppFrame(event)) schoolReader?.cancel(request?.id);
+  });
   ipcMain.handle('portal:open-and-extract', (event, rawUrl) => {
-    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
-        event.senderFrame !== event.sender.mainFrame ||
-        !event.senderFrame.url.startsWith(`${APP_SCHEME}://${APP_HOST}/`)) {
+    if (!isAppFrame(event)) {
       return { ok: false, error: '请从日程清单中打开教务页面' };
     }
     return openCampusPortalAndExtract(rawUrl);

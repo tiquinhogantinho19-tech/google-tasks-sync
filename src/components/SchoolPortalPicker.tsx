@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { BookOpen, ChevronRight, ExternalLink, Globe, KeyRound, Lock, LogIn, Search, ShieldCheck, X } from 'lucide-react';
+import { BookOpen, ChevronRight, ExternalLink, Globe, KeyRound, Lock, LogIn, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
 import shortcuts from '../data/school-shortcuts.json';
 import {
-  buildSchoolIndex, findSchools, isSchoolQuery, schoolDestination, schoolEntrances, schoolWebsiteSearch,
+  buildSchoolIndex, findSchools, isSchoolQuery, schoolDestination, schoolEntrances,
   type School, type SchoolEntrance,
 } from '../utils/schoolDirectory';
+import { useSchoolLinks } from './useSchoolLinks';
 
-export type PortalLaunch = 'manual' | 'school' | 'search';
+export type PortalLaunch = 'manual' | 'school';
 
 interface Props {
   value: string;
@@ -23,6 +24,8 @@ let index: School[] | undefined;
 
 export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embedded, busy }: Props) {
   const input = useRef<HTMLInputElement>(null);
+  const savedPage = useRef<HTMLInputElement>(null);
+  const [composing, setComposing] = useState(false);
   const [schools, setSchools] = useState<School[] | undefined>(index);
   const [failed, setFailed] = useState(false);
   const [entrance, setEntrance] = useState<SchoolEntrance>('home');
@@ -49,9 +52,17 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
   const byName = isSchoolQuery(query);
   const { match, count, results } = useMemo(() => findSchools(schools ?? [], query), [schools, query]);
   const showList = !match && count > 0 && !dismissed;
-  const target = match && schoolDestination(match, entrance);
-  const fallback = byName && !count && (schools || failed) ? schoolWebsiteSearch(query) : null;
-  const searching = target?.search || !!fallback;
+  const discovery = useSchoolLinks(composing ? null : match);
+  const loading = discovery.status === 'loading';
+  const incomplete = discovery.status === 'incomplete';
+  const destinations = match ? entrances.map(key => ({ key, dest: schoolDestination(match, key, discovery.links) })) : [];
+  const selected = destinations.find(row => row.key === entrance && row.dest) ?? destinations[0];
+  const target = selected?.dest;
+  const missing = destinations.some(row => !row.dest);
+  const note = discovery.message ?? (loading ? '正在从学校官网查找入口…'
+    : incomplete ? (embedded ? '部分官网页面暂时无法读取。' : '学校网站可能不允许跨站读取。')
+    : discovery.status === 'file' ? '已从本地网页补充入口。'
+    : missing ? '官网公开页面中未找到全部入口。' : '');
 
   function edit(next: string) {
     setActive(-1);
@@ -67,8 +78,7 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
   }
 
   function open() {
-    if (target) onOpen(target.url, target.search ? 'search' : 'school');
-    else if (fallback) onOpen(fallback, 'search');
+    if (target) onOpen(target.url, 'school');
     else if (!byName) onOpen(query, 'manual');
   }
 
@@ -95,15 +105,14 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
       else if (!match && count) {
         setDismissed(false);
         setActive(0);
-      } else if (byName && (!match || searching)) {
-        // Sending a search to a third party always needs a deliberate click.
-        setAttempted(true);
+      } else if (byName) {
+        setAttempted(!match);
         input.current?.blur();
       } else open();
     }
   }
 
-  const OpenIcon = searching ? Search : embedded ? LogIn : ExternalLink;
+  const OpenIcon = embedded ? LogIn : ExternalLink;
   return (
     <div className="portal-login-card">
       <label className="detail-label" htmlFor="portal-url">学校名称或教务网址</label>
@@ -124,6 +133,8 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
           disabled={busy}
           onChange={e => edit(e.target.value)}
           onKeyDown={handleKey}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           onFocus={() => setDismissed(false)}
           onClick={() => setDismissed(false)}
           autoCapitalize="none"
@@ -139,7 +150,7 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
         )}
       </div>
       {byName && !match && (
-        <p className={attempted && !count && !fallback ? 'info-banner error' : 'school-caption'} role="status">
+        <p className={attempted && !count ? 'info-banner error' : 'school-caption'} role="status">
           {failed ? '学校目录加载失败，可粘贴教务网址或联网后重试。'
             : !schools ? '正在加载学校目录…'
             : query.replace(/\s+/g, '').length < 2 ? '请至少输入两个字或字母。'
@@ -162,27 +173,52 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
       )}
       {match && (
         <div className="school-entrances" role="radiogroup" aria-labelledby="school-name">
-          <p id="school-name" className="school-caption" aria-live="polite">{match.name} · {match.region}</p>
-          {entrances.map(key => {
+          <div className="school-heading">
+            <p id="school-name" className="school-caption">{match.name} · {match.region}</p>
+            {!loading && missing && (
+              <button type="button" className="icon-btn icon-btn-sm" aria-label="重新查找官网入口"
+                title="重新查找官网入口" onClick={discovery.refresh} disabled={busy}>
+                <RefreshCw size={16} />
+              </button>
+            )}
+          </div>
+          {destinations.map(({ key, dest }) => {
             const Icon = icons[key];
-            const dest = schoolDestination(match, key);
+            const subtitle = dest
+              ? (dest.source === 'preset' ? '内置 · ' : '') + dest.host
+              : loading ? '查找中…' : incomplete ? '暂未获取' : '未找到公开链接';
             return (
-              <label key={key} className={entrance === key ? 'selected' : ''}>
+              <label key={key} className={!dest ? 'unavailable' : selected.key === key ? 'selected' : ''}>
                 <Icon size={19} aria-hidden="true" />
-                <span>{schoolEntrances[key]}<small>{dest.search ? '必应站内搜索 · ' + dest.host : dest.host}</small></span>
-                <input type="radio" name="school-entrance" value={key} checked={entrance === key}
-                  onChange={() => { setEntrance(key); onChange(value); }} disabled={busy} />
+                <span>{schoolEntrances[key]}<small>{subtitle}</small></span>
+                <input type="radio" name="school-entrance" value={key} checked={selected.key === key}
+                  onChange={() => { setEntrance(key); onChange(value); }} disabled={!dest || busy} />
               </label>
             );
           })}
         </div>
       )}
+      {match && (note || (!embedded && !loading && missing)) && (
+        <div className="school-status" role="status">
+          {note}
+          {!embedded && !loading && missing && (
+            <>
+              <input ref={savedPage} type="file" accept=".html,.htm,text/html" hidden
+                onChange={event => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) void discovery.readSaved(file);
+                }} />
+              <button type="button" onClick={() => savedPage.current?.click()}>识别已保存的官网网页</button>
+            </>
+          )}
+        </div>
+      )}
       <div className="portal-action-row">
-        {(!byName || target || fallback) && (
+        {(!byName || target) && (
           <button type="button" className="btn-primary" disabled={!query || busy} onClick={open}>
             <OpenIcon size={16} />
-            {busy ? '等待提取…' : fallback ? '用必应搜索学校官网'
-              : target ? (target.search ? '用必应查找' : '进入') + schoolEntrances[entrance]
+            {busy ? '等待提取…' : target ? '进入' + schoolEntrances[selected.key]
               : embedded ? '打开内嵌教务页' : '新窗口打开教务页'}
           </button>
         )}
@@ -199,8 +235,7 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
         <Lock size={13} />
         <span>
           {/^http:\/\//i.test(query) ? '此网址使用未加密的 HTTP，请尽量改用学校提供的 HTTPS 地址。'
-            : searching ? '点击搜索才会将校名发送给必应。登录前请核对学校域名。'
-            : '校名在本机匹配。登录前请核对域名，最近入口仅在本机保留站点地址。'}
+            : '校名在本机匹配，选定后仅读取学校公开页面。登录前请核对域名。'}
         </span>
       </p>
     </div>

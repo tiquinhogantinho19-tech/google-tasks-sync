@@ -7701,6 +7701,30 @@ a {
   gap: 7px;
 }
 
+.school-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.school-heading .icon-btn {
+  flex-shrink: 0;
+}
+
+.school-status {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.school-status button {
+  color: var(--primary);
+  overflow-wrap: anywhere;
+  text-align: left;
+  min-height: 28px;
+}
+
 .school-results button,
 .school-entrances label {
   display: flex;
@@ -7735,6 +7759,16 @@ a {
   background: var(--primary-tint);
   border-color: var(--primary);
   box-shadow: inset 0 0 0 0.5px var(--primary);
+}
+
+.school-entrances label.unavailable {
+  cursor: default;
+  background: transparent;
+  border-color: var(--border-light);
+}
+
+.school-entrances label.unavailable :is(svg, span, small) {
+  color: var(--text-muted);
 }
 
 .school-entrances input {

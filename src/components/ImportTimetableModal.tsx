@@ -256,7 +256,7 @@ export function ImportTimetableModal({
     clearSource();
     if (kind === 'manual') setPortalInput(normalized);
     setReplaceAll(courses.length === 0);
-    if (kind !== 'search') setRecentPortals(saveRecentPortalEntry(normalized));
+    setRecentPortals(saveRecentPortalEntry(normalized));
     if (!portalSupported) {
       // With noopener a successful open can also return null.
       window.open(normalized, '_blank', 'noopener,noreferrer');

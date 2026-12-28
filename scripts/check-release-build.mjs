@@ -53,6 +53,11 @@ async function main() {
 
   if (process.argv.includes('--built')) {
     await readFile('dist/index.html', 'utf8');
+    const schools = JSON.parse(await readFile('src/data/schools.json', 'utf8'));
+    const hosts = await readFile('dist/school-hosts.txt', 'utf8');
+    if (hosts !== schools.map(row => row[2]).join('\n')) {
+      fail('The native school host list does not match the school directory.');
+    }
     const bundles = await collectJavaScript('dist/assets');
     for (const value of [url, publishableKey || anonKey]) {
       if (!bundles.some((bundle) => bundle.includes(value))) {

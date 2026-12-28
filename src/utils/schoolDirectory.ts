@@ -1,4 +1,4 @@
-/** Directory searches run on the device. Only an explicit action opens a website or Bing. */
+/** Names are matched locally. Only a resolved directory entry can start discovery. */
 export const schoolEntrances = {
   home: '学校官网',
   academic: '教务管理系统',
@@ -76,29 +76,45 @@ export function findSchools(schools: School[], value: string) {
   return { match, count: ranked.length, results: ranked.slice(0, 6).map(item => item.school) };
 }
 
-function bingSearch(terms: string) {
-  return 'https://cn.bing.com/search?q=' + encodeURIComponent(terms);
+export type SchoolService = Exclude<SchoolEntrance, 'home'>;
+export type SchoolLinks = Partial<Record<SchoolService, string>>;
+
+function onCampus(url: URL, school: School) {
+  return url.protocol === 'https:' && !url.username && !url.password &&
+    isHost(url.hostname) && (url.hostname === school.domain || url.hostname.endsWith('.' + school.domain));
 }
 
-// Do not offer to send arbitrary pasted text, credentials or URLs to a search engine.
-export function schoolWebsiteSearch(value: string) {
-  const key = normalize(value);
-  return /^[\p{Script=Han}·()\-]{2,48}$/u.test(key) &&
-    /(大学|学院|学校|中学|小学|校区|职高|技校|大學|學院|學校|中學|小學)/.test(key)
-    ? bingSearch(key + ' 官网')
-    : null;
-}
-
-export function schoolDestination(school: School, entrance: SchoolEntrance) {
-  const host = entrance === 'home' ? school.host : school.shortcuts?.[entrance];
-  if (host && isHost(host) && (host === school.domain || host.endsWith('.' + school.domain))) {
-    return { url: 'https://' + host + '/', host, search: false };
+// Only retain public, reusable navigation links. A login service may specify a
+// return URL, but it must point back to the same university and contain no secrets.
+export function resolveSchoolLink(school: School, raw: string, base: string): URL | null {
+  if (!raw || raw.length > 1500 || /[\\\x00-\x1f\x7f]/.test(raw) || /^#(?!\/)/.test(raw)) return null;
+  try {
+    const url = new URL(raw, base);
+    if (url.protocol === 'http:' && !url.port) url.protocol = 'https:';
+    if (!onCampus(url, school) || (url.port && url.port !== '8443')) return null;
+    if (/;|%2f|%5c|%00|%3[b-f]/i.test(url.pathname) ||
+        (url.hash && !/^#\/[\w/-]*$/.test(url.hash))) return null;
+    for (const [name, value] of url.searchParams) {
+      if (/^(?:service|redirect_uri|returnUrl|target|redirect|url)$/i.test(name)) {
+        const destination = new URL(value, url);
+        if (!onCampus(destination, school) || destination.search || destination.hash ||
+            destination.port || /;|%|\\/.test(destination.pathname)) return null;
+      } else if (!/^(?:id|appid|client_id|type|lang|language|locale|from|module|site|page|mode|sys|system)$/i.test(name)
+          || !/^[\w.-]{1,64}$/.test(value)) return null;
+    }
+    return url;
+  } catch {
+    return null;
   }
-  // Never generate login domains from a prefix. Unlisted services need explicit discovery.
-  const term = entrance === 'academic' ? '教务系统' : schoolEntrances[entrance];
-  return {
-    url: bingSearch(`site:${school.domain} ${school.name} ${term}`),
-    host: school.domain,
-    search: true,
-  };
+}
+
+export function schoolDestination(school: School, entrance: SchoolEntrance, links: SchoolLinks = {}) {
+  const home = 'https://' + school.host + '/';
+  if (entrance === 'home') return { url: home, host: school.host, source: 'home' as const };
+  const found = links[entrance];
+  const url = found && resolveSchoolLink(school, found, home);
+  if (url) return { url: url.href, host: url.host, source: 'official' as const };
+  const host = school.shortcuts?.[entrance];
+  if (!host || !isHost(host) || (host !== school.domain && !host.endsWith('.' + school.domain))) return null;
+  return { url: 'https://' + host + '/', host, source: 'preset' as const };
 }

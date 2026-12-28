@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing version tag to build, e.g. v1.1.7'
+        description: 'Existing version tag to build, e.g. v1.1.8'
         required: true
         type: string
 
@@ -149,7 +149,9 @@ jobs:
           grep -F "application-label:'日程清单 ${RELEASE_TAG#v}（测试版）'" <<< "$manifest"
           permissions=$(grep "^uses-permission: name='android.permission\." <<< "$manifest")
           test "$permissions" = "uses-permission: name='android.permission.INTERNET'"
-          unzip -tq "$apk" 'assets/public/assets/schools-*.js' 'assets/public/school-sources.txt'
+          unzip -tq "$apk" 'assets/public/assets/schools-*.js' 'assets/public/assets/schoolDiscovery-*.js' \
+            'assets/public/school-sources.txt' 'assets/public/school-hosts.txt'
+          unzip -p "$apk" assets/public/school-hosts.txt | cmp - dist/school-hosts.txt
       - name: Collect Android APK
         run: |
           version=$(node -p "JSON.parse(require('fs').readFileSync('package.json', 'utf8')).version")
