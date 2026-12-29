@@ -2346,28 +2346,6 @@ export function useTasksApp() {
     showSnackbar('已退出云端账号');
   }, [client, showSnackbar]);
 
-  const migrateLocalToCloud = useCallback(async (): Promise<string | null> => {
-    if (!client || !user) return '请先登录云端账号';
-    try {
-      setSyncState('syncing');
-      const localSnapshot = loadLocalData();
-      const summary = await migrateSnapshotToCloud(client, user.id, localSnapshot, dataRef.current);
-      await refreshCloudData(false);
-      const skipped = summary.skippedTasks + summary.skippedCourses;
-      showSnackbar(
-        skipped > 0
-          ? `已合并 ${summary.addedTasks} 条任务和 ${summary.addedCourses} 门课到云端（跳过 ${skipped} 项重复）`
-          : `已将本地 ${summary.addedTasks} 条任务和 ${summary.addedCourses} 门课程上传到云端`,
-      );
-      return null;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '迁移失败';
-      setSyncState('error');
-      setSyncError(msg);
-      return msg;
-    }
-  }, [client, user, refreshCloudData, showSnackbar]);
-
   const exportBackupJson = useCallback(() => {
     const payload = {
       exportedAt: nowIso(),
@@ -2570,7 +2548,6 @@ export function useTasksApp() {
     signUpCloud,
     signOutCloud,
     refreshCloudData,
-    migrateLocalToCloud,
     exportBackupJson,
     exportCalendarIcs,
     importBackupJson,

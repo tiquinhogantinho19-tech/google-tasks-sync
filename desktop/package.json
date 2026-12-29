@@ -1,7 +1,7 @@
 {
   "name": "google-tasks-sync-desktop",
   "productName": "日程清单",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Google 风格多端同步日程清单、课表与 AI 助手桌面客户端",
   "author": "longer",
   "main": "main.cjs",

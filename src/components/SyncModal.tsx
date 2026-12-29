@@ -4,7 +4,6 @@ import {
   Calendar,
   Check,
   ChevronDown,
-  CloudUpload,
   Database,
   Copy,
   Download,
@@ -19,7 +18,6 @@ import {
 } from 'lucide-react';
 import type { AuthUserInfo, SupabaseConfig, SyncState } from '../types';
 import { buildShareableSetupUrl } from '../services/supabase';
-import { hasMigratableLocalData } from '../services/localStore';
 import { checkLatestAppRelease, type AppUpdateCheckResult } from '../utils/appUpdate';
 import { formatCloudAccountDisplay, validateSupabaseConfig } from '../utils/supabaseConfig';
 import type { MobileDockMode } from '../utils/dockMode';
@@ -49,7 +47,6 @@ interface SyncModalProps {
   onSignUp: (email: string, password: string) => Promise<{ error: string | null; needsConfirm: boolean }>;
   onSignOut: () => Promise<void>;
   onManualSync: () => Promise<void>;
-  onMigrateLocal: () => Promise<string | null>;
   onExportJson: () => void;
   onExportIcs: () => void;
   onImportJson: (file: File) => Promise<string | null>;
@@ -80,7 +77,6 @@ export function SyncModal({
   onSignUp,
   onSignOut,
   onManualSync,
-  onMigrateLocal,
   onExportJson,
   onExportIcs,
   onImportJson,
@@ -99,7 +95,6 @@ export function SyncModal({
   const [copiedLink, setCopiedLink] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateCheckResult | null>(null);
-  const [migrating, setMigrating] = useState(false);
   const [configError, setConfigError] = useState<{ field: 'url' | 'key'; error: string } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -491,25 +486,6 @@ export function SyncModal({
                 <Upload size={14} />
                 导入备份
               </button>
-              {supabaseConfig && user && hasMigratableLocalData() && (
-                <button
-                  type="button"
-                  className="chip-btn"
-                  style={{ height: 34 }}
-                  disabled={migrating}
-                  onClick={async () => {
-                    setMigrating(true);
-                    setFeedback(null);
-                    const err = await onMigrateLocal();
-                    setMigrating(false);
-                    if (err) setFeedback({ type: 'error', text: err });
-                    else setFeedback({ type: 'success', text: '本机数据已合并到云端。' });
-                  }}
-                >
-                  <CloudUpload size={14} />
-                  {migrating ? '合并中…' : '合并本机数据'}
-                </button>
-              )}
               <input
                 ref={fileInputRef}
                 type="file"

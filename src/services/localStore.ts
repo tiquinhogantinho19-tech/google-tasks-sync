@@ -265,19 +265,6 @@ export function loadTheme(): 'light' | 'dark' {
   return 'light';
 }
 
-export function hasMigratableLocalData(): boolean {
-  try {
-    const raw = localStorage.getItem(LOCAL_DATA_KEY);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as Partial<AppDataSnapshot>;
-    const taskCount = Array.isArray(parsed.tasks) ? parsed.tasks.length : 0;
-    const courseCount = Array.isArray(parsed.courses) ? parsed.courses.length : 0;
-    return taskCount > 0 || courseCount > 0;
-  } catch {
-    return false;
-  }
-}
-
 export function saveTheme(theme: 'light' | 'dark'): void {
   try {
     localStorage.setItem(THEME_KEY, theme);

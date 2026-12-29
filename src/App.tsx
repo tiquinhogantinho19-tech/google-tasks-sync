@@ -677,7 +677,6 @@ export function App() {
             onSignUp={app.signUpCloud}
             onSignOut={app.signOutCloud}
             onManualSync={() => app.refreshCloudData(false)}
-            onMigrateLocal={app.migrateLocalToCloud}
             onExportJson={app.exportBackupJson}
             onExportIcs={app.exportCalendarIcs}
             onImportJson={app.importBackupJson}

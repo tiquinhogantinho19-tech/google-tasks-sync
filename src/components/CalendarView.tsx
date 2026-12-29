@@ -19,6 +19,7 @@ import {
   isTimeWindowTask,
 } from '../utils/date';
 import { useCurrentDate } from '../hooks/useCurrentDate';
+import { getCnHolidayInfo } from '../utils/cnHolidays';
 import {
   getCoursesForDateSorted,
   getSemesterWeekForDate,
@@ -146,6 +147,7 @@ export function CalendarView({
     return coursesByDate.get(selectedYmd) ?? getCoursesForDateSorted(selectedYmd, courses, timetableSettings);
   }, [showCourses, coursesByDate, selectedYmd, courses, timetableSettings]);
   const selectedWeekNum = getSemesterWeekForDate(selectedYmd, timetableSettings);
+  const selectedHoliday = getCnHolidayInfo(selectedYmd);
   const currentStartMonday = normalizeToMondayYMD(timetableSettings.semesterStartDate);
 
   const moveMonth = (offset: number) => {
@@ -311,13 +313,14 @@ export function CalendarView({
 
             const visiblePills = combined.slice(0, 3);
             const extraCount = combined.length - visiblePills.length;
+            const holiday = getCnHolidayInfo(cell.ymd);
 
             return (
               <div
                 key={cell.ymd}
                 className={`calendar-cell ${cell.inCurrentMonth ? '' : 'other-month'} ${
                   isSelected ? 'selected' : ''
-                }`}
+                } ${holiday ? `is-holiday-${holiday.kind}` : ''}`}
                 onClick={() => setSelectedYmd(cell.ymd)}
               >
                 <button
@@ -325,7 +328,11 @@ export function CalendarView({
                   type="button"
                   aria-pressed={isSelected}
                   aria-current={cell.isToday ? 'date' : undefined}
-                  aria-label={`${formatFullDateCN(cell.ymd)}，${combined.length} 项安排`}
+                  aria-label={`${formatFullDateCN(cell.ymd)}${
+                    holiday
+                      ? `，${holiday.dayLabel || holiday.holidayName}（${holiday.badge}）`
+                      : ''
+                  }，${combined.length} 项安排`}
                 >
                   {showRowWeekBadge ? (
                     <span
@@ -338,7 +345,26 @@ export function CalendarView({
                   <span className={`calendar-day-num ${cell.isToday ? 'today' : ''}`}>
                     {cell.dayNumber}
                   </span>
+                  {holiday && (
+                    <span
+                      className={`cal-holiday-badge ${holiday.kind}`}
+                      title={
+                        holiday.kind === 'rest'
+                          ? `${holiday.holidayName}放假`
+                          : `${holiday.holidayName}调休上班`
+                      }
+                      aria-hidden="true"
+                    >
+                      {holiday.badge}
+                    </span>
+                  )}
                 </button>
+
+                {holiday?.dayLabel && (
+                  <div className="cal-festival-label" title={holiday.holidayName}>
+                    {holiday.dayLabel}
+                  </div>
+                )}
 
                 {visiblePills.map((item) =>
                   item.kind === 'course' ? (
@@ -401,6 +427,14 @@ export function CalendarView({
       <aside className="calendar-agenda">
         <div className="agenda-header">
           <h2>{formatFullDateCN(selectedYmd).replace(/^\d+年/, '')}</h2>
+          {selectedHoliday && (
+            <span className={`agenda-holiday-pill ${selectedHoliday.kind}`}>
+              {selectedHoliday.badge} ·{' '}
+              {selectedHoliday.kind === 'rest'
+                ? selectedHoliday.dayLabel || selectedHoliday.holidayName
+                : `${selectedHoliday.holidayName}调休`}
+            </span>
+          )}
           {selectedWeekNum >= 1 && selectedWeekNum <= timetableSettings.totalWeeks && (
             <button
               type="button"

@@ -25,6 +25,7 @@ import { computeNextRepeatDates } from '../src/utils/date.ts';
 import { dedupeSnapshotForMerge } from '../src/utils/backupDedupe.ts';
 import { buildScheduleIcs } from '../src/utils/icsExport.ts';
 import { findCourseTimeConflicts } from '../src/utils/timetable.ts';
+import { getCnHolidayInfo } from '../src/utils/cnHolidays.ts';
 
 function installMemoryStorage() {
   const store = new Map();
@@ -434,4 +435,31 @@ test('findCourseTimeConflicts: detects overlapping periods/weeks and ignores dis
     ).length,
     0,
   );
+});
+
+test('getCnHolidayInfo: accurately maps 2025-2027 official China statutory holidays (休) and adjusted workdays (班)', () => {
+  assert.deepEqual(getCnHolidayInfo('2026-01-01'), {
+    kind: 'rest',
+    badge: '休',
+    holidayName: '元旦',
+    dayLabel: '元旦',
+  });
+  assert.deepEqual(getCnHolidayInfo('2026-01-04'), {
+    kind: 'work',
+    badge: '班',
+    holidayName: '元旦',
+  });
+  assert.equal(getCnHolidayInfo('2026-02-17')?.dayLabel, '春节');
+  assert.equal(getCnHolidayInfo('2026-02-17')?.badge, '休');
+  assert.equal(getCnHolidayInfo('2026-10-01')?.dayLabel, '国庆');
+  assert.equal(getCnHolidayInfo('2026-10-07')?.badge, '休');
+  assert.equal(getCnHolidayInfo('2027-01-01')?.dayLabel, '元旦');
+  assert.equal(getCnHolidayInfo('2027-01-03')?.badge, '休');
+  assert.equal(getCnHolidayInfo('2027-02-05')?.dayLabel, '除夕');
+  assert.equal(getCnHolidayInfo('2027-02-06')?.dayLabel, '春节');
+  assert.equal(getCnHolidayInfo('2027-05-08')?.badge, '班');
+  assert.equal(getCnHolidayInfo('2026-12-28'), null);
+  // Future-year fixed solar holiday fallback
+  assert.equal(getCnHolidayInfo('2028-10-01')?.badge, '休');
+  assert.equal(getCnHolidayInfo('2028-10-01')?.dayLabel, '国庆');
 });

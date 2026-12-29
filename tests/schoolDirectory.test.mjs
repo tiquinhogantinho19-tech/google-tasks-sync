@@ -82,4 +82,19 @@ test('离线目录可按校名检索，域名唯一，所有维护的快捷入�
       assert.equal(schoolDestination(school, key).url, 'https://' + host + '/');
     }
   }
+
+  // Verify broad nationwide coverage for academic portals and WebVPNs
+  const withAcademic = Object.values(shortcuts).filter(e => Boolean(e.academic)).length;
+  const withVpn = Object.values(shortcuts).filter(e => Boolean(e.vpn)).length;
+  assert.ok(withAcademic >= 1400, `academic count too low: ${withAcademic}`);
+  assert.ok(withVpn >= 1300, `vpn count too low: ${withVpn}`);
+
+  // Verify migrated domain (东华理工大学 ecit -> ecut) works by full name, short alias, and legacy acronym
+  const ecut = findSchools(directory, '东华理工大学').match;
+  assert.ok(ecut);
+  assert.equal(ecut.domain, 'ecut.edu.cn');
+  assert.equal(findSchools(directory, '东华理工').match, ecut);
+  assert.equal(findSchools(directory, 'ecit').match, ecut);
+  assert.equal(schoolDestination(ecut, 'academic')?.host, 'jw.ecut.edu.cn');
+  assert.equal(schoolDestination(ecut, 'vpn')?.host, 'webvpn.ecut.edu.cn');
 });

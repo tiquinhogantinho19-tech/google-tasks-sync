@@ -503,6 +503,17 @@ test('全局搜索覆盖课表课程，且设置页支持手动检查更新与�
   await p.locator('.course-conflict-hint').getByText(/数据结构与算法/).waitFor();
   await fits(p, '.modal-card, .course-conflict-hint');
   await p.keyboard.press('Escape');
+
+  // Calendar displays statutory China holidays (休 / 班) and festival name cleanly without overflow
+  await p.locator('.mobile-nav-wrap').getByText('日历', { exact: true }).click();
+  await p.getByRole('button', { name: '下个月' }).click();
+  await p.locator('.planner-title').getByText('2027年1月').waitFor();
+  await p.locator('.cal-holiday-badge.rest').first().waitFor();
+  await p.locator('.cal-festival-label').getByText('元旦').waitFor();
+  await p.locator('.cal-holiday-badge.work').first().waitFor();
+  await p.locator('.calendar-cell.is-holiday-rest').first().click();
+  await p.locator('.agenda-holiday-pill.rest').getByText(/休 · 元旦/).waitFor();
+  await fits(p, '.calendar-layout, .calendar-grid, .calendar-agenda, .agenda-header');
 });
 
 test('悬浮 AI 不挡住滚动到底部的最后一项，切换屏宽会收起手机抽屉', async t => {

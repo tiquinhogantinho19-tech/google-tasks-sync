@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { BookOpen, ChevronRight, ExternalLink, Globe, KeyRound, Lock, LogIn, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
-import shortcuts from '../data/school-shortcuts.json';
 import {
   buildSchoolIndex, findSchools, isSchoolQuery, schoolDestination, schoolEntrances,
   type School, type SchoolEntrance,
@@ -39,7 +38,10 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
       return;
     }
     let cancelled = false;
-    import('../data/schools.json').then(({ default: rows }) => {
+    Promise.all([
+      import('../data/schools.json'),
+      import('../data/school-shortcuts.json'),
+    ]).then(([{ default: rows }, { default: shortcuts }]) => {
       index ??= buildSchoolIndex(rows, shortcuts);
       if (!cancelled) setSchools(index);
     }).catch(() => {
@@ -59,10 +61,11 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
   const selected = destinations.find(row => row.key === entrance && row.dest) ?? destinations[0];
   const target = selected?.dest;
   const missing = destinations.some(row => !row.dest);
-  const note = discovery.message ?? (loading ? '查找入口中…'
-    : incomplete ? (embedded ? '部分入口暂未获取' : '官网不支持跨站读取')
-    : discovery.status === 'file' ? '已从本地网页补充入口'
-    : '');
+  const note = discovery.message ?? (missing
+    ? (loading ? '查找入口中…'
+      : incomplete ? (embedded ? '部分入口暂未获取' : '官网不支持跨站读取')
+      : '')
+    : discovery.status === 'file' ? '已从本地网页补充入口' : '');
 
   function edit(next: string) {
     setActive(-1);
