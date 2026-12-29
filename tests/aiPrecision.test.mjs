@@ -19,6 +19,12 @@ import {
   resolveGlmOcrCredentials,
 } from '../src/services/aiConfigStore.ts';
 import { parseGlmOcrStructuredOutput } from '../src/services/glmOcrService.ts';
+import {
+  classifyAndParseQrPayload,
+  extractHttpUrlFromQrText,
+} from '../src/utils/qrTimetable.ts';
+import { parsePortalTimetable } from '../src/utils/timetableParser.ts';
+import { DEFAULT_PERIODS } from '../src/utils/timetable.ts';
 
 test('稀疏周课表 Excel 完整展开合并单元格并保留同格换行与星期节次坐标，绝不串列', () => {
   const rawRows = [
@@ -214,4 +220,82 @@ test('GLM-OCR 输出解析（HTML 合并表格与 Markdown 管道表）及智谱
   };
   assert.equal(hasGlmOcrReady(dsCfg), false);
   assert.equal(hasGlmOcrReady({ ...dsCfg, ocrApiKey: 'zhipu-ocr-key' }), true);
+});
+
+test('扫码链接识别：完美校园 H5 与任意网页链接自动提取网址并开启内置登录自动识别，私有协议不误跳', async () => {
+  const settings = {
+    semesterName: '2026秋',
+    semesterStartDate: '2026-09-07',
+    totalWeeks: 20,
+    periods: DEFAULT_PERIODS,
+  };
+
+  // 1. 完美校园带分享文案包裹的 H5 链接
+  const wanmeiText = '我在完美校园分享了课表，点此查看：https://h5.59wanmei.com/course/shareCoursePreview?id=9988。';
+  assert.equal(
+    extractHttpUrlFromQrText(wanmeiText),
+    'https://h5.59wanmei.com/course/shareCoursePreview?id=9988',
+  );
+  const wanmeiRes = await classifyAndParseQrPayload(wanmeiText, settings);
+  assert.equal(wanmeiRes.kind, 'auth_gated');
+  assert.equal(wanmeiRes.platform, '完美校园');
+  assert.equal(wanmeiRes.autoOpenPortal, true);
+  assert.equal(wanmeiRes.portalUrl, 'https://h5.59wanmei.com/course/shareCoursePreview?id=9988');
+
+  // 2. 完美校园 App 私有协议（非 http/https）不强行跳网页
+  const wanxiaoScheme = await classifyAndParseQrPayload('wanxiao://course/share?id=123', settings);
+  assert.equal(wanxiaoScheme.kind, 'auth_gated');
+  assert.equal(wanxiaoScheme.autoOpenPortal, false);
+  assert.equal(wanxiaoScheme.portalUrl, undefined);
+
+  // 3. 普通第三方/自建网页课表链接同样支持自动跳转登录并识别
+  const genericUrl = await classifyAndParseQrPayload('https://kb.mycampus.cn/mobile/table', settings);
+  assert.equal(genericUrl.kind, 'auth_gated');
+  assert.equal(genericUrl.autoOpenPortal, true);
+  assert.equal(genericUrl.portalUrl, 'https://kb.mycampus.cn/mobile/table');
+
+  // 4. 非链接纯文本
+  const plain = await classifyAndParseQrPayload('只是一段普通文字', settings);
+  assert.equal(plain.kind, 'unsupported');
+});
+
+test('完美校园 / 移动端 H5 多行卡片列表课表本地直出解析，不误把教师名当课名', () => {
+  const wanmeiPageText = `
+分享课表
+共有 3 门课
+思想道德与法治
+周一 1-2节 · 涂建芳 · 地质宫南侧203（一楼）
+1-16周
+高等数学A1
+周一 3-4节 · 张三 · 教1-204
+1-8周, 10-16周(单)
+大学体育
+周二 5-6节 · 刘文涛 · 体育馆
+2-16周(双)
+放弃
+确认导入
+`;
+  const parsed = parsePortalTimetable('', wanmeiPageText);
+  assert.equal(parsed.courses.length, 3);
+  assert.equal(parsed.courses[0].name, '思想道德与法治');
+  assert.equal(parsed.courses[0].dayOfWeek, 1);
+  assert.equal(parsed.courses[0].startPeriod, 1);
+  assert.equal(parsed.courses[0].endPeriod, 2);
+  assert.equal(parsed.courses[0].teacher, '涂建芳');
+  assert.equal(parsed.courses[0].location, '地质宫南侧203（一楼）');
+  assert.equal(parsed.courses[0].startWeek, 1);
+  assert.equal(parsed.courses[0].endWeek, 16);
+
+  assert.equal(parsed.courses[1].name, '高等数学A1');
+  assert.equal(parsed.courses[1].startPeriod, 3);
+  assert.equal(parsed.courses[1].endPeriod, 4);
+  assert.equal(parsed.courses[1].teacher, '张三');
+  assert.equal(parsed.courses[1].location, '教1-204');
+  assert.deepEqual(parsed.courses[1].weeks, [1, 2, 3, 4, 5, 6, 7, 8, 11, 13, 15]);
+
+  assert.equal(parsed.courses[2].name, '大学体育');
+  assert.equal(parsed.courses[2].dayOfWeek, 2);
+  assert.equal(parsed.courses[2].startPeriod, 5);
+  assert.equal(parsed.courses[2].endPeriod, 6);
+  assert.equal(parsed.courses[2].weekType, 'even');
 });

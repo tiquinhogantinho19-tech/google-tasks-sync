@@ -100,6 +100,97 @@ function extractPortalFrame() {
 
 const FRAME_EXTRACT_SCRIPT = `(${extractPortalFrame.toString()})()`;
 
+function detectPortalFrame() {
+  const isVisible = (el) => {
+    if (!el || !el.getClientRects?.().length) return false;
+    try {
+      const st = getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity || '1') > 0;
+    } catch {
+      return true;
+    }
+  };
+  if (
+    Array.from(document.querySelectorAll('input[type=password], input[autocomplete=one-time-code]')).some(
+      (el) => isVisible(el),
+    )
+  ) {
+    return { login: true };
+  }
+  const smsInputs = Array.from(
+    document.querySelectorAll(
+      "input[placeholder*='验证码'], input[placeholder*='短信'], input[placeholder*='手机号'], input[name*='captcha'], input[name*='verify']",
+    ),
+  ).filter((el) => isVisible(el));
+  const bodyHead = (document.body?.innerText || '').slice(0, 1200);
+  if (smsInputs.length >= 1 && /登录|登入|身份认证|获取验证码|短信登录/.test(bodyHead)) {
+    return { login: true };
+  }
+  const dayTokens = [
+    '周一', '周二', '周三', '周四', '周五', '周六', '周日', '周天',
+    '星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日', '星期天',
+  ];
+  const periodRe = /第?\s*\d{1,2}\s*[-~～]\s*\d{1,2}\s*节|第\s*[1-9一二三四五六七八九十]\s*大?节|\b0?[89]:\d{2}\b|\b1[0-9]:\d{2}\b/g;
+  const weekRangeRe = /\d{1,2}\s*[-~～至到]\s*\d{1,2}\s*周|第\s*\d{1,2}\s*周|[（(][单双]周?[）)]/g;
+  const cardScheduleRe = /(?:星期|周)[一二三四五六日天]\s*(?:第?\s*\d{1,2}\s*[-~～—–至到]\s*\d{1,2}\s*节|\d{1,2}\s*[:：]\s*\d{2}\s*[-~～]\s*\d{1,2}\s*[:：]\s*\d{2})/g;
+  const appOnlyRe = /请在完美校园.{0,8}打开|请使用完美校园|前往完美校园|下载完美校园|仅支持.{0,10}客户端|请在.{0,10}(?:APP|客户端|微信|钉钉|学习通).{0,6}打开/i;
+
+  let tableReady = false;
+  for (const tbl of document.querySelectorAll('table')) {
+    if (!isVisible(tbl)) continue;
+    const txt = (tbl.innerText || '').trim();
+    if (txt.length < 160) continue;
+    const foundDays = new Set();
+    dayTokens.forEach((tok, idx) => {
+      if (txt.includes(tok)) foundDays.add(idx % 8);
+    });
+    const pHits = (txt.match(periodRe) || []).length;
+    const wHits = (txt.match(weekRangeRe) || []).length;
+    if (foundDays.size >= 4 && (pHits >= 3 || wHits >= 2)) {
+      tableReady = true;
+      break;
+    }
+  }
+  const bodyText = (document.body?.innerText || '').slice(0, 30000);
+  const titleHint = /课表|课程表|分享课表|我的课程|学期课表|schedule|timetable/i.test(document.title || '');
+  return {
+    login: false,
+    tableReady,
+    cardHits: (bodyText.match(cardScheduleRe) || []).length,
+    weekHits: (bodyText.match(weekRangeRe) || []).length,
+    titleHint,
+    appOnly: appOnlyRe.test(bodyText),
+  };
+}
+
+const FRAME_DETECT_SCRIPT = `(${detectPortalFrame.toString()})()`;
+
+async function detectPortalPage(wc) {
+  const frames = wc.mainFrame?.framesInSubtree || [];
+  let tableReady = false;
+  let cardHits = 0;
+  let weekHits = 0;
+  let titleHint = false;
+  let appOnly = false;
+  for (const frame of frames) {
+    if (frame.detached) continue;
+    const res = await frame.executeJavaScript(FRAME_DETECT_SCRIPT).catch(() => null);
+    if (!res) continue;
+    if (res.login) return { status: 'login' };
+    if (res.tableReady) tableReady = true;
+    cardHits += res.cardHits || 0;
+    weekHits += res.weekHits || 0;
+    if (res.titleHint) titleHint = true;
+    if (res.appOnly) appOnly = true;
+  }
+  const cardReady = cardHits >= 3 && (weekHits >= 2 || titleHint || cardHits >= 5);
+  if (tableReady || cardReady) {
+    return { status: 'ready', reason: tableReady ? 'table' : 'cards' };
+  }
+  if (appOnly) return { status: 'app_only' };
+  return { status: 'browsing' };
+}
+
 async function readPortalPage(wc) {
   const pageUrl = wc.getURL();
   const mainFrame = wc.mainFrame;
@@ -150,7 +241,7 @@ async function readPortalPage(wc) {
   };
 }
 
-function openCampusPortalAndExtract(rawUrl) {
+function openCampusPortalAndExtract(rawUrl, options = {}) {
   return new Promise((resolve) => {
     const startUrl = normalizePortalUrl(rawUrl);
     if (!startUrl) {
@@ -218,9 +309,29 @@ function openCampusPortalAndExtract(rawUrl) {
     let settled = false;
     let extracting = false;
     let clearing = false;
+    let autoExtractEnabled = Boolean(options?.autoExtract);
+    let timetableDetected = false;
+    let autoExtractPending = false;
+    let sawAppOnly = false;
+    let probeTimer = null;
+    let autoTimer = null;
+
+    const clearTimers = () => {
+      if (probeTimer) {
+        clearTimeout(probeTimer);
+        probeTimer = null;
+      }
+      if (autoTimer) {
+        clearTimeout(autoTimer);
+        autoTimer = null;
+      }
+      autoExtractPending = false;
+    };
+
     const finish = (payload) => {
       if (settled) return;
       settled = true;
+      clearTimers();
       ipcMain.removeListener('portal:toolbar-action', onToolbarAction);
       activePortalWindow = null;
       closeViews();
@@ -240,8 +351,99 @@ function openCampusPortalAndExtract(rawUrl) {
         canGoForward: wc.navigationHistory.canGoForward(),
         extracting,
         clearing,
+        autoExtractEnabled,
+        autoExtractPending,
+        timetableDetected,
         ...extra,
       });
+    };
+
+    const runExtraction = async (triggeredByAuto = false) => {
+      const wc = current();
+      if (settled || !wc || wc.isDestroyed() || extracting || clearing) return;
+      if (wc.isLoadingMainFrame()) {
+        if (!triggeredByAuto) pushState({ statusText: '请等待课表页面加载完成' });
+        else scheduleProbe(1200);
+        return;
+      }
+      clearTimers();
+      extracting = true;
+      pushState({ statusText: triggeredByAuto ? '检测到课表，正在自动提取...' : '正在读取课表与子页面...' });
+      let timeout;
+      try {
+        const result = await Promise.race([
+          readPortalPage(wc),
+          new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(new Error('提取超时，请刷新后重试')), 10000);
+          }),
+        ]);
+        if (wc !== current()) throw new Error('页面已切换，请重新提取');
+        finish({ ok: true, url: startUrl, autoExtracted: triggeredByAuto, ...result });
+      } catch (err) {
+        extracting = false;
+        pushState({ statusText: err.message || '提取失败，请刷新重试' });
+        scheduleProbe(2200);
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+
+    const startAutoExtractCountdown = () => {
+      if (autoTimer) clearTimeout(autoTimer);
+      autoTimer = null;
+      if (settled || extracting || clearing) return;
+      autoExtractPending = true;
+      pushState({ statusText: '已检测到课表，1.5秒后自动提取（点「暂停自动」可手动切换学期）' });
+      autoTimer = setTimeout(() => {
+        autoTimer = null;
+        if (!autoExtractPending || settled || extracting || clearing) return;
+        autoExtractPending = false;
+        void runExtraction(true);
+      }, 1500);
+    };
+
+    const scheduleProbe = (delayMs = 1800) => {
+      if (probeTimer) clearTimeout(probeTimer);
+      probeTimer = null;
+      if (settled || extracting || clearing || autoExtractPending) return;
+      probeTimer = setTimeout(() => {
+        probeTimer = null;
+        void runProbe();
+      }, delayMs);
+    };
+
+    const runProbe = async () => {
+      const wc = current();
+      if (settled || !wc || wc.isDestroyed() || extracting || clearing || autoExtractPending) return;
+      if (wc.isLoadingMainFrame()) {
+        scheduleProbe(1200);
+        return;
+      }
+      const res = await detectPortalPage(wc).catch(() => ({ status: 'browsing' }));
+      if (settled || wc !== current() || extracting || clearing || autoExtractPending) return;
+      if (res.status === 'ready') {
+        timetableDetected = true;
+        if (autoExtractEnabled) {
+          startAutoExtractCountdown();
+        } else {
+          pushState({ statusText: '已检测到课表，点击右侧按钮立即提取' });
+        }
+        return;
+      }
+      timetableDetected = false;
+      if (res.status === 'login') {
+        pushState({
+          statusText: autoExtractEnabled ? '请先完成登录，进入课表页后将自动提取' : '请先登录并进入课表页',
+        });
+        scheduleProbe(2200);
+      } else if (res.status === 'app_only') {
+        sawAppOnly = true;
+        pushState({ statusText: '该页面限制在原 App 内打开，可返回使用原图/截图导课' });
+        scheduleProbe(2600);
+      } else {
+        pushState();
+        scheduleProbe(2000);
+      }
     };
 
     const allowedNavigation = (url) => url === 'about:blank' ||
@@ -275,6 +477,13 @@ function openCampusPortalAndExtract(rawUrl) {
       const guardNavigation = (event) => {
         if (event.isMainFrame && !allowedNavigation(event.url)) {
           event.preventDefault();
+          if (/^[a-z][a-z0-9+.-]*:\/\//i.test(event.url || '')) {
+            sawAppOnly = true;
+            if (wc === current()) {
+              pushState({ statusText: '页面尝试唤起外部 App，若无法登录可返回用原图导课' });
+            }
+            return;
+          }
           if (wc === current()) pushState({ statusText: '仅支持 HTTP 或 HTTPS 网页' });
         }
       };
@@ -286,11 +495,27 @@ function openCampusPortalAndExtract(rawUrl) {
       };
       wc.on('did-start-loading', () => {
         loadError = '';
+        if (wc === current()) {
+          clearTimers();
+          timetableDetected = false;
+        }
         update();
       });
-      wc.on('did-stop-loading', update);
-      wc.on('did-navigate', update);
-      wc.on('did-navigate-in-page', update);
+      wc.on('did-stop-loading', () => {
+        update();
+        if (wc === current() && !loadError) scheduleProbe(900);
+      });
+      wc.on('did-navigate', () => {
+        if (wc === current()) {
+          clearTimers();
+          timetableDetected = false;
+        }
+        update();
+      });
+      wc.on('did-navigate-in-page', () => {
+        update();
+        if (wc === current()) scheduleProbe(900);
+      });
       wc.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
         if (!isMainFrame || code === -3) return;
         loadError = `加载失败 (${desc || code})，请检查网址或刷新`;
@@ -329,6 +554,8 @@ function openCampusPortalAndExtract(rawUrl) {
         if (nextUrl) wc.loadURL(nextUrl).catch(() => {});
         else pushState({ statusText: '请输入有效的教务网址' });
       } else if (action.type === 'clear-session') {
+        clearTimers();
+        timetableDetected = false;
         clearing = true;
         pushState();
         closeViews();
@@ -342,37 +569,32 @@ function openCampusPortalAndExtract(rawUrl) {
         }
         clearing = false;
         if (!settled) openView().loadURL(startUrl).catch(() => {});
+      } else if (action.type === 'toggle-auto') {
+        if (autoExtractPending) {
+          clearTimers();
+          autoExtractEnabled = false;
+          pushState({ statusText: '已暂停自动提取，确认学期后点击右侧按钮提取' });
+        } else {
+          autoExtractEnabled = !autoExtractEnabled;
+          if (autoExtractEnabled && timetableDetected) {
+            startAutoExtractCountdown();
+          } else {
+            pushState();
+            if (autoExtractEnabled) scheduleProbe(400);
+          }
+        }
       } else if (action.type === 'cancel') {
-        finish({ ok: false, cancelled: true });
+        finish({ ok: false, cancelled: true, ...(sawAppOnly ? { appOnlyBlocked: true } : {}) });
       } else if (action.type === 'extract') {
-        if (wc.isLoadingMainFrame()) {
-          pushState({ statusText: '请等待课表页面加载完成' });
-          return;
-        }
-        extracting = true;
-        pushState();
-        let timeout;
-        try {
-          const result = await Promise.race([
-            readPortalPage(wc),
-            new Promise((_, reject) => {
-              timeout = setTimeout(() => reject(new Error('提取超时，请刷新后重试')), 10000);
-            }),
-          ]);
-          if (wc !== current()) throw new Error('页面已切换，请重新提取');
-          finish({ ok: true, url: startUrl, ...result });
-        } catch (err) {
-          extracting = false;
-          pushState({ statusText: err.message || '提取失败，请刷新重试' });
-        } finally {
-          clearTimeout(timeout);
-        }
+        await runExtraction(false);
       }
     };
 
     ipcMain.on('portal:toolbar-action', onToolbarAction);
 
-    portalWin.once('closed', () => finish({ ok: false, cancelled: true }));
+    portalWin.once('closed', () =>
+      finish({ ok: false, cancelled: true, ...(sawAppOnly ? { appOnlyBlocked: true } : {}) }),
+    );
     portalWin.loadFile(path.join(__dirname, 'portal-shell.html')).then(() => {
       if (!settled) openView().loadURL(startUrl).catch(() => {});
     }).catch(() => finish({ ok: false, error: '无法加载教务浏览器' }));
@@ -492,8 +714,17 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(() => {
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     if (permission === 'clipboard-read' || permission === 'clipboard-sanitized-write') {
+      callback(true);
+    } else if (
+      permission === 'media' &&
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      webContents === mainWindow.webContents &&
+      (!details?.mediaTypes ||
+        (details.mediaTypes.length > 0 && details.mediaTypes.every((t) => t === 'video')))
+    ) {
       callback(true);
     } else {
       callback(false);
@@ -531,11 +762,11 @@ app.whenReady().then(() => {
   ipcMain.on('school:cancel', (event, request) => {
     if (isAppFrame(event)) schoolReader?.cancel(request?.id);
   });
-  ipcMain.handle('portal:open-and-extract', (event, rawUrl) => {
+  ipcMain.handle('portal:open-and-extract', (event, rawUrl, options) => {
     if (!isAppFrame(event)) {
       return { ok: false, error: '请从日程清单中打开教务页面' };
     }
-    return openCampusPortalAndExtract(rawUrl);
+    return openCampusPortalAndExtract(rawUrl, options);
   });
 
   app.on('activate', () => {

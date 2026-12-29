@@ -9,5 +9,10 @@ contextBridge.exposeInMainWorld('desktopApp', {
     cancel: (request) => ipcRenderer.send('school:cancel', request),
   },
   setAppIcon: (iconId) => ipcRenderer.send('app:set-icon', String(iconId || 'porcelain')),
-  openCampusPortal: (url) => ipcRenderer.invoke('portal:open-and-extract', String(url || '')),
+  openCampusPortal: (url, options) =>
+    ipcRenderer.invoke(
+      'portal:open-and-extract',
+      String(url || ''),
+      options ? { autoExtract: Boolean(options.autoExtract) } : undefined,
+    ),
 });

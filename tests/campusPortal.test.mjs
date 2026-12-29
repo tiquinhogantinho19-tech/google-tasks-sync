@@ -65,9 +65,29 @@ test('Android 能力检查失败时回退至网页，Electron 只接收合法网
   const calls = [];
   window.desktopApp = {
     isElectron: true,
-    openCampusPortal: async url => { calls.push(url); return { ok: true }; },
+    openCampusPortal: async (url, options) => { calls.push(options ? [url, options] : url); return { ok: true }; },
   };
   await launchCampusPortalAndExtract('ftp://portal.example.edu');
   await launchCampusPortalAndExtract(target);
-  assert.deepEqual(calls, [target]);
+  await launchCampusPortalAndExtract(target, { autoExtract: true });
+  assert.deepEqual(calls, [target, [target, { autoExtract: true }]]);
+});
+
+test('Android 自动识别模式优先调用 openCampusPortalWithOptions 并向下兼容旧桥接', async () => {
+  const autoCalls = [];
+  globalThis.window = {
+    TasksAndroidBridge: {
+      isCampusPortalSupported: () => true,
+      openCampusPortal: () => false,
+      openCampusPortalWithOptions: (url, autoExtract) => {
+        autoCalls.push([url, autoExtract]);
+        return true;
+      },
+    },
+  };
+  const pending = launchCampusPortalAndExtract(target, { autoExtract: true });
+  window.__onNativePortalResult({ ok: true, autoExtracted: true, text: 'demo' });
+  const res = await pending;
+  assert.equal(res.autoExtracted, true);
+  assert.deepEqual(autoCalls, [[target, true]]);
 });

@@ -1,9 +1,10 @@
 import type { CourseItem, PeriodTime, TimetableSettings, WeekParity } from '../types';
+import { normalizePortalInputUrl } from './campusPortal.ts';
 import {
   autoParseTimetable,
   buildDynamicPeriodsFromCourses,
   type ParsedCourseDraft,
-} from './timetableParser';
+} from './timetableParser.ts';
 
 export type QrRgbaDecoder = (
   data: Uint8ClampedArray,
@@ -56,6 +57,8 @@ export type QrParseOutcome =
       message: string;
       tip: string;
       rawText: string;
+      portalUrl?: string;
+      autoOpenPortal?: boolean;
     }
   | {
       kind: 'unsupported';
@@ -438,9 +441,37 @@ export async function decodeQrFromImageFile(file: File): Promise<string | null> 
 }
 
 /**
+ * 从二维码内容或分享文案中安全提取可打开的 http(s) 网址
+ */
+export function extractHttpUrlFromQrText(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // 1. Direct URL
+  if (/^https?:\/\//i.test(trimmed) && !/\s/.test(trimmed)) {
+    return normalizePortalInputUrl(trimmed);
+  }
+
+  // 2. Embedded URL inside share text (e.g. "我在完美校园分享了课表 https://h5.59wanmei.com/...")
+  const urlMatch = trimmed.match(/https?:\/\/[^\s<>"'{}|\\^`【】（）()]+/i);
+  if (urlMatch) {
+    const cleaned = urlMatch[0].replace(/[.,;!?，。；！？、]+$/g, '');
+    const normalized = normalizePortalInputUrl(cleaned);
+    if (normalized) return normalized;
+  }
+
+  // 3. Bare host/path without spaces (e.g. "jwxt.ecut.edu.cn/login")
+  if (!/\s/.test(trimmed) && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[:/?#]|$)/i.test(trimmed)) {
+    return normalizePortalInputUrl(trimmed);
+  }
+
+  return null;
+}
+
+/**
  * 智能识别二维码内容：
  * 1. 本应用离线课表分享码（GTS1: / GTS0:）→ 直接解压导入
- * 2. 完美校园 / 学习通 / 超级课程表 / WakeUp / 教务内网等加密或需鉴权二维码 → 清晰提示并提供一键跳转「截图 / PDF 导课」
+ * 2. 完美校园 / 学习通 / 超级课程表 / WakeUp / 教务系统 / 任意网页链接 → 优先支持自动跳转内置浏览器登录并自动识别课表
  * 3. 开放格式（JSON / ICS / 文本课表）→ 自动本地解析
  * 4. 其他非课表二维码 → 清晰展示识别结果并引导使用截图 / PDF 导课
  */
@@ -488,21 +519,39 @@ export async function classifyAndParseQrPayload(
     }
   }
 
-  // 2. Auth-gated / encrypted campus app QR detection (Perfect Campus first!)
+  const portalUrl = extractHttpUrlFromQrText(trimmed) ?? undefined;
+
+  // 2. Auth-gated / campus app QR detection (Perfect Campus first!)
   if (
     /(?:59wanmei|17wanxiao|wanxiao)\.com/i.test(trimmed) ||
+    /^wanxiao:\/\//i.test(trimmed) ||
     /shareCoursePreview/i.test(trimmed) ||
     /完美校园/.test(trimmed)
   ) {
+    if (portalUrl) {
+      return {
+        kind: 'auth_gated',
+        platform: '完美校园',
+        badge: '支持内置打开并自动识别',
+        title: '已识别完美校园课表链接',
+        message:
+          '将在内置页面打开完美校园链接；完成登录并进入课表页后会自动探测并识别全部课程。',
+        tip: '若该链接限制只能在完美校园 App 内打开，可随时返回点击「导入原图」上传课表长截图。',
+        rawText: trimmed,
+        portalUrl,
+        autoOpenPortal: true,
+      };
+    }
     return {
       kind: 'auth_gated',
       platform: '完美校园',
-      badge: '需完美校园登录态',
-      title: '该二维码需完美校园登录态',
+      badge: 'App 私有协议',
+      title: '该二维码为完美校园 App 专属协议',
       message:
-        '已识别为「完美校园」课表分享二维码。完美校园后台接口强制校验 App 登录 Token，外部应用无法直接免登拉取课表数据。',
-      tip: '建议在完美校园打开整周课表截图（或从教务系统导出 PDF / Excel），点下方一键跳转「截图 / PDF 导课」即可快速导入。',
+        '已识别为「完美校园」私有协议链接（非网页地址），外部应用无法直接打开。',
+      tip: '请在完美校园打开课表并截屏，点击下方「导入原图」即可高精度识别。',
       rawText: trimmed,
+      autoOpenPortal: false,
     };
   }
 
@@ -510,12 +559,15 @@ export async function classifyAndParseQrPayload(
     return {
       kind: 'auth_gated',
       platform: '超星学习通',
-      badge: '需学习通登录态',
-      title: '该二维码需超星学习通登录态',
-      message:
-        '已识别为超星 / 学习通链接，需要校内账号登录态才能获取课程数据，第三方无法直接免登读取。',
-      tip: '可截取整周课表图片或导出教务 PDF / Excel，点击下方一键前往「截图 / PDF 导课」。',
+      badge: portalUrl ? '支持内置登录识别' : '需学习通登录态',
+      title: portalUrl ? '已识别超星学习通链接' : '该二维码需超星学习通登录态',
+      message: portalUrl
+        ? '将在内置页面打开超星 / 学习通，完成登录后进入课表页即可自动提取。'
+        : '已识别为超星 / 学习通分享内容，需在原 App 内查看。',
+      tip: '如页面无法直接提取，也可截取整周课表原图或导出 PDF 后导入。',
       rawText: trimmed,
+      portalUrl,
+      autoOpenPortal: Boolean(portalUrl),
     };
   }
 
@@ -523,12 +575,15 @@ export async function classifyAndParseQrPayload(
     return {
       kind: 'auth_gated',
       platform: '超级课程表',
-      badge: '需原 App 登录态',
-      title: '该二维码需超级课程表登录态',
-      message:
-        '已识别为超级课程表分享链接，受限于平台登录态与接口鉴权，第三方应用无法直接拉取课表。',
-      tip: '可在课表页截取整周截图或导出教务 PDF，点击下方一键跳转「截图 / PDF 导课」。',
+      badge: portalUrl ? '支持内置打开识别' : '需原 App 登录态',
+      title: portalUrl ? '已识别超级课程表链接' : '该二维码需超级课程表登录态',
+      message: portalUrl
+        ? '将在内置页面尝试打开超级课程表链接，进入课表后自动识别课程。'
+        : '已识别为超级课程表分享内容，受限于平台鉴权无法直接免登读取。',
+      tip: '若页面限制仅在原 App 内打开，可在课表页截取整周原图导入。',
       rawText: trimmed,
+      portalUrl,
+      autoOpenPortal: Boolean(portalUrl),
     };
   }
 
@@ -536,30 +591,35 @@ export async function classifyAndParseQrPayload(
     return {
       kind: 'auth_gated',
       platform: 'WakeUp 课程表',
-      badge: '需 WakeUp 接口鉴权',
-      title: '该二维码为 WakeUp 专属分享链接',
-      message:
-        'WakeUp 云端口令/分享链接依赖其服务端接口拉取，外部应用无法直接读取。你可以从 WakeUp 导出 .ics 日历文件或直接截整周课表图导入。',
-      tip: '点下方一键跳转「截图 / PDF / ICS 导课」，上传 .ics 文件或课表截图即可自动识别。',
+      badge: portalUrl ? '支持内置打开识别' : '需 WakeUp 口令/ICS',
+      title: portalUrl ? '已识别 WakeUp 分享链接' : '该二维码为 WakeUp 专属口令',
+      message: portalUrl
+        ? '将在内置页面打开 WakeUp 链接并尝试自动识别课表内容。'
+        : 'WakeUp 云端口令依赖其专属接口，你可以从 WakeUp 导出 .ics 日历文件或直接截整周课表图导入。',
+      tip: '也可点下方直接导入 .ics 文件或课表原图。',
       rawText: trimmed,
+      portalUrl,
+      autoOpenPortal: Boolean(portalUrl),
     };
   }
 
   if (
-    /^https?:\/\//i.test(trimmed) &&
+    portalUrl &&
     /(?:jwxt|jwgl|zfsoft|urp|edu\.cn|coursetable|curriculum|schedule|sso|cas|auth|login|shareCourse)/i.test(
-      trimmed,
+      portalUrl,
     )
   ) {
     return {
       kind: 'auth_gated',
-      platform: '校园教务 / 第三方应用',
-      badge: '需登录态 / 校内鉴权',
-      title: '该二维码需校园账号登录态',
+      platform: '校园教务 / 统一认证',
+      badge: '自动跳转登录并识别',
+      title: '已识别校园教务链接',
       message:
-        '已识别为校园教务系统或第三方课表应用链接，需要登录认证后才能查看数据，无法直接免登导入。',
-      tip: '可在浏览器登录后另存网页 / 导出 PDF，或截取整周课表图，点击下方一键跳转「截图 / PDF 导课」。',
+        '将自动在内置浏览器打开该链接；完成登录并进入个人课表页后，应用会自动检测并提取课表。',
+      tip: '若学校限制仅限校内网访问，可先连接校园 VPN 或使用 PDF / 原图导入。',
       rawText: trimmed,
+      portalUrl,
+      autoOpenPortal: true,
     };
   }
 
@@ -575,14 +635,27 @@ export async function classifyAndParseQrPayload(
     };
   }
 
-  // 4. Other non-timetable URL or plain text QR
-  const isUrl = /^https?:\/\//i.test(trimmed);
+  // 4. Any other valid HTTP(S) web URL → allow opening in embedded portal browser & auto-detecting timetable!
+  if (portalUrl) {
+    return {
+      kind: 'auth_gated',
+      platform: '网页课表链接',
+      badge: '支持内置登录识别',
+      title: '已识别网页链接',
+      message:
+        '将自动在内置页面打开该链接；若页面需要登录，登录后进入课表页即可自动识别课程。',
+      tip: '如果打开后不是标准表格，应用会自动结合 AI 识别整页内容；也可改用原图/PDF 导入。',
+      rawText: trimmed,
+      portalUrl,
+      autoOpenPortal: true,
+    };
+  }
+
+  // 5. Other non-timetable plain text QR
   return {
     kind: 'unsupported',
-    title: isUrl ? '识别到网页链接，非直接课表数据' : '已识别二维码，但未检测到课表内容',
-    message: isUrl
-      ? '该二维码指向外部网页（可能需要登录后查看），不含可直接解析的课表结构。建议截图或导出 PDF 后导入。'
-      : '该二维码内容不是本应用分享码，也不是可解析的 JSON / ICS / 文本课表。',
+    title: '已识别二维码，但未检测到课表或网页链接',
+    message: '该二维码内容不是本应用分享码、网址链接，也不是可解析的 JSON / ICS / 文本课表。',
     rawText: trimmed,
   };
 }

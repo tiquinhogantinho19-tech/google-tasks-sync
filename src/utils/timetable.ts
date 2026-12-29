@@ -4,9 +4,9 @@ import {
   type CourseItem,
   type PeriodTime,
   type TimetableSettings,
-} from '../types';
-import { addDaysYMD, formatDateYMD, getTodayYMD, parseDateYMD } from './date';
-import { generateId, nowIso } from './id';
+} from '../types/index.ts';
+import { addDaysYMD, formatDateYMD, getTodayYMD, parseDateYMD } from './date.ts';
+import { generateId, nowIso } from './id.ts';
 
 export const DEFAULT_PERIODS: PeriodTime[] = [
   { period: 1, start: '08:00', end: '08:45' },

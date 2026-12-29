@@ -15,6 +15,12 @@ export interface CampusPortalExtractResult {
   imageDataUrl?: string;
   frameCount?: number;
   tableCount?: number;
+  autoExtracted?: boolean;
+  appOnlyBlocked?: boolean;
+}
+
+export interface CampusPortalLaunchOptions {
+  autoExtract?: boolean;
 }
 
 export interface SavedPortalEntry {
@@ -27,12 +33,16 @@ const RECENT_PORTALS_KEY = 'gts_recent_campus_portals_v1';
 
 interface DesktopAppPortalBridge {
   isElectron?: boolean;
-  openCampusPortal?: (url: string) => Promise<CampusPortalExtractResult>;
+  openCampusPortal?: (
+    url: string,
+    options?: CampusPortalLaunchOptions,
+  ) => Promise<CampusPortalExtractResult>;
 }
 
 interface AndroidPortalBridge {
   isCampusPortalSupported?: () => boolean;
   openCampusPortal?: (url: string) => boolean;
+  openCampusPortalWithOptions?: (url: string, autoExtract: boolean) => boolean;
 }
 
 function getDesktopBridge(): DesktopAppPortalBridge | undefined {
@@ -135,16 +145,20 @@ export function removeRecentPortalEntry(url: string): SavedPortalEntry[] {
  */
 export async function launchCampusPortalAndExtract(
   rawUrl: string,
+  options?: CampusPortalLaunchOptions,
 ): Promise<CampusPortalExtractResult> {
   const normalized = normalizePortalInputUrl(rawUrl);
   if (!normalized) {
     return { ok: false, error: '请输入正确的学校教务系统网址（如 https://jwxt.xxx.edu.cn）' };
   }
 
+  const autoExtract = Boolean(options?.autoExtract);
   const mode = getPortalRuntimeMode();
   if (mode === 'electron') {
     const desktop = getDesktopBridge()!;
-    return await desktop.openCampusPortal!(normalized);
+    return autoExtract
+      ? await desktop.openCampusPortal!(normalized, { autoExtract: true })
+      : await desktop.openCampusPortal!(normalized);
   }
 
   if (mode === 'android') {
@@ -163,7 +177,11 @@ export async function launchCampusPortalAndExtract(
       };
       win.__onNativePortalResult = finish;
       try {
-        if (android.openCampusPortal!(normalized)) return;
+        const launched =
+          autoExtract && typeof android.openCampusPortalWithOptions === 'function'
+            ? android.openCampusPortalWithOptions(normalized, true)
+            : android.openCampusPortal!(normalized);
+        if (launched) return;
       } catch {
         // Synchronous bridge failures need the same cleanup as a rejected launch.
       }

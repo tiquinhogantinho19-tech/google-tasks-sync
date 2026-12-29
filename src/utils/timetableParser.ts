@@ -1,6 +1,6 @@
-import type { CourseItem, PeriodTime, TimetableSettings, WeekParity } from '../types';
-import { formatDateYMD } from './date';
-import { generateId, nowIso } from './id';
+import type { CourseItem, PeriodTime, TimetableSettings, WeekParity } from '../types/index.ts';
+import { formatDateYMD } from './date.ts';
+import { generateId, nowIso } from './id.ts';
 import {
   DEFAULT_PERIODS,
   getCourseActiveWeeks,
@@ -8,7 +8,7 @@ import {
   pickCourseColor,
   summarizeCourseWeeks,
   timeToMinutes,
-} from './timetable';
+} from './timetable.ts';
 
 export interface ParsedCourseDraft {
   name: string;
@@ -1042,13 +1042,216 @@ export function parsePortalTimetable(html: string, text: string): ParseTimetable
   return parsePortalText(text);
 }
 
-function parsePortalText(text: string): ParseTimetableResult {
-  // 教务门户里常见“星期一 欢迎登录”或整行星期表头，不能凭星期就补成 1-2 节。
-  const lines = text.split(/\r?\n/).filter((line) =>
+const CARD_NOISE_TITLE_RE =
+  /^(?:分享课表|我的课表|个人课表|课程表|学期课表|确认导入|立即导入|放弃|取消|返回|关闭|全选|清空|筛选|切换学期|编辑|设置|保存|导出|提示|说明|温馨提示|加载中|登录|退出登录|共\s*\d+\s*门.*|共有\s*\d+.*|包含\s*\d+.*|点击.*|第\s*\d+\s*周.*)$/;
+
+const PURE_WEEKS_LINE_RE =
+  /^(?:第?\s*\d{1,2}(?:\s*[-~～—–至到]\s*\d{1,2})?(?:\s*[,，、;；]\s*\d{1,2}(?:\s*[-~～—–至到]\s*\d{1,2})?)*\s*周(?:\s*[（(]?[单双]周?[）)]?)?\s*[,，、;；\s]*)+$/;
+
+function isPortalScheduleMetaLine(line: string): boolean {
+  return (
     line.match(/(?:星期|周)[一二三四五六日天1-7]/g)?.length === 1 &&
-    (parsePeriodRange(line) || extractClockRange(line)),
+    Boolean(parsePeriodRange(line) || extractClockRange(line))
   );
-  return parseFreeTextTimetable(lines.join('\n'));
+}
+
+function isCleanCardTitleLine(line: string): boolean {
+  const s = line.trim();
+  if (s.length < 2 || s.length > 42) return false;
+  if (/^https?:\/\//i.test(s)) return false;
+  if (isPortalScheduleMetaLine(s)) return false;
+  if (PURE_WEEKS_LINE_RE.test(normalizeWeekText(s))) return false;
+  if (CARD_NOISE_TITLE_RE.test(s)) return false;
+  if (/^\d{1,2}[:：]\d{2}$/.test(s)) return false;
+  if (/^[·•・|/｜\-–—\s\d]+$/.test(s)) return false;
+  // Require at least 2 CJK or alphabetic characters so icons/symbols aren't treated as course titles
+  return (s.match(/[\u4e00-\u9fa5A-Za-z]/g)?.length || 0) >= 2;
+}
+
+function splitCardMetaParts(rest: string): { teacher: string; location: string; leftover: string } {
+  const segments = rest
+    .split(/[·•・|/｜]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let teacher = '';
+  let location = '';
+  const leftover: string[] = [];
+
+  for (const seg of segments) {
+    const cleanedLoc = seg.replace(/^(?:地点|教室|场地|上课地点)[:：]\s*/, '');
+    const cleanedTeacher = seg.replace(/^(?:教师|老师|任课教师)[:：]\s*/, '');
+    if (cleanedTeacher !== seg && !teacher) {
+      teacher = cleanedTeacher;
+      continue;
+    }
+    if (cleanedLoc !== seg && !location) {
+      location = cleanedLoc;
+      continue;
+    }
+    if (
+      !location &&
+      /(?:教室|教学楼|教\d|楼|实验室|机房|操场|体育|馆|栋|室|校区|区\d|宫|院|田径场|[A-Za-z]\d{2,4}|\d{3,4}(?:[（(]|$)|\d+-\d{2,4})/.test(
+        seg,
+      )
+    ) {
+      location = seg;
+      continue;
+    }
+    if (
+      !teacher &&
+      (/(?:老师|教师|教授|讲师)$/.test(seg) ||
+        (segments.length >= 2 && /^[\u4e00-\u9fa5]{2,4}(?:[,，、][\u4e00-\u9fa5]{2,4})*$/.test(seg)))
+    ) {
+      teacher = seg;
+      continue;
+    }
+    leftover.push(seg);
+  }
+
+  // If 2+ dot-separated segments remain and location is still empty, treat the last non-teacher segment as location
+  if (!location && leftover.length > 0 && segments.length >= 2) {
+    location = leftover.pop() || '';
+  }
+
+  return { teacher, location, leftover: leftover.join(' ').trim() };
+}
+
+/**
+ * 解析移动端 H5 卡片列表课表（如完美校园「分享课表」、移动端教务卡片列表）：
+ * 典型 3 行结构：
+ *   思想道德与法治
+ *   周一 1-2节 · 涂建芳 · 地质宫南侧203（一楼）
+ *   1-16周
+ */
+export function parseCardBlockTimetable(text: string): ParseTimetableResult {
+  const allLines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const used = new Set<number>();
+  const rawCourses: ParsedCourseDraft[] = [];
+
+  for (let i = 0; i < allLines.length; i++) {
+    const line = allLines[i];
+    if (!isPortalScheduleMetaLine(line)) continue;
+
+    const dayMatch = line.match(/(?:星期|周)[一二三四五六日天1-7]/);
+    if (!dayMatch) continue;
+    const dayOfWeek = parseDayOfWeek(dayMatch[0]);
+    if (!dayOfWeek) continue;
+
+    const clock = extractClockRange(line);
+    const explicitPeriod = parsePeriodRange(line);
+    if (!explicitPeriod && !clock) continue;
+    const periodInfo = explicitPeriod || { startPeriod: 1, endPeriod: clock ? 1 : 2 };
+
+    const withoutDay = line.replace(dayMatch[0], ' ');
+    const normalizedNoDay = normalizeWeekText(withoutDay);
+    const hasInlineWeek = normalizedNoDay.search(WEEK_EXPRESSION) !== -1;
+    let weekInfo = hasInlineWeek ? readCourseWeeks(withoutDay) : { startWeek: 1, endWeek: 16, weekType: 'all' as WeekParity };
+
+    const restMeta = normalizedNoDay
+      .replace(WEEK_EXPRESSION, ' ')
+      .replace(clock ? clock.rawMatch : '', ' ')
+      .replace(/第?\s*\d{1,2}(?:\s*[,，、]\s*\d{1,2}){0,12}\s*[-~～—–至到,，、]\s*\d{1,2}\s*大?节/, ' ')
+      .replace(/[\[【(（]\s*0?\d{1,2}\s*[-~]\s*0?\d{1,2}\s*大?节?\s*[\]】)）]/, ' ')
+      .replace(/(?:第\s*[一二三四五六七八九十\d]{1,2}|\d{1,2})\s*大?节/, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const parsedMeta = splitCardMetaParts(restMeta);
+    let teacher = parsedMeta.teacher;
+    let location = parsedMeta.location;
+
+    // Look back 1 line for the card's course title (only when unconsumed and not another schedule/week line)
+    let title = '';
+    const hasDotDelim = /[·•・|｜]/.test(restMeta);
+    if (
+      i > 0 &&
+      !used.has(i - 1) &&
+      isCleanCardTitleLine(allLines[i - 1]) &&
+      (hasDotDelim || !parsedMeta.leftover || Boolean(teacher || location))
+    ) {
+      title = allLines[i - 1].replace(/[★☆•·●◆■▶▷>›]+$/g, '').trim();
+      used.add(i - 1);
+    } else if (parsedMeta.leftover && isCleanCardTitleLine(parsedMeta.leftover)) {
+      title = parsedMeta.leftover;
+    }
+
+    if (!title) continue;
+    used.add(i);
+
+    // Look ahead 1-2 lines for trailing week range or teacher/location (never stealing the next card's title!)
+    for (let step = 1; step <= 2 && i + step < allLines.length; step++) {
+      const idx = i + step;
+      const next = allLines[idx];
+      if (isPortalScheduleMetaLine(next)) break;
+      const nextIsNextCardTitle = idx + 1 < allLines.length && isPortalScheduleMetaLine(allLines[idx + 1]);
+      if (nextIsNextCardTitle) break;
+
+      const normNext = normalizeWeekText(next);
+      if (!hasInlineWeek && PURE_WEEKS_LINE_RE.test(normNext)) {
+        weekInfo = readCourseWeeks(next);
+        used.add(idx);
+        continue;
+      }
+      if (
+        (!teacher || !location) &&
+        (/[·•・|/｜]/.test(next) || /^(?:地点|教室|场地|教师|老师)[:：]/.test(next))
+      ) {
+        const extra = splitCardMetaParts(next);
+        if (!teacher && extra.teacher) teacher = extra.teacher;
+        if (!location && extra.location) location = extra.location;
+        if (extra.teacher || extra.location) {
+          used.add(idx);
+          continue;
+        }
+      }
+      break;
+    }
+
+    const draft = normalizeDraft({
+      name: title,
+      teacher,
+      location,
+      dayOfWeek,
+      startPeriod: periodInfo.startPeriod,
+      endPeriod: periodInfo.endPeriod,
+      startTime: clock?.start,
+      endTime: clock?.end,
+      hasExplicitPeriod: Boolean(explicitPeriod),
+      startWeek: weekInfo.startWeek,
+      endWeek: weekInfo.endWeek,
+      weekType: weekInfo.weekType,
+      weeks: weekInfo.weeks,
+    });
+    if (draft) rawCourses.push(draft);
+  }
+
+  const res = buildDynamicPeriodsFromCourses(dedupeDrafts(rawCourses));
+  return {
+    courses: res.courses,
+    detectedPeriods: res.detectedPeriods,
+    detectedFormat: '卡片列表课表解析',
+    warnings: [],
+  };
+}
+
+function parsePortalText(text: string): ParseTimetableResult {
+  const cardRes = parseCardBlockTimetable(text);
+
+  // 教务门户里常见“星期一 欢迎登录”或整行星期表头，不能凭星期就补成 1-2 节。
+  const lines = text.split(/\r?\n/).filter((line) => isPortalScheduleMetaLine(line));
+  const singleLineRes = parseFreeTextTimetable(lines.join('\n'));
+
+  if (cardRes.courses.length >= 2 && cardRes.courses.length >= singleLineRes.courses.length) {
+    return cardRes;
+  }
+  if (singleLineRes.courses.length > 0) {
+    return singleLineRes;
+  }
+  return cardRes;
 }
 
 /**

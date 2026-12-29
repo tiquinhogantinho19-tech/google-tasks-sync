@@ -147,12 +147,18 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public boolean openCampusPortal(String url) {
+            return openCampusPortalWithOptions(url, false);
+        }
+
+        @JavascriptInterface
+        public boolean openCampusPortalWithOptions(String url, boolean autoExtract) {
             String target = PortalBrowserActivity.normalizeUrl(url);
             if (target == null) return false;
             runOnUiThread(() -> {
                 try {
                     Intent intent = new Intent(MainActivity.this, PortalBrowserActivity.class);
                     intent.putExtra(PortalBrowserActivity.EXTRA_URL, target);
+                    intent.putExtra(PortalBrowserActivity.EXTRA_AUTO_EXTRACT, autoExtract);
                     portalBrowserLauncher.launch(intent);
                 } catch (Exception e) {
                     // The JS caller has already received true and is waiting for a result.

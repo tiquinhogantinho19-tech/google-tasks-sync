@@ -6177,3 +6177,38 @@ a {
   background: var(--bg-subtle);
   border: 1px solid var(--border-light);
 }
+
+.portal-qr-shortcut {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 2px;
+}
+
+.portal-qr-shortcut .btn-tonal {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  height: auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  line-height: 1.35;
+}
+
+.portal-fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.qr-auto-jump-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  font-size: 12.5px;
+}

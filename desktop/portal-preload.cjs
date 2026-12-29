@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('portalToolbar', {
   forward: () => ipcRenderer.send('portal:toolbar-action', { type: 'forward' }),
   reload: () => ipcRenderer.send('portal:toolbar-action', { type: 'reload' }),
   clearSession: () => ipcRenderer.send('portal:toolbar-action', { type: 'clear-session' }),
+  toggleAutoExtract: () => ipcRenderer.send('portal:toolbar-action', { type: 'toggle-auto' }),
   extract: () => ipcRenderer.send('portal:toolbar-action', { type: 'extract' }),
   cancel: () => ipcRenderer.send('portal:toolbar-action', { type: 'cancel' }),
   onState: (cb) => {

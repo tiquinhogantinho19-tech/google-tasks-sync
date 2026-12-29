@@ -10,6 +10,8 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.util.Base64;
 import android.util.TypedValue;
@@ -49,6 +51,7 @@ import org.json.JSONTokener;
 
 public class PortalBrowserActivity extends AppCompatActivity {
     public static final String EXTRA_URL = "portal_start_url";
+    public static final String EXTRA_AUTO_EXTRACT = "portal_auto_extract";
 
     // In-memory handoff avoids Android Binder 1MB TransactionTooLargeException on big timetable HTML
     private static volatile String pendingResultJson = null;
@@ -126,17 +129,104 @@ public class PortalBrowserActivity extends AppCompatActivity {
         })()
         """;
 
+    private static final String DETECT_TIMETABLE_JS = """
+        (function () {
+          var login = false;
+          var appOnly = false;
+          var tableReady = false;
+          var cardHits = 0;
+          var weekHits = 0;
+          var titleHint = /课表|课程表|分享课表|我的课程|学期课表|schedule|timetable/i.test(document.title || '');
+          var appOnlyRe = /请在完美校园.{0,8}打开|请使用完美校园|前往完美校园|下载完美校园|仅支持.{0,10}客户端|请在.{0,10}(?:APP|客户端|微信|钉钉|学习通).{0,6}打开/i;
+          var dayTokens = ['周一','周二','周三','周四','周五','周六','周日','周天','星期一','星期二','星期三','星期四','星期五','星期六','星期日','星期天'];
+          var cardScheduleRe = /(?:星期|周)[一二三四五六日天]\\s*(?:第?\\s*\\d{1,2}\\s*[-~～—–至到]\\s*\\d{1,2}\\s*节|\\d{1,2}\\s*[:：]\\s*\\d{2}\\s*[-~～]\\s*\\d{1,2}\\s*[:：]\\s*\\d{2})/g;
+          var weekRangeRe = /\\d{1,2}\\s*[-~～至到]\\s*\\d{1,2}\\s*周|第\\s*\\d{1,2}\\s*周|[（(][单双]周?[）)]/g;
+          var periodRe = /第?\\s*\\d{1,2}\\s*[-~～]\\s*\\d{1,2}\\s*节|第\\s*[1-9一二三四五六七八九十]\\s*大?节|\\b0?[89]:\\d{2}\\b|\\b1[0-9]:\\d{2}\\b/g;
+          function isVisible(el, doc) {
+            if (!el || !el.getClientRects || !el.getClientRects().length) return false;
+            try {
+              var st = doc.defaultView.getComputedStyle(el);
+              return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity || '1') > 0;
+            } catch (e) { return true; }
+          }
+          function walk(doc, depth) {
+            if (!doc || depth > 4 || login) return;
+            var pwd = doc.querySelectorAll('input[type=password], input[autocomplete=one-time-code]');
+            for (var i = 0; i < pwd.length; i++) {
+              if (isVisible(pwd[i], doc)) { login = true; return; }
+            }
+            var smsInputs = doc.querySelectorAll("input[placeholder*='验证码'], input[placeholder*='短信'], input[placeholder*='手机号'], input[name*='captcha'], input[name*='verify']");
+            var visibleSms = 0;
+            for (var s = 0; s < smsInputs.length; s++) {
+              if (isVisible(smsInputs[s], doc)) visibleSms++;
+            }
+            if (visibleSms >= 1 && /登录|登入|身份认证|获取验证码|短信登录/.test(((doc.body && doc.body.innerText) || '').slice(0, 1200))) {
+              login = true;
+              return;
+            }
+            var tables = doc.querySelectorAll('table');
+            for (var t = 0; t < tables.length; t++) {
+              var tbl = tables[t];
+              if (!isVisible(tbl, doc)) continue;
+              var txt = (tbl.innerText || '').trim();
+              if (txt.length < 160) continue;
+              var foundDays = {};
+              for (var d = 0; d < dayTokens.length; d++) {
+                if (txt.indexOf(dayTokens[d]) !== -1) foundDays[d % 8] = true;
+              }
+              var dayCount = Object.keys(foundDays).length;
+              var pHits = (txt.match(periodRe) || []).length;
+              var wHits = (txt.match(weekRangeRe) || []).length;
+              if (dayCount >= 4 && (pHits >= 3 || wHits >= 2)) {
+                tableReady = true;
+              }
+            }
+            if (doc.body) {
+              var bodyText = (doc.body.innerText || '').slice(0, 30000);
+              if (appOnlyRe.test(bodyText)) appOnly = true;
+              var cm = bodyText.match(cardScheduleRe);
+              if (cm) cardHits += cm.length;
+              var wm = bodyText.match(weekRangeRe);
+              if (wm) weekHits += wm.length;
+            }
+            var nested = doc.querySelectorAll('iframe,frame');
+            for (var n = 0; n < nested.length; n++) {
+              if (!isVisible(nested[n], doc)) continue;
+              try { walk(nested[n].contentDocument, depth + 1); } catch (e) {}
+            }
+          }
+          walk(document, 0);
+          if (login) return JSON.stringify({ status: 'login' });
+          var cardReady = cardHits >= 3 && (weekHits >= 2 || titleHint || cardHits >= 5);
+          if (tableReady || cardReady) {
+            return JSON.stringify({ status: 'ready', reason: tableReady ? 'table' : 'cards' });
+          }
+          if (appOnly) return JSON.stringify({ status: 'app_only' });
+          return JSON.stringify({ status: 'browsing' });
+        })()
+        """;
+
     private WebView webView;
     private boolean dark;
     private EditText urlInput;
     private ProgressBar progressBar;
     private Button desktopToggleBtn;
+    private Button autoToggleBtn;
     private Button extractBtn;
+    private TextView hintTv;
     private String mobileUa;
     private boolean desktopMode = false;
+    private boolean autoExtractEnabled = false;
+    private boolean timetableDetected = false;
+    private boolean autoExtractPending = false;
+    private boolean sawAppOnly = false;
     private boolean extracting = false;
     private boolean clearHistoryOnLoad;
+    private long lastSchemeToastAt = 0L;
     private String startUrl = "";
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable probeRunnable;
+    private Runnable autoExtractRunnable;
 
     private int color(String light, String night) {
         return Color.parseColor(dark ? night : light);
@@ -188,6 +278,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
 
         startUrl = normalizeUrl(getIntent().getStringExtra(EXTRA_URL));
+        autoExtractEnabled = getIntent().getBooleanExtra(EXTRA_AUTO_EXTRACT, false);
         if (startUrl == null) {
             finishWithError("请输入有效的教务系统网址");
             return;
@@ -320,17 +411,42 @@ public class PortalBrowserActivity extends AppCompatActivity {
             // The WebResourceRequest overload alone misses API 22 and 23.
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return !isWebLink(url);
+                if (isWebLink(url)) return false;
+                notifyBlockedScheme(url);
+                return true;
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !isWebLink(request.getUrl().toString());
+                String url = request.getUrl().toString();
+                if (isWebLink(url)) return false;
+                notifyBlockedScheme(url);
+                return true;
             }
 
             private boolean isWebLink(String url) {
                 return url != null && (url.startsWith("https://") || url.startsWith("http://"))
                     && normalizeUrl(url) != null;
+            }
+
+            private void notifyBlockedScheme(String url) {
+                if (url == null || url.startsWith("javascript:") || url.startsWith("about:")
+                    || url.startsWith("blob:") || url.startsWith("data:")) {
+                    return;
+                }
+                sawAppOnly = true;
+                long now = System.currentTimeMillis();
+                if (now - lastSchemeToastAt > 2500L) {
+                    lastSchemeToastAt = now;
+                    Toast.makeText(
+                        PortalBrowserActivity.this,
+                        "页面尝试唤起外部 App，若无法网页登录请返回改用原图导课",
+                        Toast.LENGTH_LONG
+                    ).show();
+                }
+                if (hintTv != null) {
+                    hintTv.setText("该链接尝试跳转原 App，若无法登录可返回用原图导课");
+                }
             }
 
             @Override
@@ -344,6 +460,10 @@ public class PortalBrowserActivity extends AppCompatActivity {
                     urlInput.setText(url);
                     urlInput.setSelection(0);
                 }
+                cancelAutoExtractCountdown();
+                timetableDetected = false;
+                updateAutoUiState();
+                scheduleProbe(900L);
             }
         });
 
@@ -377,8 +497,8 @@ public class PortalBrowserActivity extends AppCompatActivity {
         bottomBar.setBackgroundColor(surface);
         bottomBar.setPadding(dp(12), dp(8), dp(12), dp(10));
 
-        TextView hintTv = new TextView(this);
-        hintTv.setText("请先登录并打开个人课表");
+        hintTv = new TextView(this);
+        hintTv.setText(autoExtractEnabled ? "登录后打开课表页，将自动识别" : "请先登录并打开个人课表");
         hintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         hintTv.setTextColor(color("#5F6368", "#C4C7C5"));
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
@@ -388,11 +508,11 @@ public class PortalBrowserActivity extends AppCompatActivity {
 
         Button clearBtn = new Button(this);
         clearBtn.setAllCaps(false);
-        clearBtn.setText(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) ? "清除登录" : "退出指引");
-        clearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        clearBtn.setText(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) ? "清Cookie" : "退出指引");
+        clearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         clearBtn.setTextColor(color("#3C4043", "#E3E3E3"));
         clearBtn.setBackground(pillBg(color("#F1F4F9", "#303134"), color("#DADCE0", "#5F6368"), 18));
-        clearBtn.setPadding(dp(10), 0, dp(10), 0);
+        clearBtn.setPadding(dp(9), 0, dp(9), 0);
         clearBtn.setMinWidth(0);
         clearBtn.setMinimumWidth(0);
         clearBtn.setMinHeight(dp(36));
@@ -401,20 +521,34 @@ public class PortalBrowserActivity extends AppCompatActivity {
         LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        clearLp.setMargins(0, 0, dp(8), 0);
+        clearLp.setMargins(0, 0, dp(6), 0);
+
+        autoToggleBtn = new Button(this);
+        autoToggleBtn.setAllCaps(false);
+        autoToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        autoToggleBtn.setPadding(dp(9), 0, dp(9), 0);
+        autoToggleBtn.setMinWidth(0);
+        autoToggleBtn.setMinimumWidth(0);
+        autoToggleBtn.setMinHeight(dp(36));
+        autoToggleBtn.setMinimumHeight(dp(36));
+        autoToggleBtn.setOnClickListener(v -> toggleAutoExtract());
+        LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        autoLp.setMargins(0, 0, dp(6), 0);
 
         extractBtn = new Button(this);
         extractBtn.setAllCaps(false);
         extractBtn.setText(getResources().getConfiguration().fontScale > 1.5f ? "提取课表" : "提取当前页课表");
-        extractBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        extractBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         extractBtn.setTextColor(color("#FFFFFF", "#062E6F"));
         extractBtn.setBackground(pillBg(color("#1A73E8", "#A8C7FA"), Color.TRANSPARENT, 20));
-        extractBtn.setPadding(dp(16), 0, dp(16), 0);
+        extractBtn.setPadding(dp(14), 0, dp(14), 0);
         extractBtn.setMinWidth(0);
         extractBtn.setMinimumWidth(0);
         extractBtn.setMinHeight(dp(38));
         extractBtn.setMinimumHeight(dp(38));
-        extractBtn.setOnClickListener(v -> extractCurrentPage());
+        extractBtn.setOnClickListener(v -> extractCurrentPage(false));
         LinearLayout.LayoutParams extractLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         );
@@ -423,9 +557,11 @@ public class PortalBrowserActivity extends AppCompatActivity {
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
         actions.addView(clearBtn, clearLp);
+        actions.addView(autoToggleBtn, autoLp);
         actions.addView(extractBtn, extractLp);
+        updateAutoUiState();
         Configuration config = getResources().getConfiguration();
-        if (config.screenWidthDp / config.fontScale < 340) {
+        if (config.screenWidthDp / config.fontScale < 420) {
             bottomBar.setOrientation(LinearLayout.VERTICAL);
             hintTv.setPadding(0, 0, 0, dp(6));
             hintLp.width = LinearLayout.LayoutParams.MATCH_PARENT;
@@ -513,6 +649,10 @@ public class PortalBrowserActivity extends AppCompatActivity {
                 .show();
             return;
         }
+        cancelProbe();
+        cancelAutoExtractCountdown();
+        timetableDetected = false;
+        updateAutoUiState();
         webView.stopLoading();
         WebViewCompat.getProfile(webView).getWebStorage().deleteAllData();
         WebViewCompat.getProfile(webView).getCookieManager().removeAllCookies(removed -> {
@@ -550,32 +690,196 @@ public class PortalBrowserActivity extends AppCompatActivity {
         }
     }
 
-    private void extractCurrentPage() {
-        if (extracting || webView == null) return;
-        extracting = true;
-        extractBtn.setEnabled(false);
-        extractBtn.setText("提取中...");
+    private void updateAutoUiState() {
+        if (autoToggleBtn != null) {
+            if (autoExtractPending) {
+                autoToggleBtn.setText("暂停自动");
+                autoToggleBtn.setTextColor(color("#B06000", "#FDD663"));
+                autoToggleBtn.setBackground(pillBg(color("#FEF7E0", "#3F2F0A"), color("#F9AB00", "#FDD663"), 18));
+            } else if (autoExtractEnabled) {
+                autoToggleBtn.setText("自动:开");
+                autoToggleBtn.setTextColor(color("#137333", "#81C995"));
+                autoToggleBtn.setBackground(pillBg(color("#E6F4EA", "#133220"), color("#A8DAB5", "#34A853"), 18));
+            } else {
+                autoToggleBtn.setText("自动:关");
+                autoToggleBtn.setTextColor(color("#3C4043", "#E3E3E3"));
+                autoToggleBtn.setBackground(pillBg(color("#F1F4F9", "#303134"), color("#DADCE0", "#5F6368"), 18));
+            }
+        }
+        if (extractBtn != null && !extracting) {
+            boolean largeFont = getResources().getConfiguration().fontScale > 1.5f;
+            if (timetableDetected) {
+                extractBtn.setText(largeFont ? "提取课表✓" : "检测到课表 · 提取");
+                extractBtn.setTextColor(color("#FFFFFF", "#052E16"));
+                extractBtn.setBackground(pillBg(color("#188038", "#81C995"), Color.TRANSPARENT, 20));
+            } else {
+                extractBtn.setText(largeFont ? "提取课表" : "提取当前页课表");
+                extractBtn.setTextColor(color("#FFFFFF", "#062E6F"));
+                extractBtn.setBackground(pillBg(color("#1A73E8", "#A8C7FA"), Color.TRANSPARENT, 20));
+            }
+        }
+    }
 
-        String pageUrl = webView.getUrl();
-        webView.evaluateJavascript(EXTRACT_JS, rawValue -> {
-            if (webView == null || isFinishing()) return;
-            if (pageUrl == null || !pageUrl.equals(webView.getUrl()) || webView.getProgress() < 100) {
-                retryExtraction("页面正在切换，请加载完成后重试");
+    private void cancelProbe() {
+        if (probeRunnable != null) {
+            mainHandler.removeCallbacks(probeRunnable);
+            probeRunnable = null;
+        }
+    }
+
+    private void cancelAutoExtractCountdown() {
+        if (autoExtractRunnable != null) {
+            mainHandler.removeCallbacks(autoExtractRunnable);
+            autoExtractRunnable = null;
+        }
+        autoExtractPending = false;
+    }
+
+    private void toggleAutoExtract() {
+        if (extracting) return;
+        if (autoExtractPending) {
+            cancelAutoExtractCountdown();
+            autoExtractEnabled = false;
+            updateAutoUiState();
+            if (hintTv != null) {
+                hintTv.setText("已暂停自动提取，确认学期后点击右侧按钮提取");
+            }
+            Toast.makeText(this, "已暂停自动提取", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        autoExtractEnabled = !autoExtractEnabled;
+        updateAutoUiState();
+        if (autoExtractEnabled) {
+            if (timetableDetected) {
+                startAutoExtractCountdown();
+            } else {
+                if (hintTv != null) hintTv.setText("已开启自动识别，打开课表页后将自动提取");
+                scheduleProbe(400L);
+            }
+        } else if (hintTv != null) {
+            hintTv.setText(timetableDetected ? "已检测到课表，点击右侧按钮立即提取" : "请先登录并打开个人课表");
+        }
+    }
+
+    private void startAutoExtractCountdown() {
+        cancelAutoExtractCountdown();
+        if (extracting || isFinishing() || webView == null) return;
+        autoExtractPending = true;
+        updateAutoUiState();
+        if (hintTv != null) {
+            hintTv.setText("已检测到课表，1.5秒后自动提取（点「暂停自动」可手动操作）");
+        }
+        autoExtractRunnable = () -> {
+            autoExtractRunnable = null;
+            if (!autoExtractPending || extracting || isFinishing() || webView == null) return;
+            autoExtractPending = false;
+            if (webView.getProgress() < 100) {
+                scheduleProbe(1200L);
+                return;
+            }
+            extractCurrentPage(true);
+        };
+        mainHandler.postDelayed(autoExtractRunnable, 1500L);
+    }
+
+    private void scheduleProbe(long delayMs) {
+        cancelProbe();
+        if (webView == null || isFinishing() || extracting || autoExtractPending) return;
+        probeRunnable = () -> {
+            probeRunnable = null;
+            runTimetableProbe();
+        };
+        mainHandler.postDelayed(probeRunnable, delayMs);
+    }
+
+    private void runTimetableProbe() {
+        if (webView == null || isFinishing() || extracting || autoExtractPending) return;
+        if (webView.getProgress() < 100) {
+            scheduleProbe(1200L);
+            return;
+        }
+        final String probedUrl = webView.getUrl();
+        webView.evaluateJavascript(DETECT_TIMETABLE_JS, rawValue -> {
+            if (webView == null || isFinishing() || extracting || autoExtractPending) return;
+            if (probedUrl != null && !probedUrl.equals(webView.getUrl())) {
+                scheduleProbe(1000L);
                 return;
             }
             try {
                 Object parsed = new JSONTokener(rawValue).nextValue();
                 if (!(parsed instanceof String)) {
-                    retryExtraction("请等课表页加载完成后重试");
+                    scheduleProbe(2000L);
+                    return;
+                }
+                JSONObject info = new JSONObject((String) parsed);
+                String status = info.optString("status", "browsing");
+                if ("ready".equals(status)) {
+                    timetableDetected = true;
+                    updateAutoUiState();
+                    if (autoExtractEnabled) {
+                        startAutoExtractCountdown();
+                    } else if (hintTv != null) {
+                        hintTv.setText("已检测到课表，点击右侧按钮即可提取");
+                    }
+                    return;
+                }
+                timetableDetected = false;
+                updateAutoUiState();
+                if ("login".equals(status)) {
+                    if (hintTv != null) {
+                        hintTv.setText(autoExtractEnabled
+                            ? "请先完成登录，进入课表页后将自动提取"
+                            : "请先登录并打开个人课表");
+                    }
+                    scheduleProbe(2200L);
+                } else if ("app_only".equals(status)) {
+                    sawAppOnly = true;
+                    if (hintTv != null) {
+                        hintTv.setText("该页面限制在原 App 打开，可切电脑版或返回用原图导课");
+                    }
+                    scheduleProbe(2600L);
+                } else {
+                    if (hintTv != null) {
+                        hintTv.setText(autoExtractEnabled
+                            ? "登录后打开课表页，将自动识别"
+                            : "请先登录并打开个人课表");
+                    }
+                    scheduleProbe(2000L);
+                }
+            } catch (Exception ignored) {
+                scheduleProbe(2400L);
+            }
+        });
+    }
+
+    private void extractCurrentPage(boolean triggeredByAuto) {
+        if (extracting || webView == null) return;
+        cancelProbe();
+        cancelAutoExtractCountdown();
+        extracting = true;
+        extractBtn.setEnabled(false);
+        extractBtn.setText(triggeredByAuto ? "自动提取中..." : "提取中...");
+
+        String pageUrl = webView.getUrl();
+        webView.evaluateJavascript(EXTRACT_JS, rawValue -> {
+            if (webView == null || isFinishing()) return;
+            if (pageUrl == null || !pageUrl.equals(webView.getUrl()) || webView.getProgress() < 100) {
+                retryExtraction("页面正在切换，请加载完成后重试", triggeredByAuto);
+                return;
+            }
+            try {
+                Object parsed = new JSONTokener(rawValue).nextValue();
+                if (!(parsed instanceof String)) {
+                    retryExtraction("请等课表页加载完成后重试", triggeredByAuto);
                     return;
                 }
                 JSONObject inner = new JSONObject((String) parsed);
                 if (inner.optBoolean("login")) {
-                    retryExtraction("请先完成登录，进入个人课表页后再提取");
+                    retryExtraction("请先完成登录，进入个人课表页后再提取", triggeredByAuto);
                     return;
                 }
                 if (inner.optBoolean("tooLarge")) {
-                    retryExtraction("页面内容过多，请单独打开课表页或使用截图导入");
+                    retryExtraction("页面内容过多，请单独打开课表页或使用截图导入", triggeredByAuto);
                     return;
                 }
                 String screenshotDataUrl = captureWebViewScreenshotDataUrl();
@@ -587,11 +891,12 @@ public class PortalBrowserActivity extends AppCompatActivity {
                         + "</body></html>";
 
                 if (screenshotDataUrl.isEmpty() && combinedHtml.isEmpty() && inner.optString("text").isEmpty()) {
-                    retryExtraction("未获取到课表内容，请刷新后重试");
+                    retryExtraction("未获取到课表内容，请刷新后重试", triggeredByAuto);
                     return;
                 }
                 JSONObject out = new JSONObject();
                 out.put("ok", true);
+                out.put("autoExtracted", triggeredByAuto);
                 out.put("title", inner.optString("title", ""));
                 out.put("html", combinedHtml);
                 out.put("text", inner.optString("text", ""));
@@ -605,23 +910,33 @@ public class PortalBrowserActivity extends AppCompatActivity {
                 setResult(RESULT_OK, new Intent());
                 finish();
             } catch (Exception e) {
-                retryExtraction("提取失败，请刷新页面后重试");
+                retryExtraction("提取失败，请刷新页面后重试", triggeredByAuto);
             }
         });
     }
 
-    private void retryExtraction(String message) {
+    private void retryExtraction(String message, boolean triggeredByAuto) {
         extracting = false;
         extractBtn.setEnabled(true);
-        extractBtn.setText(getResources().getConfiguration().fontScale > 1.5f ? "提取课表" : "提取当前页课表");
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        updateAutoUiState();
+        if (!triggeredByAuto) {
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        } else if (hintTv != null) {
+            hintTv.setText(message);
+        }
+        scheduleProbe(2200L);
     }
 
     private void finishCancelled() {
+        cancelProbe();
+        cancelAutoExtractCountdown();
         try {
             JSONObject out = new JSONObject();
             out.put("ok", false);
             out.put("cancelled", true);
+            if (sawAppOnly) {
+                out.put("appOnlyBlocked", true);
+            }
             pendingResultJson = out.toString();
         } catch (Exception ignored) {
             pendingResultJson = "{\"ok\":false,\"cancelled\":true}";
@@ -631,6 +946,8 @@ public class PortalBrowserActivity extends AppCompatActivity {
     }
 
     private void finishWithError(String msg) {
+        cancelProbe();
+        cancelAutoExtractCountdown();
         try {
             JSONObject out = new JSONObject();
             out.put("ok", false);
@@ -644,9 +961,30 @@ public class PortalBrowserActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        cancelProbe();
+        cancelAutoExtractCountdown();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null && !extracting) {
+            scheduleProbe(1200L);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
+        cancelProbe();
+        cancelAutoExtractCountdown();
         if (webView != null) {
-            webView.stopLoading();
+            cancelProbe();
+        cancelAutoExtractCountdown();
+        timetableDetected = false;
+        updateAutoUiState();
+        webView.stopLoading();
             if (webView.getParent() instanceof ViewGroup) {
                 ((ViewGroup) webView.getParent()).removeView(webView);
             }
