@@ -231,12 +231,12 @@ export function SyncModal({
               </a>
             </div>
           )}
-          {feedback && (
+          {feedback && (!syncError || feedback.type === 'error') && (
             <div className={`info-banner ${feedback.type}`} role={feedback.type === 'error' ? 'alert' : 'status'}>{feedback.text}</div>
           )}
 
-          {syncError && !feedback && (
-            <div className="info-banner error">同步提示：{syncError}</div>
+          {syncError && feedback?.type !== 'error' && (
+            <div className="info-banner error" role="alert">{syncError}</div>
           )}
 
           {/* Signed in Cloud Panel */}
@@ -253,7 +253,7 @@ export function SyncModal({
                         ? '同步异常'
                         : '同步中'}
                   {pendingOfflineCount > 0 && ` · 待同步 ${pendingOfflineCount} 项`}
-                  {pendingOfflineCount === 0 && lastSyncedAt && ` · ${lastSyncedAt.toLocaleTimeString('zh-CN')}`}
+                  {syncState === 'synced' && pendingOfflineCount === 0 && lastSyncedAt && ` · ${lastSyncedAt.toLocaleTimeString('zh-CN')}`}
                 </span>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -262,8 +262,12 @@ export function SyncModal({
                   className="btn-tonal"
                   onClick={async () => {
                     setBusy(true);
-                    await onManualSync();
-                    setBusy(false);
+                    setFeedback(null);
+                    try {
+                      await onManualSync();
+                    } finally {
+                      setBusy(false);
+                    }
                   }}
                   disabled={busy}
                 >

@@ -32,14 +32,21 @@ export interface QueuedSyncEntry {
 }
 
 const QUEUE_KEY_PREFIX = 'gts_offline_sync_queue_v1_';
-const MAX_QUEUE_LENGTH = 200;
+// Keep unsaved operations available for replay if the device has run out of storage.
+const inMemoryQueues = new Map<string, QueuedSyncEntry[]>();
+
+export function hasVolatileQueue(userId: string): boolean {
+  return (inMemoryQueues.get(userId)?.length ?? 0) > 0;
+}
 
 function getStorageKey(userId: string): string {
   return `${QUEUE_KEY_PREFIX}${userId}`;
 }
 
 export function loadOfflineSyncQueue(userId: string): QueuedSyncEntry[] {
-  if (!userId || typeof localStorage === 'undefined') return [];
+  if (!userId) return [];
+  const pending = inMemoryQueues.get(userId);
+  if (pending) return pending;
   try {
     const raw = localStorage.getItem(getStorageKey(userId));
     if (!raw) return [];
@@ -55,25 +62,18 @@ export function loadOfflineSyncQueue(userId: string): QueuedSyncEntry[] {
 }
 
 export function saveOfflineSyncQueue(userId: string, entries: QueuedSyncEntry[]): void {
-  if (!userId || typeof localStorage === 'undefined') return;
+  if (!userId) return;
   try {
-    if (entries.length === 0) {
-      localStorage.removeItem(getStorageKey(userId));
-      return;
-    }
-    localStorage.setItem(getStorageKey(userId), JSON.stringify(entries.slice(-MAX_QUEUE_LENGTH)));
+    if (entries.length === 0) localStorage.removeItem(getStorageKey(userId));
+    else localStorage.setItem(getStorageKey(userId), JSON.stringify(entries));
+    inMemoryQueues.delete(userId);
   } catch {
-    // ignore quota errors
+    inMemoryQueues.set(userId, entries);
   }
 }
 
 export function clearOfflineSyncQueue(userId: string): void {
-  if (!userId || typeof localStorage === 'undefined') return;
-  try {
-    localStorage.removeItem(getStorageKey(userId));
-  } catch {
-    // ignore
-  }
+  saveOfflineSyncQueue(userId, []);
 }
 
 function stripTasksAndSubtasks(
@@ -119,8 +119,22 @@ export function compactOfflineSyncQueue(
 ): QueuedSyncEntry[] {
   let queue = [...existing];
   for (const op of incoming) {
+    const entry = { id: makeId(), op, enqueuedAt: Date.now() };
     if (op.type === 'upsert_task') {
-      queue = queue.filter((e) => !(e.op.type === 'upsert_task' && e.op.task.id === op.task.id));
+      // Replacing a parent at the tail would replay its children first. Give the
+      // replacement a fresh id so an in-flight acknowledgement cannot delete it.
+      let replaced = false;
+      for (let i = queue.length - 1; i >= 0; i--) {
+        const previous = queue[i].op;
+        if (previous.type === 'upsert_tasks' && previous.tasks.some(t => t.id === op.task.id)) break;
+        if (previous.type !== 'upsert_task' || previous.task.id !== op.task.id) continue;
+        if (previous.task.listId === op.task.listId) {
+          queue[i] = entry;
+          replaced = true;
+        }
+        break;
+      }
+      if (replaced) continue;
     } else if (op.type === 'delete_task') {
       queue = stripTasksAndSubtasks(queue, new Set([op.taskId])).filter(
         (e) => !(e.op.type === 'delete_task' && e.op.taskId === op.taskId),
@@ -131,18 +145,25 @@ export function compactOfflineSyncQueue(
         (e) => !(e.op.type === 'delete_task' && idSet.has(e.op.taskId)),
       );
     } else if (op.type === 'upsert_list') {
-      queue = queue.filter((e) => !(e.op.type === 'upsert_list' && e.op.list.id === op.list.id));
+      const index = queue.findIndex(e => e.op.type === 'upsert_list' && e.op.list.id === op.list.id);
+      if (index >= 0) {
+        queue[index] = entry;
+        continue;
+      }
     } else if (op.type === 'delete_list') {
-      // Collect any queued tasks belonging to this deleted list so replaying won't hit FK violations
+      // A task moving between lists needs the original operations in order, so
+      // the move reaches the server before the original list is removed.
       const orphanTaskIds = new Set<string>();
+      const otherTaskIds = new Set<string>();
       for (const e of queue) {
-        if (e.op.type === 'upsert_task' && e.op.task.listId === op.listId) {
-          orphanTaskIds.add(e.op.task.id);
-        } else if (e.op.type === 'upsert_tasks') {
-          for (const t of e.op.tasks) {
-            if (t.listId === op.listId) orphanTaskIds.add(t.id);
-          }
+        const tasks = e.op.type === 'upsert_task' ? [e.op.task] : e.op.type === 'upsert_tasks' ? e.op.tasks : [];
+        for (const task of tasks) {
+          (task.listId === op.listId ? orphanTaskIds : otherTaskIds).add(task.id);
         }
+      }
+      if ([...orphanTaskIds].some(id => otherTaskIds.has(id))) {
+        queue.push(entry);
+        continue;
       }
       queue = stripTasksAndSubtasks(queue, orphanTaskIds).filter(
         (e) =>
@@ -183,9 +204,9 @@ export function compactOfflineSyncQueue(
       queue = queue.filter((e) => e.op.type !== 'upsert_ai_config');
     }
 
-    queue.push({ id: makeId(), op, enqueuedAt: Date.now() });
+    queue.push(entry);
   }
-  return queue.slice(-MAX_QUEUE_LENGTH);
+  return queue;
 }
 
 export function enqueueOfflineSyncOps(userId: string, ops: OfflineSyncOp[]): QueuedSyncEntry[] {

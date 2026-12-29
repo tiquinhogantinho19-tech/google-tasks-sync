@@ -15,7 +15,9 @@
 - **课表 × 日历 融合**：
   - 选择日期查看当天课程和待办。日程在宽屏月历右侧显示，窄屏移到月历下方。通过「日历 → ⋮ → 导入考试安排」添加考试。
 - **AI API 密钥接入 + 智能提醒与问答**：
-  - 内置 DeepSeek / 通义千问 / 硅基流动 / 智谱 GLM / OpenAI / Google Gemini 一键预设与任意 OpenAI 兼容接口（API Key 仅存于本地浏览器，直连模型服务商）。
+  - 内置 DeepSeek / 通义千问 / 硅基流动 / 智谱 GLM / OpenAI / Google Gemini，支持 OpenAI 兼容接口。模型请求直连服务商。
+  - 新账号默认仅在本机保存 AI 和 OCR 密钥。已有账号保留原有偏好，可在 AI 设置中检查「云端同步 API 密钥」。开启后密钥会同步到个人云端。
+  - v1.2.4 起导出的日程备份不含 AI 设置。旧版备份可能包含密钥，请勿公开分享。如果已经发给他人，请在服务商处更换相关密钥。
   - 电脑点击顶栏「AI 助手」，手机点击底栏的 AI 图标或悬浮按钮。点击齿轮配置模型。
 - **手机与电脑免费云端实时同步**：
   - 开箱即用本地模式 + 支持一键接入免费 **Supabase**（PostgreSQL + RLS 数据隔离 + Realtime 实时推送），任务与课表全部双端互通。
@@ -36,11 +38,12 @@ npm run dev
 
 电脑访问 `http://localhost:5173`，同一 Wi-Fi 下手机可直接访问局域网 IP 预览。免费公网部署与手机添加到主屏幕教程见 [DEPLOY.md](./DEPLOY.md)。
 
-## 界面回归检查
+## 发布前回归检查
 
-使用 Node.js 22 或更高版本和本机 Chrome / Chromium。浏览器安装在自定义位置时，可用 `CHROMIUM_PATH` 指定可执行文件。
+使用 Node.js 22.13 或更高版本和本机 Chrome / Chromium。浏览器安装在自定义位置时，可用 `CHROMIUM_PATH` 指定可执行文件。
 
 ```bash
+node --experimental-strip-types --test tests/*.test.mjs
 npm run build
 npm run test:ui
 ```

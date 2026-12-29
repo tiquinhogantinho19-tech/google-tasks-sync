@@ -89,7 +89,6 @@ export interface AppDataSnapshot {
   subtasks: Subtask[];
   courses: CourseItem[];
   timetableSettings: TimetableSettings;
-  aiConfig?: AiConfig | null;
 }
 
 export interface SupabaseConfig {
@@ -132,7 +131,7 @@ export interface AiConfig {
   ocrApiKey?: string;
   /** 可选：自定义 GLM-OCR layout_parsing 接口地址 */
   ocrEndpoint?: string;
-  /** 可选：是否将 API 密钥同步至云端账号（默认 true；关闭时密钥仅存本机） */
+  /** 仅 true 时允许上传 AI 与 OCR 密钥。新设备尚未读取账号偏好时为 undefined。 */
   syncKeysToCloud?: boolean;
 }
 

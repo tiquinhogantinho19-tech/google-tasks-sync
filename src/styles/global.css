@@ -5809,6 +5809,10 @@ a {
 }
 
 .school-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.6;

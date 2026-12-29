@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -16,13 +16,32 @@ export default defineConfig({
         // Native readers validate requests against the same directory as the UI.
         this.emitFile({ type: 'asset', fileName: 'school-hosts.txt', source: schools.map(row => row[2]).join('\n') });
       },
-      closeBundle() {
-        const swPath = resolve('dist/sw.js');
-        if (existsSync(swPath)) {
-          const raw = readFileSync(swPath, 'utf8');
-          const stamped = raw.replace(/__APP_VERSION__/g, `v${pkg.version}`);
-          if (stamped !== raw) writeFileSync(swPath, stamped, 'utf8');
+      writeBundle(options, bundle) {
+        const swPath = resolve(options.dir ?? 'dist', 'sw.js');
+        // Cache the app views and their static dependencies. Large document parsers
+        // remain on demand, just as they are for users without a service worker.
+        const shell = new Set<string>();
+        function include(file: string) {
+          if (shell.has(file) || !bundle[file]) return;
+          shell.add(file);
+          const item = bundle[file];
+          if (item.type === 'chunk') item.imports.forEach(include);
         }
+        for (const output of Object.values(bundle)) {
+          if (output.type === 'chunk' && (output.isEntry || output.moduleIds.some(id =>
+            /\/src\/(?:components\/|data\/|utils\/schoolDiscovery\.ts$)|\/node_modules\/jsqr\//.test(id),
+          ))) {
+            include(output.fileName);
+          }
+          if (output.fileName.endsWith('.css')) include(output.fileName);
+        }
+        for (const icon of readdirSync('public/app-icons')) {
+          if (icon.endsWith('.png')) shell.add('app-icons/' + icon);
+        }
+        const raw = readFileSync('public/sw.js', 'utf8');
+        const stamped = raw.replace(/__APP_VERSION__/g, `v${pkg.version}`)
+          .replace('/* __APP_SHELL__ */ []', JSON.stringify(Array.from(shell).sort()));
+        writeFileSync(swPath, stamped, 'utf8');
       },
     },
   ],

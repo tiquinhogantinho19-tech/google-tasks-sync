@@ -81,10 +81,11 @@ export function useSchoolLinks(school: School | null) {
     try {
       if (!/\.html?$/i.test(file.name) || file.size > schoolPageLimit) throw new Error();
       const { linksFromSavedHomepage } = await import('../utils/schoolDiscovery');
-      const links = linksFromSavedHomepage(school, decodeSchoolHtml(new Uint8Array(await file.arrayBuffer())));
+      const html = decodeSchoolHtml(new Uint8Array(await file.arrayBuffer()));
+      const links = keepOnlyMissing(school, linksFromSavedHomepage(school, html));
       next = Object.keys(links).length
         ? { school, links: { ...links, ...current.links }, status: 'file' }
-        : { ...current, message: '该网页中未找到这所学校的入口。' };
+        : { ...current, message: '该网页没有可补充的入口。' };
     } catch {
       next = { ...current, message: '请选择不超过 1 MB 的官网 HTML 网页。' };
     }

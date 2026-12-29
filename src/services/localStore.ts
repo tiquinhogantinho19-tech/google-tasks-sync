@@ -1,7 +1,7 @@
 import type { AppDataSnapshot } from '../types';
-import { addDaysYMD, getTodayYMD, getTomorrowYMD } from '../utils/date';
-import { generateId, nowIso } from '../utils/id';
-import { createDefaultTimetableSettings, createStarterCourses } from '../utils/timetable';
+import { addDaysYMD, getTodayYMD, getTomorrowYMD } from '../utils/date.ts';
+import { generateId, nowIso } from '../utils/id.ts';
+import { createDefaultTimetableSettings, createStarterCourses } from '../utils/timetable.ts';
 
 const LOCAL_DATA_KEY = 'gts_local_data_v1';
 const CLOUD_CACHE_PREFIX = 'gts_cloud_cache_v1_';
@@ -152,6 +152,12 @@ export function createStarterSnapshot(): AppDataSnapshot {
   };
 }
 
+// Only schedule fields belong in a backup or a task cache. Keep account settings separate.
+export function scheduleSnapshot(data: AppDataSnapshot): AppDataSnapshot {
+  const { lists, tasks, subtasks, courses, timetableSettings } = data;
+  return { lists, tasks, subtasks, courses, timetableSettings };
+}
+
 export function normalizeSnapshot(raw: Partial<AppDataSnapshot> | null | undefined): AppDataSnapshot {
   const now = nowIso();
   const lists =
@@ -194,7 +200,7 @@ export function loadLocalData(): AppDataSnapshot {
       const parsed = JSON.parse(raw) as Partial<AppDataSnapshot>;
       if (Array.isArray(parsed.lists) && Array.isArray(parsed.tasks)) {
         const normalized = normalizeSnapshot(parsed);
-        if (!Array.isArray(parsed.courses) || !parsed.timetableSettings) {
+        if (!Array.isArray(parsed.courses) || !parsed.timetableSettings || 'aiConfig' in parsed) {
           saveLocalData(normalized, false);
         }
         return normalized;
@@ -210,7 +216,7 @@ export function loadLocalData(): AppDataSnapshot {
 
 export function saveLocalData(data: AppDataSnapshot, broadcast = true): void {
   try {
-    localStorage.setItem(LOCAL_DATA_KEY, JSON.stringify(data));
+    localStorage.setItem(LOCAL_DATA_KEY, JSON.stringify(scheduleSnapshot(data)));
     if (broadcast) {
       getSharedBroadcastChannel()?.postMessage({ type: 'local_updated', timestamp: Date.now() });
     }
@@ -236,7 +242,9 @@ export function loadCloudCache(userId: string): AppDataSnapshot | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<AppDataSnapshot>;
     if (Array.isArray(parsed.lists) && Array.isArray(parsed.tasks)) {
-      return normalizeSnapshot(parsed);
+      const snapshot = normalizeSnapshot(parsed);
+      if ('aiConfig' in parsed) saveCloudCache(userId, snapshot);
+      return snapshot;
     }
   } catch {
     // ignore
@@ -246,7 +254,7 @@ export function loadCloudCache(userId: string): AppDataSnapshot | null {
 
 export function saveCloudCache(userId: string, data: AppDataSnapshot): void {
   try {
-    localStorage.setItem(CLOUD_CACHE_PREFIX + userId, JSON.stringify(data));
+    localStorage.setItem(CLOUD_CACHE_PREFIX + userId, JSON.stringify(scheduleSnapshot(data)));
   } catch {
     // ignore
   }

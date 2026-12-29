@@ -33,6 +33,7 @@ import {
   loadLocalData,
   loadTheme,
   normalizeSnapshot,
+  scheduleSnapshot,
   saveCloudCache,
   saveLocalData,
   saveTheme,
@@ -54,6 +55,7 @@ import {
 import {
   enqueueOfflineSyncOps,
   flushOfflineSyncQueueEntries,
+  hasVolatileQueue,
   loadOfflineSyncQueue,
   type OfflineSyncOp,
 } from '../services/offlineSyncQueue';
@@ -97,6 +99,7 @@ import {
 } from '../utils/date';
 import { generateId, nowIso } from '../utils/id';
 import {
+  createDefaultTimetableSettings,
   formatWeeksCompact,
   getCoursesForDateSorted,
   normalizeToMondayYMD,
@@ -264,7 +267,7 @@ export function useTasksApp() {
   const snackbarTimerRef = useRef<number | undefined>(undefined);
   const dataRef = useRef(data);
   dataRef.current = data;
-  const activeUserIdRef = useRef<string | null>(null);
+  const activeUserRef = useRef<AuthUserInfo | null>(null);
   const pendingCloudWritesRef = useRef(0);
   const flushingQueueRef = useRef<Promise<{ remainingCount: number; error: Error | null }> | null>(null);
   const flushPendingCloudQueueRef = useRef<() => Promise<{ remainingCount: number; error: Error | null }>>(
@@ -345,8 +348,40 @@ export function useTasksApp() {
     [showSnackbar],
   );
 
+  // Each login has its own identity, even when the same account signs in again.
+  const switchSession = useCallback((next: AuthUserInfo | null) => {
+    if (activeUserRef.current === next) return;
+    activeUserRef.current = next;
+    cloudFetchSeqRef.current += 1;
+    flushingQueueRef.current = null;
+    pendingCloudWritesRef.current = 0;
+    deferredRealtimeRefreshRef.current = false;
+    setUser(next);
+    setSyncError(null);
+    setLastSyncedAt(null);
+    setSelectedTaskId(null);
+    setSearchQuery('');
+    setActiveView({ kind: 'smart', id: 'today' });
+    setPendingOfflineCount(next ? loadOfflineSyncQueue(next.id).length : 0);
+    const accountAi = loadAiConfig(next?.id);
+    aiConfigRef.current = accountAi;
+    setAiConfig(accountAi);
+    setData(next ? loadCloudCache(next.id) ?? {
+      lists: [], tasks: [], subtasks: [], courses: [], timetableSettings: createDefaultTimetableSettings(),
+    } : loadLocalData());
+  }, []);
+
+  const warnIfVolatile = useCallback((userId: string) => {
+    if (!hasVolatileQueue(userId)) return;
+    const message = '存储空间不足，待同步修改仅在内存中。请保持应用打开并联网同步。';
+    setSyncError(message);
+    showSnackbar(message);
+  }, [showSnackbar]);
+
   const updateAiConfig = useCallback(
     async (next: AiConfig): Promise<{ synced: boolean; error?: string }> => {
+      if (activeUserRef.current !== user) return { synced: false, error: '账号已切换' };
+      localMutationEpochRef.current += 1;
       const uid = user?.id || null;
       setAiConfig(next);
       aiConfigRef.current = next;
@@ -362,6 +397,7 @@ export function useTasksApp() {
           },
         ]);
         setPendingOfflineCount(queued.length);
+        warnIfVolatile(user.id);
 
         if (!navigator.onLine) {
           setSyncState('offline');
@@ -370,10 +406,11 @@ export function useTasksApp() {
         }
 
         const res = await flushPendingCloudQueueRef.current();
+        if (activeUserRef.current !== user) return { synced: false, error: '账号已切换' };
         if (!res.error && res.remainingCount === 0) {
           setSyncState('synced');
           showSnackbar(
-            next.syncKeysToCloud === false
+            next.syncKeysToCloud !== true
               ? `AI 偏好已同步至 ${displayId}（密钥仅存本机）`
               : `AI 配置已同步至 ${displayId}`,
           );
@@ -385,88 +422,64 @@ export function useTasksApp() {
       }
       return { synced: false };
     },
-    [client, user, showSnackbar],
+    [client, user, showSnackbar, warnIfVolatile],
   );
 
   // Auth listener when Supabase client is configured
   useEffect(() => {
     if (!client) {
-      activeUserIdRef.current = null;
-      setUser(null);
+      switchSession(null);
       setSyncState('local');
       setSyncError(null);
-      setData(loadLocalData());
       return;
     }
 
     let cancelled = false;
+    let receivedAuthEvent = false;
     setSyncState('connecting');
 
-    const applySignedInUser = (u: { id: string; email?: string | null }) => {
-      clearLegacyUnscopedAiConfig();
-      const email = u.email || '已登录用户';
-      setUser((prev) =>
-        prev && prev.id === u.id && prev.email === email ? prev : { id: u.id, email },
-      );
-      if (activeUserIdRef.current !== u.id) {
-        activeUserIdRef.current = u.id;
-        const userAi = loadAiConfig(u.id);
-        setAiConfig(userAi);
-        aiConfigRef.current = userAi;
-      }
-    };
-
-    const applySignedOut = (resetToLocalData: boolean) => {
-      const wasSignedIn = activeUserIdRef.current !== null;
-      activeUserIdRef.current = null;
-      setUser((prev) => (prev === null ? prev : null));
-      if (wasSignedIn) {
-        const localAi = loadAiConfig(null);
-        setAiConfig(localAi);
-        aiConfigRef.current = localAi;
-      }
-      setSyncState('disconnected');
-      if (resetToLocalData) {
-        setData(loadLocalData());
+    const applySession = (u?: { id: string; email?: string | null }) => {
+      if (u) {
+        clearLegacyUnscopedAiConfig();
+        const email = u.email || '已登录用户';
+        const prev = activeUserRef.current;
+        if (prev?.id !== u.id || prev.email !== email) switchSession({ id: u.id, email });
+      } else {
+        switchSession(null);
+        setSyncState('disconnected');
       }
     };
 
     client.auth.getSession().then(({ data: sessionData, error }) => {
-      if (cancelled) return;
+      if (cancelled || receivedAuthEvent) return;
       if (error) {
         setSyncState('error');
         setSyncError(error.message);
         return;
       }
-      const u = sessionData.session?.user;
-      if (u) {
-        applySignedInUser(u);
-      } else {
-        applySignedOut(false);
-      }
+      applySession(sessionData.session?.user);
     });
 
     const { data: authSub } = client.auth.onAuthStateChange((_event, session) => {
       if (cancelled) return;
-      const u = session?.user;
-      if (u) {
-        applySignedInUser(u);
-      } else {
-        applySignedOut(true);
-      }
+      receivedAuthEvent = true;
+      applySession(session?.user);
     });
 
     return () => {
       cancelled = true;
+      cloudFetchSeqRef.current += 1;
       authSub.subscription.unsubscribe();
     };
-  }, [client]);
+  }, [client, switchSession]);
 
   const flushPendingCloudQueue = useCallback(async (): Promise<{
     remainingCount: number;
     error: Error | null;
   }> => {
-    if (!client || !user) return { remainingCount: 0, error: null };
+    if (!client || !user || activeUserRef.current !== user) {
+      return { remainingCount: 0, error: new Error('账号已切换') };
+    }
     if (flushingQueueRef.current) return flushingQueueRef.current;
 
     const initial = loadOfflineSyncQueue(user.id);
@@ -484,9 +497,11 @@ export function useTasksApp() {
       pendingCloudWritesRef.current += 1;
       setSyncState('syncing');
       try {
-        const res = await flushOfflineSyncQueueEntries(user.id, (op) =>
-          executeOfflineSyncOp(client, user.id, op),
-        );
+        const res = await flushOfflineSyncQueueEntries(user.id, (op) => {
+          if (activeUserRef.current !== user) throw new Error('账号已切换');
+          return executeOfflineSyncOp(client, user.id, op);
+        });
+        if (activeUserRef.current !== user) return res;
         setPendingOfflineCount(res.remainingCount);
         if (res.error) {
           setSyncState(navigator.onLine ? 'error' : 'offline');
@@ -497,8 +512,10 @@ export function useTasksApp() {
         setSyncError(null);
         return { remainingCount: 0, error: null };
       } finally {
-        pendingCloudWritesRef.current = Math.max(0, pendingCloudWritesRef.current - 1);
-        flushingQueueRef.current = null;
+        if (activeUserRef.current === user) {
+          pendingCloudWritesRef.current = Math.max(0, pendingCloudWritesRef.current - 1);
+          flushingQueueRef.current = null;
+        }
       }
     })();
 
@@ -509,7 +526,7 @@ export function useTasksApp() {
 
   const refreshCloudData = useCallback(
     async (silent = false) => {
-      if (!client || !user) return;
+      if (!client || !user || activeUserRef.current !== user) return;
       const queuedBefore = loadOfflineSyncQueue(user.id);
       setPendingOfflineCount(queuedBefore.length);
       if (!navigator.onLine) {
@@ -521,7 +538,7 @@ export function useTasksApp() {
       // so offline edits are never silently overwritten upon reconnecting.
       if (queuedBefore.length > 0) {
         const flushRes = await flushPendingCloudQueue();
-        if (flushRes.remainingCount > 0 || flushRes.error) {
+        if (activeUserRef.current !== user || flushRes.remainingCount > 0 || flushRes.error) {
           return;
         }
       }
@@ -536,10 +553,10 @@ export function useTasksApp() {
       if (!silent) setSyncState('syncing');
 
       try {
-        const remote = await fetchAllCloudData(client, user.id);
-        // Drop stale response if a newer pull started or if a local write happened during a silent refresh
-        if (fetchSeq !== cloudFetchSeqRef.current) return;
-        if (silent && epochAtStart !== localMutationEpochRef.current) {
+        const { snapshot: remote, aiConfig: remoteAi } = await fetchAllCloudData(client, user.id);
+        if (activeUserRef.current !== user || fetchSeq !== cloudFetchSeqRef.current) return;
+        // Manual refreshes can also race with an edit that has already left the queue.
+        if (epochAtStart !== localMutationEpochRef.current) {
           if (pendingCloudWritesRef.current > 0) {
             deferredRealtimeRefreshRef.current = true;
           }
@@ -555,7 +572,7 @@ export function useTasksApp() {
 
         // Strictly sync THIS account's own AI config from Supabase (honoring local-only key preference)
         const curAi = aiConfigRef.current;
-        const nextAi = mergeRemoteAiConfig(remote.aiConfig, curAi);
+        const nextAi = mergeRemoteAiConfig(remoteAi, curAi);
         const changed =
           nextAi.providerId !== curAi.providerId ||
           nextAi.baseUrl !== curAi.baseUrl ||
@@ -566,12 +583,12 @@ export function useTasksApp() {
           Boolean(nextAi.ocrEnabled) !== Boolean(curAi.ocrEnabled) ||
           (nextAi.ocrApiKey || '') !== (curAi.ocrApiKey || '') ||
           (nextAi.ocrEndpoint || '') !== (curAi.ocrEndpoint || '') ||
-          (nextAi.syncKeysToCloud !== false) !== (curAi.syncKeysToCloud !== false);
+          nextAi.syncKeysToCloud !== curAi.syncKeysToCloud;
         if (changed) {
           setAiConfig(nextAi);
           aiConfigRef.current = nextAi;
         }
-        saveAiConfig(nextAi, user.id);
+        if (remoteAi) saveAiConfig(nextAi, user.id);
 
         setLastSyncedAt(new Date());
         if (pendingCloudWritesRef.current === 0) {
@@ -579,7 +596,7 @@ export function useTasksApp() {
           setSyncError(null);
         }
       } catch (err) {
-        if (fetchSeq !== cloudFetchSeqRef.current) return;
+        if (activeUserRef.current !== user || fetchSeq !== cloudFetchSeqRef.current || epochAtStart !== localMutationEpochRef.current) return;
         const msg = err instanceof Error ? err.message : '云端拉取失败';
         setSyncState(navigator.onLine ? 'error' : 'offline');
         setSyncError(msg);
@@ -592,25 +609,10 @@ export function useTasksApp() {
   useEffect(() => {
     if (!client || !user) return;
 
-    const cached = loadCloudCache(user.id);
-    if (cached) {
-      setData(cached);
-    }
-
-    refreshCloudData(false);
-
-    const unsubscribeRealtime = subscribeCloudRealtime(
-      client,
-      user.id,
-      () => {
-        refreshCloudData(true);
-      },
-      (status) => {
-        if (status === 'SUBSCRIBED' && pendingCloudWritesRef.current === 0) {
-          setSyncState('synced');
-        }
-      },
-    );
+    void refreshCloudData(false);
+    const unsubscribeRealtime = subscribeCloudRealtime(client, user.id, () => {
+      void refreshCloudData(true);
+    });
 
     const handleOnline = () => refreshCloudData(true);
     const handleOffline = () => setSyncState('offline');
@@ -644,6 +646,7 @@ export function useTasksApp() {
       updater: (prev: AppDataSnapshot) => AppDataSnapshot,
       cloudOps?: OfflineSyncOp | OfflineSyncOp[],
     ) => {
+      if (activeUserRef.current !== user) return;
       localMutationEpochRef.current += 1;
       setData((prev) => {
         const next = updater(prev);
@@ -660,6 +663,7 @@ export function useTasksApp() {
         if (ops.length === 0) return;
         const queued = enqueueOfflineSyncOps(user.id, ops);
         setPendingOfflineCount(queued.length);
+        warnIfVolatile(user.id);
 
         if (!navigator.onLine) {
           setSyncState('offline');
@@ -667,6 +671,7 @@ export function useTasksApp() {
         }
 
         void flushPendingCloudQueue().then((res) => {
+          if (activeUserRef.current !== user) return;
           if (res.remainingCount === 0 && !res.error) {
             setSyncState('synced');
             if (deferredRealtimeRefreshRef.current) {
@@ -677,7 +682,7 @@ export function useTasksApp() {
         });
       }
     },
-    [isCloudActive, user, flushPendingCloudQueue],
+    [isCloudActive, user, flushPendingCloudQueue, warnIfVolatile],
   );
 
   const defaultListId = useMemo(() => {
@@ -2256,23 +2261,23 @@ export function useTasksApp() {
   const saveCloudConfig = useCallback(
     (url: string, anonKey: string) => {
       const cfg = saveLocalSupabaseConfig(url, anonKey);
+      switchSession(null);
       setSupabaseConfig(cfg);
       setSyncError(null);
       showSnackbar('云端地址已保存，请登录账号开启同步');
     },
-    [showSnackbar],
+    [showSnackbar, switchSession],
   );
 
   const resetCloudConfig = useCallback(() => {
     clearLocalSupabaseConfig();
     const envFallback = loadSupabaseConfig();
     setSupabaseConfig(envFallback);
-    setUser(null);
+    switchSession(null);
     setSyncError(null);
     setSyncState(envFallback ? 'disconnected' : 'local');
-    setData(loadLocalData());
     showSnackbar('已切回本地模式');
-  }, [showSnackbar]);
+  }, [showSnackbar, switchSession]);
 
   const formatCloudAuthError = useCallback((rawMessage: string): string => {
     const msg = rawMessage.toLowerCase();
@@ -2332,26 +2337,31 @@ export function useTasksApp() {
   );
 
   const signOutCloud = useCallback(async () => {
-    if (!client) return;
-    await client.auth.signOut();
+    if (!client || !user || activeUserRef.current !== user) return;
+    try {
+      const { error } = await client.auth.signOut();
+      if (error) throw error;
+    } catch {
+      if (activeUserRef.current !== user) return;
+      const message = '退出失败，账号仍已登录。请检查网络后重试。';
+      setSyncState('error');
+      setSyncError(message);
+      showSnackbar(message);
+      return;
+    }
+    if (activeUserRef.current && activeUserRef.current !== user) return;
     clearLegacyUnscopedAiConfig();
-    const localAi = loadAiConfig(null);
-    setAiConfig(localAi);
-    aiConfigRef.current = localAi;
-    setUser(null);
-    setPendingOfflineCount(0);
-    setSelectedTaskId(null);
-    setData(loadLocalData());
+    switchSession(null);
     setSyncState('disconnected');
     showSnackbar('已退出云端账号');
-  }, [client, showSnackbar]);
+  }, [client, user, showSnackbar, switchSession]);
 
   const exportBackupJson = useCallback(() => {
     const payload = {
       exportedAt: nowIso(),
       app: 'google-tasks-sync',
       version: 2,
-      data: dataRef.current,
+      data: scheduleSnapshot(dataRef.current),
     };
     const jsonText = JSON.stringify(payload, null, 2);
     const fileName = `tasks-timetable-backup-${getTodayYMD()}.json`;
@@ -2406,11 +2416,13 @@ export function useTasksApp() {
         if (!Array.isArray(rawSnapshot.lists) || !Array.isArray(rawSnapshot.tasks)) {
           return '文件格式不正确，请选择本应用导出的 JSON 备份';
         }
+        if (activeUserRef.current !== user) return '账号已切换，请重新导入。';
         const safeSnapshot = normalizeSnapshot(rawSnapshot);
 
         if (isCloudActive && client && user) {
           setSyncState('syncing');
           const summary = await migrateSnapshotToCloud(client, user.id, safeSnapshot, dataRef.current);
+          if (activeUserRef.current !== user) return '账号已切换，请在原账号中确认导入结果。';
           await refreshCloudData(false);
           const skipped = summary.skippedTasks + summary.skippedCourses;
           showSnackbar(

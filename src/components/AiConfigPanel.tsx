@@ -68,7 +68,7 @@ export function AiConfigPanel({
   const customModel =
     manualModel || !selectableModels.some((model) => model.id === draftConfig.model);
   const displayAccount = formatCloudAccountDisplay(cloudUserEmail);
-  const syncKeysEnabled = draftConfig.syncKeysToCloud !== false;
+  const syncKeysEnabled = draftConfig.syncKeysToCloud === true;
 
   const applyPreset = (presetId: string) => {
     const preset = AI_PROVIDER_PRESETS.find((p) => p.id === presetId);

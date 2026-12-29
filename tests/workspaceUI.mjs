@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { extname, join, resolve, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -537,4 +538,188 @@ test('悬浮 AI 不挡住滚动到底部的最后一项，切换屏宽会收起�
   await page.locator('.sidebar.mobile-open').waitFor({ state: 'detached' });
   await page.setViewportSize({ width: 360, height: 740 });
   await page.locator('.sidebar-toggle-btn[aria-expanded=false]').waitFor();
+});
+
+test('官网 HTML 仅补充缺少的入口，不覆盖已验证的内置域名', async t => {
+  const p = await workspace(t, 360, 'dark');
+  const rows = JSON.parse(readFileSync('src/data/schools.json', 'utf8'));
+  const presets = JSON.parse(readFileSync('src/data/school-shortcuts.json', 'utf8'));
+  const [name, , host] = rows.find(([, , h]) => {
+    const item = presets[h.replace(/^www\./, '')];
+    return item?.academic && !item.identity;
+  });
+  const domain = host.replace(/^www\./, '');
+  await openImport(p, '教务登录');
+  await p.locator('#portal-url').fill(name);
+  const input = p.locator('.school-status input[type=file]');
+  await input.waitFor({ state: 'attached' });
+  const saved = `<a href="https://alternate.${domain}/jwglxt/">教务系统</a>
+    <a href="https://sso.${domain}/cas/login">统一身份认证</a>`;
+  await input.setInputFiles({ name: 'home.html', mimeType: 'text/html', buffer: Buffer.from(saved) });
+  await p.locator('.school-entrances input[value=identity]:enabled').waitFor({ state: 'attached' });
+  const selected = p.locator('.school-entrances label.selected');
+  assert.equal(await selected.locator('input').inputValue(), 'academic');
+  assert.equal(await selected.locator('small').innerText(), '内置 · ' + presets[domain].academic.split('/')[0]);
+  await fits(p, '.school-entrances, .school-entrances label, .school-status, .portal-action-row');
+});
+
+// The packaged SDK and React UI run normally. Only the HTTP responses and
+// authenticated test session are fixtures. The WebSocket never leaves Chromium.
+async function syncWorkspace(t) {
+  const p = await workspace(t, 360, 'light');
+  const server = { hold: null, failCourses: false, failLogout: false, writes: [] };
+  const title = '仅属于测试账号的任务';
+  const rows = {
+    task_lists: [{ id: 'list', name: '测试清单', is_default: true }],
+    tasks: [{ id: 'task', list_id: 'list', title, due_date: '2026-12-28' }],
+    subtasks: [],
+    courses: [{ id: 'course', name: '示例课', day_of_week: 3, start_period: 1, end_period: 2,
+      start_week: 1, end_week: 12, week_type: 'all' }],
+    user_settings: [{ ai_config: { apiKey: 'test-ai', ocrApiKey: 'test-ocr', syncKeysToCloud: true } }],
+  };
+  await p.routeWebSocket('**/*', () => {});
+  await p.route('https://sync.test/**', async route => {
+    const req = route.request();
+    const table = new URL(req.url()).pathname.split('/').pop();
+    const send = (status, json) => route.fulfill({
+      status, json, headers: { 'access-control-allow-origin': origin },
+    });
+    if (table === 'logout') return server.failLogout ? send(503, { message: 'offline' }) : send(204);
+    if (table === 'courses' && server.failCourses) return send(400, { message: 'unavailable' });
+    if (req.method() === 'GET') {
+      const snapshot = structuredClone(rows[table]);
+      if (table === 'tasks' && server.hold) await server.hold;
+      return send(200, snapshot);
+    }
+    server.writes.push(req.postDataJSON());
+    return send(201, {});
+  });
+  await p.evaluate(() => {
+    localStorage.setItem('gts_supabase_config_v1', JSON.stringify({
+      url: 'https://sync.test', anonKey: 'sb_publishable_examplePublicClientKey1234',
+    }));
+    localStorage.setItem('sb-sync-auth-token', JSON.stringify({
+      access_token: 'fixture', refresh_token: 'fixture', expires_at: Math.floor(Date.now() / 1000) + 3600,
+      user: { id: 'demo', email: 'demo@example.test' }, token_type: 'bearer',
+    }));
+  });
+  await p.reload();
+  const row = p.locator('.task-row').filter({ hasText: title });
+  await row.waitFor();
+  await p.locator('.avatar-btn').click();
+  await p.locator('.account-summary').getByText(/已同步/).waitFor();
+  const button = name => p.getByRole('button', { name, exact: true }).first();
+  const pull = async () => {
+    const deferred = Promise.withResolvers();
+    server.hold = deferred.promise;
+    t.after(deferred.resolve);
+    const isRead = req => req.method() === 'GET' && req.url().startsWith('https://sync.test/rest/v1/tasks?');
+    const started = p.waitForRequest(isRead);
+    await button('同步').click();
+    await started;
+    return async () => {
+      const done = p.waitForResponse(r => isRead(r.request()));
+      deferred.resolve();
+      await (await done).finished();
+      await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    };
+  };
+  const backup = async () => {
+    const settings = p.locator('.settings-section').filter({ hasText: '备份与恢复' });
+    if (!(await settings.evaluate(el => el.open))) await settings.locator('summary').click();
+    const download = p.waitForEvent('download');
+    await button('导出备份').click();
+    const json = JSON.parse(readFileSync(await (await download).path(), 'utf8'));
+    assert.deepEqual(Object.keys(json.data).sort(), ['courses', 'lists', 'subtasks', 'tasks', 'timetableSettings']);
+    return json.data;
+  };
+  return { p, server, row, button, pull, backup };
+}
+
+test('360px · 导出备份隔离 AI 配置，退出后丢弃旧账号的迟到响应', async t => {
+  const { p, row, button, pull, backup } = await syncWorkspace(t);
+  assert.equal(await p.evaluate(() => JSON.parse(localStorage.gts_ai_config_user_demo).apiKey === 'test-ai'), true);
+  assert.equal(await p.evaluate(() => 'aiConfig' in JSON.parse(localStorage.gts_cloud_cache_v1_demo)), false);
+  assert.equal((await backup()).tasks[0].id, 'task');
+  const finish = await pull();
+  await button('退出').click();
+  await p.locator('#sync-account').waitFor();
+  await finish();
+  assert.equal(await row.count(), 0);
+  assert.equal((await backup()).tasks.some(task => task.id === 'task'), false);
+  await fits(p, '.sync-settings, .modal-body');
+});
+
+test('手动同步不覆盖刚完成的编辑，即使请求返回前队列已清空', async t => {
+  const { p, server, row, pull } = await syncWorkspace(t);
+  const finish = await pull();
+  await p.keyboard.press('Escape');
+  await row.locator('[aria-label="加星标"]').click();
+  await p.waitForFunction(() => JSON.parse(localStorage.gts_cloud_cache_v1_demo).tasks[0].isStarred &&
+    !localStorage.gts_offline_sync_queue_v1_demo);
+  assert.equal(server.writes[0].is_starred, true);
+  await finish();
+  assert.equal(await row.locator('[aria-label="取消星标"]').count(), 1);
+  assert.equal(await p.evaluate(() => JSON.parse(localStorage.gts_cloud_cache_v1_demo).tasks[0].isStarred), true);
+});
+
+test('课表读取失败保留已缓存课程，退出失败明确提示账号仍登录', async t => {
+  const { p, server, button, backup } = await syncWorkspace(t);
+  server.failCourses = true;
+  await button('同步').click();
+  await p.locator('.account-summary').getByText(/同步异常/).waitFor();
+  assert.equal((await backup()).courses[0].id, 'course');
+  server.failLogout = true;
+  await button('退出').click();
+  await p.locator('.sync-settings').getByRole('alert').filter({ hasText: /退出失败/ }).waitFor();
+  assert.equal(await p.locator('#sync-account').count(), 0);
+  assert.equal(await p.locator('.account-summary').count(), 1);
+  await fits(p, '.sync-settings, .info-banner, .modal-body');
+});
+
+test('PWA · 第一次安装即支持离线重开，与同源其它应用的缓存隔离', async t => {
+  // Register the real service worker under a Pages-style subpath on loopback.
+  const scope = '/tasks/';
+  const mime = {
+    '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html',
+    '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json',
+  };
+  let offline = false;
+  const server = createServer((req, res) => {
+    if (offline) return req.socket.destroy();
+    if (req.url === '/seed') return res.writeHead(200, { 'content-type': 'text/html' }).end('<title>test</title>');
+    if (!req.url.startsWith(scope)) return res.writeHead(404).end();
+    const file = resolve(dist, req.url.slice(scope.length) || 'index.html');
+    if (!file.startsWith(resolve(dist) + sep) || !existsSync(file)) return res.writeHead(404).end();
+    res.writeHead(200, { 'content-type': mime[extname(file)] ?? 'application/octet-stream' });
+    res.end(readFileSync(file));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const p = await browser.newPage({ viewport: { width: 360, height: 740 }, serviceWorkers: 'allow' });
+  p.setDefaultTimeout(10000);
+  t.after(async () => {
+    await p.close();
+    server.close();
+    server.closeAllConnections();
+  });
+  await p.context().route('**/*', r => r.request().url().startsWith(base + '/') ? r.continue() : r.abort());
+  await p.goto(base + '/seed');
+  await p.evaluate(async () => {
+    const cache = await caches.open('another-application');
+    await cache.put('/other', new Response('preserved'));
+  });
+  await p.goto(base + scope);
+  await p.locator('.task-page').waitFor();
+  await p.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  assert.equal(await p.evaluate(async () => (await caches.match('/other'))?.text()), 'preserved');
+  offline = true;
+  await p.context().setOffline(true);
+  await (await p.context().newCDPSession(p)).send('Network.clearBrowserCache');
+  await p.reload();
+  await p.locator('.task-page').waitFor();
+  await p.waitForFunction(() => [...document.images].every(img => img.naturalWidth > 0));
+  await openImport(p, '教务登录');
+  await p.locator('#portal-url').waitFor();
+  await fits(p, '.timetable-import, .modal-body');
 });

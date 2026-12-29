@@ -27,6 +27,7 @@ import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -224,6 +225,9 @@ public class PortalBrowserActivity extends AppCompatActivity {
     private boolean autoExtractPending = false;
     private boolean sawAppOnly = false;
     private boolean extracting = false;
+    private int pageGeneration;
+    private boolean mainPageFailed;
+    private String mainPageUrl = "";
     private boolean clearHistoryOnLoad;
     private long lastSchemeToastAt = 0L;
     private String startUrl = "";
@@ -411,6 +415,22 @@ public class PortalBrowserActivity extends AppCompatActivity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
 
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                pageGeneration++;
+                mainPageUrl = url == null ? "" : url;
+                mainPageFailed = false;
+                cancelProbe();
+                cancelAutoExtractCountdown();
+                extracting = false;
+                timetableDetected = false;
+                extractBtn.setEnabled(false);
+                autoToggleBtn.setEnabled(true);
+                hintTv.setText("正在加载…");
+                updateAutoUiState();
+            }
+
             // The WebResourceRequest overload alone misses API 22 and 23.
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
@@ -455,24 +475,56 @@ public class PortalBrowserActivity extends AppCompatActivity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                super.onReceivedError(view, request, error);
-                if (request != null && request.isForMainFrame() && hintTv != null) {
-                    hintTv.setText("页面无法访问：若在校外请返回改选 WebVPN 或统一身份认证");
+                if (request != null && request.isForMainFrame()) {
+                    showPageError(error != null && error.getErrorCode() == ERROR_FAILED_SSL_HANDSHAKE);
                 }
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public void onReceivedError(WebView view, int code, String description, String url) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) showPageError(code == ERROR_FAILED_SSL_HANDSHAKE);
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                if (request == null || !request.isForMainFrame() || response == null) return;
+                int status = response.getStatusCode();
+                if (status == 403 || status == 404 || status >= 500) showPageError(false);
             }
 
             @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 // Keep strict TLS verification — never bypass invalid/expired certificates.
                 handler.cancel();
-                if (hintTv != null) {
-                    hintTv.setText("该网站安全证书异常，请返回切换其他入口或改用截图导入");
+                // This callback can also describe a blocked image or script on a valid page.
+                String url = error == null ? null : error.getUrl();
+                if (url != null && (url.equals(mainPageUrl) || url.equals(view.getUrl()))) {
+                    showPageError(true);
                 }
+            }
+
+            private void showPageError(boolean certificate) {
+                if (mainPageFailed && !certificate) return;
+                mainPageFailed = true;
+                cancelProbe();
+                cancelAutoExtractCountdown();
+                extracting = false;
+                timetableDetected = false;
+                updateAutoUiState();
+                autoToggleBtn.setEnabled(false);
+                extractBtn.setEnabled(false);
+                hintTv.setText(certificate
+                    ? "证书异常，请切换入口或用截图导入"
+                    : "页面无法访问，可返回改选 WebVPN 或统一身份认证");
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                // WebView can finish loading its own error page after reporting a failure.
+                if (mainPageFailed) return;
+                extractBtn.setEnabled(!extracting);
                 if (clearHistoryOnLoad) {
                     view.clearHistory();
                     clearHistoryOnLoad = false;
@@ -806,7 +858,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
 
     private void scheduleProbe(long delayMs) {
         cancelProbe();
-        if (webView == null || isFinishing() || extracting || autoExtractPending) return;
+        if (webView == null || mainPageFailed || isFinishing() || extracting || autoExtractPending) return;
         probeRunnable = () -> {
             probeRunnable = null;
             runTimetableProbe();
@@ -815,13 +867,15 @@ public class PortalBrowserActivity extends AppCompatActivity {
     }
 
     private void runTimetableProbe() {
-        if (webView == null || isFinishing() || extracting || autoExtractPending) return;
+        if (webView == null || mainPageFailed || isFinishing() || extracting || autoExtractPending) return;
         if (webView.getProgress() < 100) {
             scheduleProbe(1200L);
             return;
         }
         final String probedUrl = webView.getUrl();
+        final int generation = pageGeneration;
         webView.evaluateJavascript(DETECT_TIMETABLE_JS, rawValue -> {
+            if (generation != pageGeneration || mainPageFailed) return;
             if (webView == null || isFinishing() || extracting || autoExtractPending) return;
             if (probedUrl != null && !probedUrl.equals(webView.getUrl())) {
                 scheduleProbe(1000L);
@@ -877,7 +931,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
     }
 
     private void extractCurrentPage(boolean triggeredByAuto) {
-        if (extracting || webView == null) return;
+        if (extracting || mainPageFailed || webView == null) return;
         cancelProbe();
         cancelAutoExtractCountdown();
         extracting = true;
@@ -885,7 +939,9 @@ public class PortalBrowserActivity extends AppCompatActivity {
         extractBtn.setText(triggeredByAuto ? "自动提取中..." : "提取中...");
 
         String pageUrl = webView.getUrl();
+        final int generation = pageGeneration;
         webView.evaluateJavascript(EXTRACT_JS, rawValue -> {
+            if (generation != pageGeneration || mainPageFailed) return;
             if (webView == null || isFinishing()) return;
             if (pageUrl == null || !pageUrl.equals(webView.getUrl()) || webView.getProgress() < 100) {
                 retryExtraction("页面正在切换，请加载完成后重试", triggeredByAuto);
@@ -1004,11 +1060,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
         cancelProbe();
         cancelAutoExtractCountdown();
         if (webView != null) {
-            cancelProbe();
-        cancelAutoExtractCountdown();
-        timetableDetected = false;
-        updateAutoUiState();
-        webView.stopLoading();
+            webView.stopLoading();
             if (webView.getParent() instanceof ViewGroup) {
                 ((ViewGroup) webView.getParent()).removeView(webView);
             }

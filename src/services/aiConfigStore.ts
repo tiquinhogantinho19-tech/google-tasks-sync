@@ -121,7 +121,7 @@ export function createDefaultAiConfig(): AiConfig {
     ocrEnabled: false,
     ocrApiKey: '',
     ocrEndpoint: DEFAULT_GLM_OCR_ENDPOINT,
-    syncKeysToCloud: true,
+    syncKeysToCloud: false,
   };
 }
 
@@ -152,13 +152,16 @@ export function loadAiConfig(userId?: string | null): AiConfig {
           typeof parsed.ocrEndpoint === 'string' && parsed.ocrEndpoint.trim()
             ? parsed.ocrEndpoint.trim()
             : DEFAULT_GLM_OCR_ENDPOINT,
-        syncKeysToCloud: parsed.syncKeysToCloud !== false,
+        syncKeysToCloud: parsed.syncKeysToCloud === true,
       };
     }
   } catch {
     // ignore
   }
-  return createDefaultAiConfig();
+  // A fresh device can inherit an existing account's explicit choice on first
+  // download. Until that happens, undefined never authorizes a key upload.
+  const defaults = createDefaultAiConfig();
+  return userId ? { ...defaults, syncKeysToCloud: undefined } : defaults;
 }
 
 export function saveAiConfig(config: AiConfig, userId?: string | null): void {
@@ -215,7 +218,7 @@ export function hasGlmOcrReady(config: AiConfig): boolean {
 }
 
 export function prepareAiConfigForCloudSync(config: AiConfig): AiConfig {
-  if (config.syncKeysToCloud !== false) return config;
+  if (config.syncKeysToCloud === true) return config;
   return {
     ...config,
     apiKey: '',
@@ -225,18 +228,25 @@ export function prepareAiConfigForCloudSync(config: AiConfig): AiConfig {
 }
 
 export function mergeRemoteAiConfig(remote: Partial<AiConfig> | null | undefined, local: AiConfig): AiConfig {
-  const base = createDefaultAiConfig();
-  if (!remote || typeof remote !== 'object') {
-    return local.syncKeysToCloud === false ? local : base;
-  }
-  const syncKeys = remote.syncKeysToCloud !== false && local.syncKeysToCloud !== false;
-  return {
-    ...base,
+  if (!remote || typeof remote !== 'object') return local;
+  const syncKeys = remote.syncKeysToCloud === true && local.syncKeysToCloud !== false;
+  const next: AiConfig = {
+    ...createDefaultAiConfig(),
     ...remote,
     syncKeysToCloud: syncKeys,
     apiKey: syncKeys ? (remote.apiKey || '') : local.apiKey,
     ocrApiKey: syncKeys ? (remote.ocrApiKey || '') : (local.ocrApiKey || ''),
   };
+  // Local-only credentials stay paired with the endpoints chosen on this device.
+  if (!syncKeys && local.apiKey && (local.baseUrl !== next.baseUrl || local.providerId !== next.providerId)) {
+    next.providerId = local.providerId;
+    next.baseUrl = local.baseUrl;
+    next.model = local.model;
+  }
+  if (!syncKeys && resolveGlmOcrCredentials(local).apiKey) {
+    next.ocrEndpoint = local.ocrEndpoint;
+  }
+  return next;
 }
 
 export function isLikelyTextOnlyModel(modelName: string): boolean {

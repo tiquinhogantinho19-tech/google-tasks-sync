@@ -10,9 +10,10 @@ import type {
   TimetableSettings,
   WeekParity,
 } from '../types';
-import { generateId, nowIso } from '../utils/id';
-import { createDefaultTimetableSettings } from '../utils/timetable';
-import { dedupeSnapshotForMerge } from '../utils/backupDedupe';
+import { generateId, nowIso } from '../utils/id.ts';
+import { createDefaultTimetableSettings } from '../utils/timetable.ts';
+import { dedupeSnapshotForMerge } from '../utils/backupDedupe.ts';
+import { prepareAiConfigForCloudSync } from './aiConfigStore.ts';
 import type { OfflineSyncOp } from './offlineSyncQueue';
 
 const BATCH_CHUNK_SIZE = 200;
@@ -244,29 +245,60 @@ function toDbCourse(course: CourseItem, userId: string): DbCourse {
   };
 }
 
+// PostgREST can cap a response below the account's task or subtask quota.
+// A stable secondary sort is necessary when several rows share a sort order.
+async function fetchTaskRows<T extends { id: string }>(
+  client: SupabaseClient,
+  userId: string,
+  table: 'tasks' | 'subtasks',
+): Promise<T[]> {
+  const rows: T[] = [];
+  const seen = new Set<string>();
+  const pageSize = 1000;
+  let total: number | null = null;
+  for (;;) {
+    const { data, error, count } = await client.from(table)
+      .select('*', { count: 'exact' }).eq('user_id', userId)
+      .order('sort_order').order('id').range(rows.length, rows.length + pageSize - 1);
+    if (error) throw new Error(error.message);
+    const page = (data ?? []) as T[];
+    if (total !== null && count !== total) throw new Error('任务数量已变化，请重新同步。');
+    total = count;
+    for (const row of page) {
+      if (seen.has(row.id)) throw new Error('任务顺序已变化，请重新同步。');
+      seen.add(row.id);
+      rows.push(row);
+    }
+    if (total === null ? page.length < pageSize : rows.length === total) return rows;
+    if (!page.length || (total !== null && rows.length > total)) {
+      throw new Error('任务读取不完整，请重新同步。');
+    }
+  }
+}
+
 export async function fetchAllCloudData(
   client: SupabaseClient,
   userId: string,
-): Promise<AppDataSnapshot> {
-  const [listsRes, tasksRes, subtasksRes, coursesRes, settingsRes] = await Promise.all([
+): Promise<{ snapshot: AppDataSnapshot; aiConfig: AiConfig | null }> {
+  const [listsRes, taskRows, subtaskRows, coursesRes, settingsRes] = await Promise.all([
     client.from('task_lists').select('*').eq('user_id', userId).order('sort_order', { ascending: true }),
-    client.from('tasks').select('*').eq('user_id', userId).order('sort_order', { ascending: true }),
-    client.from('subtasks').select('*').eq('user_id', userId).order('sort_order', { ascending: true }),
+    fetchTaskRows<DbTask>(client, userId, 'tasks'),
+    fetchTaskRows<DbSubtask>(client, userId, 'subtasks'),
     client.from('courses').select('*').eq('user_id', userId).order('day_of_week', { ascending: true }),
     client.from('user_settings').select('*').eq('user_id', userId).maybeSingle(),
   ]);
 
   if (listsRes.error) throw new Error(listsRes.error.message);
-  if (tasksRes.error) throw new Error(tasksRes.error.message);
-  if (subtasksRes.error) throw new Error(subtasksRes.error.message);
 
   let lists = ((listsRes.data as DbTaskList[]) || []).map(fromDbList);
-  const tasks = ((tasksRes.data as DbTask[]) || []).map(fromDbTask);
-  const subtasks = ((subtasksRes.data as DbSubtask[]) || []).map(fromDbSubtask);
+  const tasks = taskRows.map(fromDbTask);
+  const subtasks = subtaskRows.map(fromDbSubtask);
 
-  // Gracefully tolerate older databases before courses/user_settings tables are created
-  const courses = coursesRes.error ? [] : ((coursesRes.data as DbCourse[]) || []).map(fromDbCourse);
-  const settingsData = settingsRes.error ? null : (settingsRes.data as DbUserSettings | null);
+  // A failed query is not an empty timetable. Keep the previous complete snapshot on error.
+  if (coursesRes.error) throw new Error('课表读取失败，已保留本机数据。请重试或检查数据库结构。');
+  if (settingsRes.error) throw new Error('设置读取失败，已保留本机数据。请重试或检查数据库结构。');
+  const courses = ((coursesRes.data as DbCourse[]) || []).map(fromDbCourse);
+  const settingsData = settingsRes.data as DbUserSettings | null;
   const timetableSettings = settingsData?.timetable_settings || createDefaultTimetableSettings();
   const aiConfig = settingsData?.ai_config ?? null;
 
@@ -285,7 +317,7 @@ export async function fetchAllCloudData(
     lists = [defaultList];
   }
 
-  return { lists, tasks, subtasks, courses, timetableSettings, aiConfig };
+  return { snapshot: { lists, tasks, subtasks, courses, timetableSettings }, aiConfig };
 }
 
 export async function upsertCloudList(
@@ -490,13 +522,22 @@ export async function upsertCloudAiConfig(
   timetableSettings: TimetableSettings,
   aiConfig: AiConfig,
 ): Promise<void> {
-  const { error } = await client.from('user_settings').upsert({
-    user_id: userId,
-    timetable_settings: timetableSettings,
-    ai_config: aiConfig,
-    updated_at: nowIso(),
+  // Only a brand-new row needs timetable_settings. An offline preference edit
+  // must never roll back semester changes made on another device.
+  const fields = { ai_config: prepareAiConfigForCloudSync(aiConfig), updated_at: nowIso() };
+  const update = async () => {
+    const { error, data } = await client.from('user_settings').update(fields)
+      .eq('user_id', userId).select('user_id');
+    if (error) throw new Error(error.message);
+    return Boolean(data?.length);
+  };
+  if (await update()) return;
+  const { error } = await client.from('user_settings').insert({
+    user_id: userId, timetable_settings: timetableSettings, ...fields,
   });
-  if (error) throw new Error(error.message);
+  if (!error) return;
+  if (error.code === '23505' && await update()) return;
+  throw new Error(error.message);
 }
 
 export async function executeOfflineSyncOp(
@@ -654,7 +695,6 @@ export function subscribeCloudRealtime(
   client: SupabaseClient,
   userId: string,
   onRemoteChange: () => void,
-  onStatusChange?: (status: string) => void,
 ): () => void {
   let timer: number | undefined;
   const scheduleRefresh = () => {
@@ -691,9 +731,7 @@ export function subscribeCloudRealtime(
       { event: '*', schema: 'public', table: 'user_settings', filter: `user_id=eq.${userId}` },
       scheduleRefresh,
     )
-    .subscribe((status) => {
-      onStatusChange?.(status);
-    });
+    .subscribe();
 
   return () => {
     window.clearTimeout(timer);
