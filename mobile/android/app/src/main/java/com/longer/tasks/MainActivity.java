@@ -1,6 +1,7 @@
 package com.longer.tasks;
 
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -9,7 +10,6 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Parcelable;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
@@ -17,6 +17,7 @@ import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.IntentCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -33,7 +35,8 @@ public class MainActivity extends BridgeActivity {
     public static final String PERFECT_CAMPUS_PACKAGE = "com.newcapec.mobile.ncp";
     private static final int MAX_SHARED_IMAGES = 6;
     private static final int MAX_SHARED_IMAGE_BYTES = 16 * 1024 * 1024;
-    private static volatile String pendingShareJson = null;
+    private static final int MAX_SHARED_BATCH_BYTES = 24 * 1024 * 1024;
+    private static final AtomicReference<String> pendingShareJson = new AtomicReference<>("");
 
     private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
     private long lastBackPressAt = 0L;
@@ -70,42 +73,20 @@ public class MainActivity extends BridgeActivity {
         if (context == null) return false;
         String trimmed = rawUrl == null ? "" : rawUrl.trim();
 
-        // 1. Try targeted ACTION_VIEW if caller gave a wanxiao:// or http(s):// link
-        if (!trimmed.isEmpty()
-            && (trimmed.startsWith("wanxiao://") || trimmed.startsWith("https://") || trimmed.startsWith("http://"))) {
+        if (!trimmed.isEmpty()) {
+            if (!PerfectCampusLink.accepts(trimmed)) return false;
             try {
-                Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
-                viewIntent.setPackage(PERFECT_CAMPUS_PACKAGE);
-                viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(viewIntent);
+                Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
+                view.setPackage(PERFECT_CAMPUS_PACKAGE);
+                view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(view);
                 return true;
             } catch (ActivityNotFoundException | SecurityException ignored) {
-                // Fall through to wanxiao:// scheme or main launcher
-            }
-            if (trimmed.startsWith("wanxiao://")) {
-                try {
-                    Intent anyIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
-                    anyIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    context.startActivity(anyIntent);
-                    return true;
-                } catch (ActivityNotFoundException | SecurityException ignored) {
-                    // Fall through
-                }
+                // Never pass a private share URL to another scheme handler.
             }
         }
 
-        // 2. Try standard wanxiao:// scheme targeting Perfect Campus
-        try {
-            Intent schemeIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("wanxiao://"));
-            schemeIntent.setPackage(PERFECT_CAMPUS_PACKAGE);
-            schemeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(schemeIntent);
-            return true;
-        } catch (ActivityNotFoundException | SecurityException ignored) {
-            // Fall through to standard launcher intent
-        }
-
-        // 3. Fallback: launch Perfect Campus main launcher activity
+        // Some versions only expose a launcher, not a public course deep link.
         try {
             Intent launch = context.getPackageManager().getLaunchIntentForPackage(PERFECT_CAMPUS_PACKAGE);
             if (launch != null) {
@@ -193,13 +174,15 @@ public class MainActivity extends BridgeActivity {
         }
 
         if ("text/plain".equals(type) && Intent.ACTION_SEND.equals(action)) {
-            String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
-            if (sharedText == null || sharedText.trim().isEmpty()) return;
+            CharSequence extra = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            if (extra == null) return;
+            String sharedText = extra.toString().trim();
+            if (sharedText.isEmpty()) return;
             try {
                 JSONObject obj = new JSONObject();
                 obj.put("kind", "text");
-                obj.put("text", sharedText.trim().substring(0, Math.min(sharedText.trim().length(), 60000)));
-                pendingShareJson = obj.toString();
+                obj.put("text", sharedText.substring(0, Math.min(sharedText.length(), 60000)));
+                pendingShareJson.set(obj.toString());
                 notifyWebViewShareReady();
             } catch (Exception ignored) {
                 // Ignore malformed payload
@@ -209,33 +192,51 @@ public class MainActivity extends BridgeActivity {
 
         if (!type.startsWith("image/")) return;
 
+        // Some gallery apps send only ClipData, others duplicate EXTRA_STREAM there.
         final List<Uri> uris = new ArrayList<>();
-        if (Intent.ACTION_SEND.equals(action)) {
-            Uri uri = getParcelableExtraCompat(intent, Intent.EXTRA_STREAM, Uri.class);
-            if (uri != null) uris.add(uri);
-        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
-            ArrayList<Uri> list = getParcelableArrayListExtraCompat(intent, Intent.EXTRA_STREAM, Uri.class);
-            if (list != null) {
-                for (Uri u : list) {
-                    if (u != null) uris.add(u);
-                    if (uris.size() >= MAX_SHARED_IMAGES) break;
+        try {
+            if (Intent.ACTION_SEND.equals(action)) {
+                addSharedImage(uris, IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri.class));
+            } else {
+                List<?> list = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri.class);
+                if (list != null) {
+                    for (Object item : list) {
+                        if (item instanceof Uri) addSharedImage(uris, (Uri) item);
+                        if (uris.size() > MAX_SHARED_IMAGES) break;
+                    }
                 }
             }
+            ClipData clip = intent.getClipData();
+            for (int i = 0; clip != null && i < clip.getItemCount() && uris.size() <= MAX_SHARED_IMAGES; i++) {
+                addSharedImage(uris, clip.getItemAt(i).getUri());
+            }
+        } catch (RuntimeException ignored) {
+            showShareError();
+            return;
         }
-        if (uris.isEmpty()) return;
+        if (uris.size() > MAX_SHARED_IMAGES) {
+            Toast.makeText(this, "每次最多分享 6 张图片，请分批导入。", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (uris.isEmpty()) {
+            showShareError();
+            return;
+        }
 
         final Context appCtx = getApplicationContext();
         shareExecutor.execute(() -> {
             try {
                 JSONArray items = new JSONArray();
+                int remaining = MAX_SHARED_BATCH_BYTES;
                 for (int idx = 0; idx < uris.size(); idx++) {
                     Uri uri = uris.get(idx);
-                    byte[] bytes = readUriBytesBounded(appCtx, uri, MAX_SHARED_IMAGE_BYTES);
-                    if (bytes == null || bytes.length == 0) continue;
                     String mime = appCtx.getContentResolver().getType(uri);
-                    if (mime == null || !mime.startsWith("image/")) {
-                        mime = "image/png";
-                    }
+                    if (mime == null || "application/octet-stream".equals(mime)) mime = type;
+                    if (!mime.startsWith("image/")) continue;
+                    byte[] bytes = readUriBytesBounded(appCtx, uri, Math.min(remaining, MAX_SHARED_IMAGE_BYTES));
+                    if (bytes == null || bytes.length == 0) continue;
+                    remaining -= bytes.length;
+                    if ("image/*".equals(mime)) mime = "image/png";
                     String name = queryDisplayName(appCtx, uri, "分享课表原图_" + (idx + 1) + ".png");
                     String dataUrl = "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
                     JSONObject item = new JSONObject();
@@ -244,18 +245,29 @@ public class MainActivity extends BridgeActivity {
                     item.put("dataUrl", dataUrl);
                     items.put(item);
                 }
-                if (items.length() == 0) return;
+                if (items.length() != uris.size()) {
+                    runOnUiThread(this::showShareError);
+                    return;
+                }
                 JSONObject payload = new JSONObject();
                 payload.put("kind", "images");
                 payload.put("images", items);
-                pendingShareJson = payload.toString();
+                pendingShareJson.set(payload.toString());
                 runOnUiThread(this::notifyWebViewShareReady);
             } catch (Exception | OutOfMemoryError ignored) {
-                runOnUiThread(() ->
-                    Toast.makeText(MainActivity.this, "读取分享图片失败，请尝试在应用内点击「导入原图」", Toast.LENGTH_SHORT).show()
-                );
+                runOnUiThread(this::showShareError);
             }
         });
+    }
+
+    private void addSharedImage(List<Uri> uris, Uri uri) {
+        if (uri == null || !"content".equals(uri.getScheme()) || uris.contains(uri)) return;
+        if ((getPackageName() + ".fileprovider").equals(uri.getAuthority())) return;
+        uris.add(uri);
+    }
+
+    private void showShareError() {
+        Toast.makeText(this, "无法读取分享图片，请分批分享或手动选择截图。", Toast.LENGTH_LONG).show();
     }
 
     private void notifyWebViewShareReady() {
@@ -264,27 +276,6 @@ public class MainActivity extends BridgeActivity {
             "if (typeof window.__onNativeSharedImportReady === 'function') window.__onNativeSharedImportReady();",
             null
         );
-    }
-
-    @SuppressWarnings("deprecation")
-    private static <T extends Parcelable> T getParcelableExtraCompat(Intent intent, String key, Class<T> clazz) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return intent.getParcelableExtra(key, clazz);
-        }
-        Object raw = intent.getParcelableExtra(key);
-        return clazz.isInstance(raw) ? clazz.cast(raw) : null;
-    }
-
-    @SuppressWarnings("deprecation")
-    private static <T extends Parcelable> ArrayList<T> getParcelableArrayListExtraCompat(
-        Intent intent,
-        String key,
-        Class<T> clazz
-    ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return intent.getParcelableArrayListExtra(key, clazz);
-        }
-        return intent.getParcelableArrayListExtra(key);
     }
 
     private static byte[] readUriBytesBounded(Context ctx, Uri uri, int maxBytes) {
@@ -402,9 +393,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public String consumePendingShare() {
-            String out = pendingShareJson;
-            pendingShareJson = null;
-            return out == null ? "" : out;
+            return pendingShareJson.getAndSet("");
         }
 
         @JavascriptInterface

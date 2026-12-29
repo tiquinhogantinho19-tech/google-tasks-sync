@@ -20,7 +20,6 @@ import {
   Plus,
   QrCode,
   ScanText,
-  ShieldCheck,
   Sparkles,
   Trash2,
   X,
@@ -49,8 +48,6 @@ import {
 import {
   detectImageQualityWarning,
   estimateDataUrlBytes,
-  formatImageByteSize,
-  isUltraTallImage,
   measureImageDataUrl,
   type VisionImageItem,
 } from '../utils/imageVision';
@@ -64,8 +61,10 @@ import { StructuredTablePreview } from './StructuredTablePreview';
 import { generateId } from '../utils/id';
 import {
   classifyAndParseQrPayload,
-  decodeQrFromImageFile,
+  extractHttpUrlFromQrText,
+  extractPerfectCampusLink,
   generateTimetableQr,
+  inspectTimetableImage,
   loadQrRgbaDecoder,
   type GeneratedTimetableQr,
   type QrParseOutcome,
@@ -73,6 +72,7 @@ import {
 } from '../utils/qrTimetable';
 import {
   getPortalRuntimeMode,
+  isAppOnlyCampusLink,
   isPerfectCampusLaunchSupported,
   launchCampusPortalAndExtract,
   loadRecentPortalEntries,
@@ -80,14 +80,18 @@ import {
   openPerfectCampusApp,
   removeRecentPortalEntry,
   saveRecentPortalEntry,
+  type NativeSharedImage,
   type NativeSharedPayload,
   type SavedPortalEntry,
 } from '../utils/campusPortal';
 import { playSoftSwitchTick } from '../utils/uiSound';
-import { ImportActions, ImportSources } from './ImportControls';
+import { CampusImport, ImportActions, ImportSources } from './ImportControls';
 import { SchoolPortalPicker, type PortalLaunch } from './SchoolPortalPicker';
 
 type ImportTimetableMode = 'file' | 'portal' | 'qr' | 'share';
+type ImageSource = 'file' | 'qr' | 'capture' | 'share';
+type ImportImage = VisionImageItem & { maskedQr?: boolean; campusPoster?: boolean };
+const CAMPUS_SCREENSHOT_HINT = '在完美校园打开整周课表，截屏后分享给「日程清单」。';
 
 interface ImportTimetableModalProps {
   suspended?: boolean;
@@ -127,7 +131,8 @@ export function ImportTimetableModal({
   const [ocrBusy, setOcrBusy] = useState(false);
   const [rawHtml, setRawHtml] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
-  const [images, setImages] = useState<VisionImageItem[]>([]);
+  const [images, setImages] = useState<ImportImage[]>([]);
+  const campusPoster = images.some(image => image.campusPoster);
   const [highResTiling, setHighResTiling] = useState(true);
   const [autoDoubleCheck, setAutoDoubleCheck] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -138,7 +143,7 @@ export function ImportTimetableModal({
   const [applyDetectedPeriods, setApplyDetectedPeriods] = useState(true);
   const [applyDetectedSemester, setApplyDetectedSemester] = useState(true);
   const [detectedFormat, setDetectedFormat] = useState<string | null>(null);
-  const [replaceAll, setReplaceAll] = useState(true);
+  const [replaceAll, setReplaceAll] = useState(courses.length === 0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ type: 'info' | 'error' | 'success'; text: string } | null>(
     null,
@@ -147,7 +152,7 @@ export function ImportTimetableModal({
   // Embedded Campus Portal states
   const [portalRuntime] = useState(getPortalRuntimeMode);
   const portalSupported = portalRuntime !== 'web';
-  const perfectCampusSupported = isPerfectCampusLaunchSupported();
+  const [perfectCampusSupported] = useState(isPerfectCampusLaunchSupported);
   const [recentPortals, setRecentPortals] = useState<SavedPortalEntry[]>(() =>
     loadRecentPortalEntries(),
   );
@@ -174,6 +179,7 @@ export function ImportTimetableModal({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const rawImageInputRef = useRef<HTMLInputElement>(null);
   const qrImageInputRef = useRef<HTMLInputElement>(null);
+  const qrCaptureInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cameraRequest = useRef(0);
@@ -182,7 +188,7 @@ export function ImportTimetableModal({
   const lastScanTsRef = useRef<number>(0);
 
   useEffect(() => {
-    if (mode === 'portal' || message?.type === 'success') {
+    if (mode === 'portal' || message?.type === 'success' || message?.type === 'error') {
       feedbackRef.current?.scrollIntoView({ block: message?.type === 'success' ? 'start' : 'nearest' });
     }
   }, [message, portalFallback, mode]);
@@ -205,10 +211,10 @@ export function ImportTimetableModal({
 
   // Stop camera if user leaves QR tab or unmounts
   useEffect(() => {
-    if (mode !== 'qr') {
+    if (mode !== 'qr' || suspended) {
       stopCamera();
     }
-  }, [mode, stopCamera]);
+  }, [mode, suspended, stopCamera]);
 
   useEffect(() => () => stopCamera(), [stopCamera]);
 
@@ -247,7 +253,7 @@ export function ImportTimetableModal({
       setDrafts(parsedCourses);
       setDetectedPeriods(periods);
       // A partial timetable can omit the late periods used by existing courses.
-      setApplyDetectedPeriods(periods.length > 0 && !courses.some(c => c.endPeriod > periods.length));
+      setApplyDetectedPeriods(!campusPoster && periods.length > 0 && !courses.some(c => c.endPeriod > periods.length));
       setDetectedSemester(semesterInfo);
       setApplyDetectedSemester(Boolean(semesterInfo));
       setDetectedFormat(format);
@@ -259,7 +265,9 @@ export function ImportTimetableModal({
             : '';
         setMessage({
           type: 'success',
-          text: `识别到 ${parsedCourses.length} 门课${periodNote}，请核对。`,
+          text: campusPoster
+            ? `从分享图识别到 ${parsedCourses.length} 门课，请核对节次和周次。`
+            : `识别到 ${parsedCourses.length} 门课${periodNote}，请核对。`,
         });
       } else {
         setMessage({
@@ -268,7 +276,7 @@ export function ImportTimetableModal({
         });
       }
     },
-    [courses],
+    [courses, campusPoster],
   );
 
   function clearPreview() {
@@ -282,6 +290,9 @@ export function ImportTimetableModal({
 
   function clearSource() {
     clearPreview();
+    setReplaceAll(courses.length === 0);
+    setQrInputText('');
+    setCameraError(null);
     setPortalFallback(false);
     setRawHtml(null);
     setAiStructuredText(null);
@@ -307,6 +318,10 @@ export function ImportTimetableModal({
       return;
     }
 
+    if (kind === 'manual' && isAppOnlyCampusLink(normalized)) {
+      await processQrText(normalized, false);
+      return;
+    }
     const savedQrOutcome = options?.preserveQrOutcome ?? null;
     clearSource();
     if (savedQrOutcome) setQrOutcome(savedQrOutcome);
@@ -327,7 +342,9 @@ export function ImportTimetableModal({
         autoExtract: shouldAutoExtract,
       });
       if (!result.ok) {
-        if (result.appOnlyBlocked) {
+        if (result.openedPerfectCampus) {
+          setMessage({ type: 'info', text: CAMPUS_SCREENSHOT_HINT });
+        } else if (result.appOnlyBlocked) {
           setMessage({
             type: 'error',
             text: '该链接限制在原 App 内打开，无法在网页完成登录。请直接用「导入原图」上传课表截图。',
@@ -469,8 +486,8 @@ export function ImportTimetableModal({
     if (res.ok) {
       playSoftSwitchTick();
       setMessage({
-        type: 'success',
-        text: '已跳转完美校园：打开课表后截屏，点系统「分享 → 日程清单」即可自动无损回传并识别全部课程！',
+        type: 'info',
+        text: CAMPUS_SCREENSHOT_HINT,
       });
     } else {
       setMessage({
@@ -480,9 +497,11 @@ export function ImportTimetableModal({
     }
   };
 
-  const processQrText = async (rawQr: string) => {
+  const processQrText = async (rawQr: string, allowAutoOpen = true) => {
+    stopCamera();
+    clearSource();
+    setMode('qr');
     setQrBusy(true);
-    setQrOutcome(null);
     try {
       const outcome = await classifyAndParseQrPayload(rawQr, settings);
       setQrOutcome(outcome);
@@ -496,18 +515,7 @@ export function ImportTimetableModal({
           outcome.semesterInfo,
         );
       } else if (
-        outcome.kind === 'auth_gated' &&
-        outcome.preferNativeApp === 'perfect_campus' &&
-        perfectCampusSupported &&
-        autoJumpQrUrl
-      ) {
-        setDrafts([]);
-        setDetectedPeriods([]);
-        setDetectedSemester(undefined);
-        setQrBusy(false);
-        handleOpenPerfectCampus(outcome.portalUrl || outcome.rawText);
-        return;
-      } else if (
+        allowAutoOpen &&
         outcome.kind === 'auth_gated' &&
         outcome.portalUrl &&
         outcome.autoOpenPortal &&
@@ -515,9 +523,6 @@ export function ImportTimetableModal({
         autoJumpQrUrl
       ) {
         playSoftSwitchTick();
-        setDrafts([]);
-        setDetectedPeriods([]);
-        setDetectedSemester(undefined);
         setMessage({
           type: 'info',
           text: `已识别「${outcome.platform}」链接，正在自动跳转内置登录页（进入课表后自动识别）...`,
@@ -527,406 +532,235 @@ export function ImportTimetableModal({
           autoExtract: true,
           preserveQrOutcome: outcome,
         });
-        return;
-      } else {
-        setDrafts([]);
-        setDetectedPeriods([]);
-        setDetectedSemester(undefined);
-        setMessage(null);
       }
     } catch (err) {
       setQrOutcome({
         kind: 'unsupported',
         title: '二维码内容解析失败',
         message: err instanceof Error ? err.message : '请换一张更清晰的二维码图片重试。',
-        rawText: rawQr,
+        rawText: '',
       });
     } finally {
       setQrBusy(false);
     }
   };
 
-  const handleQrImageSelected = async (file: File) => {
+  async function handleImagesAdded(
+    inputs: (File | NativeSharedImage)[],
+    append: boolean,
+    source: ImageSource = 'file',
+  ) {
+    if (!inputs.length) return;
     stopCamera();
-    setQrBusy(true);
-    setCameraError(null);
-    setQrOutcome(null);
-    setDrafts([]);
-    setDetectedPeriods([]);
-    setDetectedSemester(undefined);
-    setMessage(null);
-
+    if (append) {
+      clearPreview();
+      setQrOutcome(null);
+      setPortalFallback(false);
+    } else {
+      clearSource();
+    }
+    const scan = source === 'qr' || source === 'capture';
+    setBusy(true);
+    setQrBusy(scan);
+    setMessage({ type: 'info', text: '正在读取图片…' });
     try {
-      const decoded = await decodeQrFromImageFile(file);
-      if (!decoded) {
-        setQrOutcome({
-          kind: 'unsupported',
-          title: '未在图片中识别到二维码',
-          message:
-            '请使用完整清晰的二维码。课表截图请从「文件」导入。',
-          rawText: '',
+      const existing = append ? images : [];
+      const batch = inputs.slice(0, 6 - existing.length);
+      const loaded: ImportImage[] = [];
+      for (const input of batch) {
+        const file = input instanceof File;
+        const original = file ? await readFileAsDataUrl(input) : input.dataUrl;
+        const { width, height, qr } = await inspectTimetableImage(original);
+        const campusLink = qr && extractPerfectCampusLink(qr.text);
+        if (qr && !append && inputs.length === 1 && (
+          qr.standalone || source === 'capture' || (scan && !campusLink) || /^GTS[01]:/.test(qr.text)
+        )) {
+          // An explicit scan can open a regular portal. Incoming shares never launch an app.
+          await processQrText(qr.text, scan);
+          return;
+        }
+        if (!qr && source === 'capture') {
+          setMessage({ type: 'error', text: '没找到二维码，请对准完整二维码重新拍照。' });
+          return;
+        }
+        // Only the masked copy reaches previews, OCR, vision, tiling and verification.
+        const dataUrl = qr ? qr.mask() : original;
+        loaded.push({
+          id: generateId(),
+          fileName: file ? input.name : input.fileName || '分享课表.png',
+          dataUrl, width, height,
+          byteSize: estimateDataUrlBytes(dataUrl),
+          mimeType: qr ? 'image/png' : (file ? input.type : input.mimeType) || 'image/png',
+          maskedQr: Boolean(qr),
+          campusPoster: Boolean(campusLink),
         });
+      }
+      const next = [...existing, ...loaded];
+      setMode('file');
+      setImages(next);
+      setFileName(next.length === 1 ? next[0].fileName : `${next.length} 张截图`);
+      setReplaceAll(false);
+      if (inputs.length > batch.length) {
+        setMessage({ type: 'info', text: '每次最多 6 张图片，请分批导入。' });
         return;
       }
-      await processQrText(decoded);
+      if (next.some(image => image.maskedQr)) {
+        setMessage(null);
+        return;
+      }
+      // Simple PNG grids can be tiny despite preserving every original pixel.
+      const warning = loaded.map(item => detectImageQualityWarning(
+        item.width, item.height, item.mimeType === 'image/png' ? 0 : item.byteSize,
+      )).find(Boolean);
+      if (warning) {
+        setMessage({ type: 'info', text: warning });
+      } else if (source === 'share' && hasAiApiKey(aiConfig)) {
+        await handleAiParse(loaded);
+      } else {
+        setMessage(scan ? { type: 'info', text: '没找到二维码，已保留图片，可直接识别课表。' } : null);
+      }
+    } catch (err) {
+      setMessage({ type: 'error', text: err instanceof Error ? err.message : '图片读取失败，请重新选择。' });
     } finally {
+      setBusy(false);
       setQrBusy(false);
     }
-  };
+  }
 
-  const handleImagesAdded = useCallback(
-    async (fileList: File[], appendMode: boolean) => {
-      if (fileList.length === 0) return;
-      setBusy(true);
-      setPortalFallback(false);
-      setQrOutcome(null);
-      setAuditNotes([]);
-      if (!appendMode) {
-        setRawText('');
-        setRawHtml(null);
-        setAiStructuredText(null);
-        setStructuredTables([]);
-        setTableSourceBadge('');
-        setSourcePdfFile(null);
-        setShowRawText(false);
-        setDrafts([]);
-        setDetectedPeriods([]);
-        setDetectedSemester(undefined);
-      }
-      setMessage({
-        type: 'info',
-        text: fileList.length > 1 ? `正在无损载入 ${fileList.length} 张原图...` : `正在无损载入 ${fileList[0].name}...`,
-      });
+  const handleQrImageSelected = (file: File) => handleImagesAdded([file], false, 'qr');
 
-      try {
-        if (!appendMode && fileList.length === 1) {
-          const qrText = await decodeQrFromImageFile(fileList[0]);
-          if (qrText) {
-            const outcome = await classifyAndParseQrPayload(qrText, settings);
-            if (outcome.kind === 'courses') {
-              playSoftSwitchTick();
-              setQrOutcome(outcome);
-              applyParseResult(
-                outcome.courses,
-                outcome.detectedPeriods,
-                outcome.sourceLabel,
-                undefined,
-                outcome.semesterInfo,
-              );
-              return;
-            }
-            if (outcome.kind === 'auth_gated') {
-              setMode('qr');
-              setQrOutcome(outcome);
-              setMessage(null);
-              if (outcome.portalUrl && outcome.autoOpenPortal && portalSupported && autoJumpQrUrl) {
-                setBusy(false);
-                await handleLaunchPortal(outcome.portalUrl, 'qr', {
-                  autoExtract: true,
-                  preserveQrOutcome: outcome,
-                });
-              }
-              return;
-            }
-          }
-        }
-
-        const loaded: VisionImageItem[] = [];
-        for (const f of fileList.slice(0, 6)) {
-          const doc = await extractDocumentContent(f);
-          if (doc.imageDataUrl) {
-            loaded.push({
-              id: generateId(),
-              fileName: f.name,
-              dataUrl: doc.imageDataUrl,
-              width: doc.imageMeta?.width || 0,
-              height: doc.imageMeta?.height || 0,
-              byteSize: doc.imageMeta?.byteSize || f.size,
-              mimeType: doc.imageMeta?.mimeType || f.type || 'image/png',
-            });
-          }
-        }
-
-        if (loaded.length === 0) {
-          setMessage({ type: 'error', text: '未能读取图片，请重试。' });
-          return;
-        }
-
-        setFileName(loaded.length === 1 ? loaded[0].fileName : `${loaded.length} 张原图`);
-        let nextTotal = loaded.length;
-        setImages((prev) => {
-          const merged = appendMode ? [...prev, ...loaded].slice(0, 6) : loaded;
-          nextTotal = merged.length;
-          return merged;
-        });
-
-        const first = loaded[0];
-        const dimHint = first.width > 0 && first.height > 0 ? `（${first.width}×${first.height}${first.byteSize ? ` · ${formatImageByteSize(first.byteSize)}` : ''}）` : '';
-        const qualityWarn = loaded
-          .map((item) => detectImageQualityWarning(item.width, item.height, item.byteSize))
-          .find(Boolean);
-        const hasScroll = loaded.some((item) => isUltraTallImage(item.width, item.height));
-        if (qualityWarn) {
-          setMessage({ type: 'error', text: qualityWarn });
-        } else if (hasScroll) {
-          setMessage({
-            type: 'info',
-            text: `已无损载入超长原图${dimHint}，点击「AI 识别」将自动按单屏安全无损分块并分批接力解析。`,
-          });
-        } else {
-          setMessage({
-            type: 'info',
-            text:
-              nextTotal > 1
-                ? `已无损载入 ${nextTotal} 张原图，点击「AI 识别」将以高清原图模式逐图合并解析。`
-                : `已无损载入原图${dimHint}，点击「AI 识别」将开启原图 + 高清切片增强解析。`,
-          });
-        }
-      } catch (err) {
-        setMessage({
-          type: 'error',
-          text: `图片读取失败：${err instanceof Error ? err.message : '请检查图片格式'}`,
-        });
-      } finally {
-        setBusy(false);
-      }
-    },
-    [settings, applyParseResult],
-  );
-
-  const handleFileSelected = useCallback(
-    async (file: File) => {
-      if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name)) {
-        await handleImagesAdded([file], false);
-        return;
-      }
-
-      setBusy(true);
-      setPortalFallback(false);
-      setFileName(file.name);
-      setRawText('');
-      setAiStructuredText(null);
-      setStructuredTables([]);
-      setTableSourceBadge('');
-      setSourcePdfFile(null);
-      setShowRawText(false);
-      setImages([]);
-      setRawHtml(null);
-      setDrafts([]);
-      setDetectedPeriods([]);
-      setDetectedSemester(undefined);
-      setQrOutcome(null);
-      setAuditNotes([]);
-      setMessage({ type: 'info', text: `正在读取并还原 ${file.name} 的表格结构...` });
-
-      try {
-        const doc = await extractDocumentContent(file);
-        if (doc.isPdf && doc.sourceFile) {
-          setSourcePdfFile(doc.sourceFile);
-        }
-
-        if (doc.kind === 'image' && (doc.imageDataUrls?.length || doc.imageDataUrl)) {
-          const urls = doc.imageDataUrls?.length ? doc.imageDataUrls : [doc.imageDataUrl!];
-          const pdfImages: VisionImageItem[] = [];
-          for (let i = 0; i < urls.length; i++) {
-            const { width, height } = await measureImageDataUrl(urls[i]);
-            pdfImages.push({
-              id: generateId(),
-              fileName: urls.length > 1 ? `${file.name} 第${i + 1}页` : file.name,
-              dataUrl: urls[i],
-              width,
-              height,
-              byteSize: estimateDataUrlBytes(urls[i]),
-              mimeType: 'image/png',
-            });
-          }
-          setImages(pdfImages);
-          setRawText(doc.text || '');
-          setMessage({
-            type: 'info',
-            text: doc.isScannedPdf
-              ? `扫描版 PDF 已无损转为 ${pdfImages.length} 张高清原图（未裁边），可点「GLM-OCR 精准还原」或「AI 识别」。`
-              : '已无损载入原图，请点「AI 识别」。',
-          });
-          return;
-        }
-
-        setRawText(doc.text);
-        setAiStructuredText(doc.aiStructuredText || null);
-        if (doc.structuredTables && doc.structuredTables.length > 0) {
-          setStructuredTables(doc.structuredTables);
-          setTableSourceBadge(doc.formatLabel);
-          setShowRawText(false);
-        } else {
-          setShowRawText(true);
-        }
-        setRawHtml(doc.html || null);
-        if (doc.kind === 'html') setReplaceAll(courses.length === 0);
-
-        const parseSource = doc.html || doc.text;
-        const result = autoParseTimetable(parseSource, file.name, settings);
-        if (result.courses.length > 0) {
-          applyParseResult(
-            result.courses,
-            result.detectedPeriods,
-            `${doc.formatLabel} · ${result.detectedFormat}`,
-          );
-        } else {
-          setMessage({
-            type: 'info',
-            text: doc.aiStructuredText
-              ? '已还原表格行列坐标结构，可直接点击「AI 识别」高精度解析。'
-              : result.warnings[0] || '未识别到课程，请检查文件内容或点击「AI 识别」。',
-          });
-        }
-      } catch (err) {
-        setMessage({
-          type: 'error',
-          text: `文件读取失败：${err instanceof Error ? err.message : '请检查文件是否损坏或加密'}`,
-        });
-      } finally {
-        setBusy(false);
-      }
-    },
-    [courses.length, settings, applyParseResult, handleImagesAdded],
-  );
-
-  // Handle images or links shared into Android app via system share sheet (e.g. Perfect Campus screenshot -> Share -> 日程清单)
-  const sharedHandlerRef = useRef<(payload: NativeSharedPayload) => Promise<void>>(async () => {});
-  sharedHandlerRef.current = async (payload: NativeSharedPayload) => {
-    stopCamera();
-    clearSource();
-    if (payload.kind === 'text') {
-      const trimmed = payload.text.trim();
-      if (/^https?:\/\//i.test(trimmed) || /^wanxiao:\/\//i.test(trimmed) || /^GTS[01]:/.test(trimmed)) {
-        setMode('qr');
-        setQrInputText(trimmed);
-        await processQrText(trimmed);
-      } else {
-        setMode('file');
-        setShowRawText(true);
-        setRawText(trimmed);
-        const res = autoParseTimetable(trimmed, '分享课表.txt', settings);
-        if (res.courses.length > 0) {
-          applyParseResult(res.courses, res.detectedPeriods, `系统分享 · ${res.detectedFormat}`);
-        } else {
-          setMessage({ type: 'info', text: '已接收分享的课表文本，请点击「AI 识别」提取课程。' });
-        }
-      }
+  async function handleFileSelected(file: File) {
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name)) {
+      await handleImagesAdded([file], false);
       return;
     }
 
-    setMode('file');
     setBusy(true);
-    setMessage({ type: 'info', text: `正在无损载入分享的 ${payload.images.length} 张原图...` });
+    setPortalFallback(false);
+    setFileName(file.name);
+    setRawText('');
+    setAiStructuredText(null);
+    setStructuredTables([]);
+    setTableSourceBadge('');
+    setSourcePdfFile(null);
+    setShowRawText(false);
+    setImages([]);
+    setRawHtml(null);
+    setDrafts([]);
+    setDetectedPeriods([]);
+    setDetectedSemester(undefined);
+    setQrOutcome(null);
+    setAuditNotes([]);
+    setMessage({ type: 'info', text: `正在读取并还原 ${file.name} 的表格结构...` });
+
     try {
-      const loaded: VisionImageItem[] = [];
-      for (const item of payload.images.slice(0, 6)) {
-        const { width, height } = await measureImageDataUrl(item.dataUrl);
-        loaded.push({
-          id: generateId(),
-          fileName: item.fileName || '分享课表原图.png',
-          dataUrl: item.dataUrl,
-          width,
-          height,
-          byteSize: estimateDataUrlBytes(item.dataUrl),
-          mimeType: item.mimeType || 'image/png',
-        });
-      }
-      if (loaded.length === 0) {
-        setMessage({ type: 'error', text: '未读取到分享的图片，请点击「导入原图」手动选择。' });
-        return;
-      }
-      setImages(loaded);
-      setFileName(loaded.length === 1 ? loaded[0].fileName : `${loaded.length} 张分享原图`);
-      const qualityWarn = loaded
-        .map((item) => detectImageQualityWarning(item.width, item.height, item.byteSize))
-        .find(Boolean);
-      if (qualityWarn) {
-        setMessage({ type: 'error', text: qualityWarn });
-        return;
+      const doc = await extractDocumentContent(file);
+      if (doc.isPdf && doc.sourceFile) {
+        setSourcePdfFile(doc.sourceFile);
       }
 
-      if (!hasAiApiKey(aiConfig)) {
-        setMessage({
-          type: 'info',
-          text: `已无损载入分享的 ${loaded.length} 张原图，请先配置 AI 密钥后点击「AI 识别」导入课表。`,
-        });
-        return;
-      }
-
-      let effectiveRawText = '';
-      let effectiveStructuredText: string | undefined;
-      let effectiveImageUrls = loaded.map((img) => img.dataUrl);
-      let usedGlmOcr = false;
-
-      if (hasGlmOcrReady(aiConfig)) {
-        setMessage({
-          type: 'info',
-          text: '已收到分享原图，正在自动调用智谱 GLM-OCR 还原表格并交给 AI 提取课表...',
-        });
-        try {
-          const { parseBatchWithGlmOcr } = await import('../services/glmOcrService');
-          const ocrRes = await parseBatchWithGlmOcr(aiConfig, effectiveImageUrls);
-          if (ocrRes.plainText.trim()) {
-            effectiveRawText = ocrRes.plainText;
-            effectiveStructuredText = ocrRes.aiStructuredText;
-            setRawText(ocrRes.plainText);
-            setAiStructuredText(ocrRes.aiStructuredText);
-            if (ocrRes.html) setRawHtml(ocrRes.html);
-            if (ocrRes.tables.length > 0) {
-              setStructuredTables(ocrRes.tables);
-              setTableSourceBadge(`GLM-OCR 高精度还原（${ocrRes.pageCount} 页）`);
-              setShowRawText(false);
-            }
-            effectiveImageUrls = [];
-            usedGlmOcr = true;
-          }
-        } catch {
-          // Fall back cleanly to direct vision recognition
+      if (doc.kind === 'image' && (doc.imageDataUrls?.length || doc.imageDataUrl)) {
+        const urls = doc.imageDataUrls?.length ? doc.imageDataUrls : [doc.imageDataUrl!];
+        const pdfImages: VisionImageItem[] = [];
+        for (let i = 0; i < urls.length; i++) {
+          const { width, height } = await measureImageDataUrl(urls[i]);
+          pdfImages.push({
+            id: generateId(),
+            fileName: urls.length > 1 ? `${file.name} 第${i + 1}页` : file.name,
+            dataUrl: urls[i],
+            width,
+            height,
+            byteSize: estimateDataUrlBytes(urls[i]),
+            mimeType: 'image/png',
+          });
         }
-      } else {
+        setImages(pdfImages);
+        setRawText(doc.text || '');
         setMessage({
           type: 'info',
-          text: `已无损接收分享原图，正在自动调用 ${aiConfig.model} 高精度识别课表...`,
+          text: doc.isScannedPdf
+            ? `扫描版 PDF 已无损转为 ${pdfImages.length} 张高清原图（未裁边），可点「GLM-OCR 精准还原」或「AI 识别」。`
+            : '已无损载入原图，请点「AI 识别」。',
         });
+        return;
       }
 
-      const { parseTimetableWithAi } = await import('../services/aiService');
-      const aiRes = await parseTimetableWithAi(aiConfig, {
-        text: effectiveRawText.slice(0, 28000),
-        structuredText: effectiveStructuredText,
-        imageDataUrls: effectiveImageUrls.length > 0 ? effectiveImageUrls : undefined,
-        highResTiling,
-      });
-      if (aiRes.courses.length > 0) {
-        playSoftSwitchTick();
+      setRawText(doc.text);
+      setAiStructuredText(doc.aiStructuredText || null);
+      if (doc.structuredTables && doc.structuredTables.length > 0) {
+        setStructuredTables(doc.structuredTables);
+        setTableSourceBadge(doc.formatLabel);
+        setShowRawText(false);
+      } else {
+        setShowRawText(true);
+      }
+      setRawHtml(doc.html || null);
+      if (doc.kind === 'html') setReplaceAll(courses.length === 0);
+
+      const parseSource = doc.html || doc.text;
+      const result = autoParseTimetable(parseSource, file.name, settings);
+      if (result.courses.length > 0) {
         applyParseResult(
-          aiRes.courses,
-          aiRes.detectedPeriods,
-          `分享原图自动识别 · ${usedGlmOcr ? 'GLM-OCR + AI' : aiConfig.model}`,
+          result.courses,
+          result.detectedPeriods,
+          `${doc.formatLabel} · ${result.detectedFormat}`,
         );
       } else {
         setMessage({
-          type: 'error',
-          text: '已载入分享原图，但自动识别未提取到课程，请核对图片是否清晰或切换支持识图的模型后点「AI 识别」。',
+          type: 'info',
+          text: doc.aiStructuredText
+            ? '已还原表格行列坐标结构，可直接点击「AI 识别」高精度解析。'
+            : result.warnings[0] || '未识别到课程，请检查文件内容或点击「AI 识别」。',
         });
       }
     } catch (err) {
       setMessage({
         type: 'error',
-        text: `分享原图自动识别失败：${err instanceof Error ? err.message : '请点击「AI 识别」重试'}`,
+        text: `文件读取失败：${err instanceof Error ? err.message : '请检查文件是否损坏或加密'}`,
       });
     } finally {
       setBusy(false);
     }
-  };
+  }
 
+  async function handleSharedImport(payload: NativeSharedPayload) {
+    if (payload.kind === 'images') {
+      setMode('file');
+      await handleImagesAdded(payload.images, false, 'share');
+      return;
+    }
+    const text = payload.text.trim();
+    if (extractPerfectCampusLink(text) || /^GTS[01]:/.test(text) || /^https?:\/\//i.test(text)) {
+      await processQrText(text, false);
+      return;
+    }
+    stopCamera();
+    clearSource();
+    setMode('file');
+    const res = autoParseTimetable(text, '分享课表.txt', settings);
+    if (res.courses.length === 0 && extractHttpUrlFromQrText(text)) {
+      await processQrText(text, false);
+      return;
+    }
+    setShowRawText(true);
+    setRawText(text);
+    if (res.courses.length > 0) {
+      applyParseResult(res.courses, res.detectedPeriods, `系统分享 · ${res.detectedFormat}`);
+    }
+  }
+
+  // Defer a second share until the first read finishes. StrictMode can replay effects.
+  const consumedShare = useRef<NativeSharedPayload | null>(null);
   useEffect(() => {
-    if (!initialSharedPayload) return;
+    if (!initialSharedPayload) {
+      consumedShare.current = null;
+      return;
+    }
+    if (consumedShare.current === initialSharedPayload || busy || portalBusy || qrBusy || ocrBusy || verifying) return;
+    consumedShare.current = initialSharedPayload;
     onConsumedSharedPayload?.();
-    void sharedHandlerRef.current(initialSharedPayload);
-  }, [initialSharedPayload, onConsumedSharedPayload]);
+    void handleSharedImport(initialSharedPayload);
+  }, [initialSharedPayload, onConsumedSharedPayload, busy, portalBusy, qrBusy, ocrBusy, verifying]);
 
   // Keep fresh refs for Ctrl+V paste handler without churning event listeners
   const qrImageHandlerRef = useRef(handleQrImageSelected);
@@ -936,7 +770,7 @@ export function ImportTimetableModal({
 
   // Support Ctrl+V pasting a QR screenshot or timetable screenshot directly when modal is open
   useEffect(() => {
-    if (suspended || busy || verifying || qrBusy || mode === 'share' || mode === 'portal') return;
+    if (suspended || busy || verifying || qrBusy || portalBusy || ocrBusy || mode === 'share' || mode === 'portal') return;
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -958,9 +792,13 @@ export function ImportTimetableModal({
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [suspended, busy, verifying, qrBusy, mode, images.length]);
+  }, [suspended, busy, verifying, qrBusy, portalBusy, ocrBusy, mode, images.length]);
 
   const startCameraScan = async () => {
+    if (portalRuntime === 'android') {
+      qrCaptureInputRef.current?.click();
+      return;
+    }
     setCameraError(null);
     setQrOutcome(null);
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -1210,7 +1048,7 @@ export function ImportTimetableModal({
     }
   };
 
-  const handleAiParse = async () => {
+  const handleAiParse = async (sharedImages?: ImportImage[]) => {
     if (!hasAiApiKey(aiConfig)) {
       setMessage({
         type: 'error',
@@ -1218,30 +1056,34 @@ export function ImportTimetableModal({
       });
       return;
     }
-    let effectiveImageUrls = images.map((img) => img.dataUrl);
-    let effectiveRawText = rawText;
-    let effectiveStructuredText = aiStructuredText || undefined;
-    let usedGlmOcr = tableSourceBadge.includes('GLM-OCR');
+    // A warm Android share can arrive while a PDF or another image is open.
+    // Do not read the previous render's source when processing the new batch.
+    const pdf = sharedImages ? null : sourcePdfFile;
+    let effectiveImageUrls = (sharedImages ?? images).map((img) => img.dataUrl);
+    let effectiveRawText = sharedImages ? '' : rawText;
+    let effectiveStructuredText = sharedImages ? undefined : aiStructuredText || undefined;
+    let usedGlmOcr = !sharedImages && tableSourceBadge.includes('GLM-OCR');
 
-    if (!effectiveRawText.trim() && !effectiveStructuredText?.trim() && effectiveImageUrls.length === 0 && !sourcePdfFile) {
+    if (!effectiveRawText.trim() && !effectiveStructuredText?.trim() && effectiveImageUrls.length === 0 && !pdf) {
       setMessage({ type: 'error', text: '请先上传课表文档/原图，或粘贴课表文字' });
       return;
     }
     setBusy(true);
     setAuditNotes([]);
     try {
-      if (hasGlmOcrReady(aiConfig) && !usedGlmOcr && (sourcePdfFile || effectiveImageUrls.length > 0)) {
+      if (hasGlmOcrReady(aiConfig) && !usedGlmOcr && (pdf || effectiveImageUrls.length > 0)) {
         setMessage({
           type: 'info',
-          text: '正在先用智谱 GLM-OCR 精准还原课表表格，再交给 AI 提取全部课程...',
+          text: '正在用 GLM-OCR 读取课表…',
         });
         try {
           const { parseFileWithGlmOcr, parseBatchWithGlmOcr } = await import('../services/glmOcrService');
-          const ocrRes = sourcePdfFile
+          const ocrRes = pdf
             ? await parseFileWithGlmOcr(aiConfig, {
-                fileDataUrl: await readFileAsDataUrl(sourcePdfFile),
+                fileDataUrl: await readFileAsDataUrl(pdf),
               })
             : await parseBatchWithGlmOcr(aiConfig, effectiveImageUrls);
+          if (!ocrRes.plainText.trim() && !ocrRes.aiStructuredText?.trim()) throw new Error('OCR 未识别到内容');
           effectiveRawText = ocrRes.plainText;
           effectiveStructuredText = ocrRes.aiStructuredText;
           setRawText(ocrRes.plainText);
@@ -1252,7 +1094,7 @@ export function ImportTimetableModal({
             setTableSourceBadge(`GLM-OCR 高精度还原（${ocrRes.pageCount} 页）`);
             setShowRawText(false);
           }
-          effectiveImageUrls = [];
+          if (sharedImages || !campusPoster || ocrRes.tables.length > 0) effectiveImageUrls = [];
           usedGlmOcr = true;
         } catch {
           // Gracefully fall back to direct vision / text extraction
@@ -1283,7 +1125,7 @@ export function ImportTimetableModal({
       let finalCourses = res.courses;
       let finalPeriods = res.detectedPeriods;
       let supplementedCount = 0;
-      if (rawText.trim() && !portalFallback) {
+      if (!sharedImages && !campusPoster && rawText.trim() && !portalFallback) {
         const localBackup = autoParseTimetable(rawHtml || rawText, fileName, settings);
         if (localBackup.courses.length > res.courses.length) {
           const merged = [...res.courses];
@@ -1457,13 +1299,14 @@ export function ImportTimetableModal({
   };
 
   const switchTab = (nextMode: ImportTimetableMode) => {
-    if (nextMode === mode || portalBusy || qrBusy || busy) return;
+    if (nextMode === mode || portalBusy || qrBusy || busy || verifying || ocrBusy) return;
     if (portalFallback || mode === 'portal' || nextMode === 'portal') clearSource();
     playSoftSwitchTick();
     setMode(nextMode);
   };
 
   const hasText = Boolean((rawHtml || rawText).trim());
+  const reading = busy || qrBusy || portalBusy || verifying || ocrBusy;
   const qrPortalUrl = qrOutcome?.kind === 'auth_gated' ? qrOutcome.portalUrl : undefined;
   const canOpenQrUrlInPortal = Boolean(portalSupported && qrPortalUrl);
 
@@ -1519,9 +1362,23 @@ export function ImportTimetableModal({
               setMessage({ type: 'error', text: '请选择 PNG / JPG / WebP 等图片原文件。' });
               return;
             }
-            void handleImagesAdded(imageFiles, images.length > 0);
+            void handleImagesAdded(imageFiles, mode === 'file' && images.length > 0 && !campusPoster);
           }}
         />
+        {portalRuntime === 'android' && (
+          <input
+            ref={qrCaptureInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void handleImagesAdded([file], false, 'capture');
+            }}
+          />
+        )}
         <input
           ref={qrImageInputRef}
           type="file"
@@ -1541,7 +1398,7 @@ export function ImportTimetableModal({
                 key={key}
                 type="button"
                 role="tab"
-                disabled={portalBusy || busy || qrBusy}
+                disabled={reading}
                 aria-selected={mode === key}
                 className={`import-mode-tab ${mode === key ? 'active' : ''}`}
                 onClick={() => switchTab(key)}
@@ -1553,13 +1410,22 @@ export function ImportTimetableModal({
 
           {mode === 'file' && (
             <>
-              <ImportSources
-                busy={busy}
-                onFile={() => fileInputRef.current?.click()}
-                onImage={() => imageInputRef.current?.click()}
-                onRawImage={() => rawImageInputRef.current?.click()}
-              />
-              <details className="settings-section import-help">
+              {campusPoster ? (
+                <CampusImport
+                  poster
+                  busy={reading}
+                  onPick={() => rawImageInputRef.current?.click()}
+                  onOpen={perfectCampusSupported ? () => handleOpenPerfectCampus() : undefined}
+                />
+              ) : (
+                <ImportSources
+                  busy={reading}
+                  onFile={() => fileInputRef.current?.click()}
+                  onImage={() => imageInputRef.current?.click()}
+                  onRawImage={() => rawImageInputRef.current?.click()}
+                />
+              )}
+              {!images.length && <details className="settings-section import-help">
                 <summary>支持的格式与示例<ChevronDown size={16} /></summary>
                 <p>支持 PDF、Excel、Word、ICS、教务网页、CSV、JSON 和纯文本。截图和扫描件需要 AI 识别。</p>
                 <div className="quick-chips">
@@ -1593,22 +1459,29 @@ export function ImportTimetableModal({
                     载入示例
                   </button>
                 </div>
-              </details>
+              </details>}
+
+              {!campusPoster && images.some(image => image.maskedQr) && (
+                <div className="info-banner" role="status">已在本地遮挡图片中的二维码。</div>
+              )}
 
               {images.length > 0 && (
                 <div className="import-image-grid">
                   {images.map((img, idx) => (
                     <div key={img.id} className="import-image-card">
-                      <img src={img.dataUrl} alt={`课表原图 ${idx + 1}`} />
+                      <img src={img.dataUrl} alt={`课表图片 ${idx + 1}`} />
                       <div className="import-image-card-foot">
                         <span className="import-image-meta" title={img.fileName}>
-                          原图{img.width > 0 && img.height > 0 ? ` ${img.width}×${img.height}` : ''}
-                          {img.byteSize > 0 ? ` · ${formatImageByteSize(img.byteSize)}` : ''}
+                          {img.width > 0 && img.height > 0 ? `${img.width}×${img.height}` : '课表图片'}
                         </span>
                         <button
                           type="button"
                           className="icon-btn icon-btn-sm"
-                          onClick={() => setImages((prev) => prev.filter((item) => item.id !== img.id))}
+                          disabled={reading}
+                          onClick={() => {
+                            clearPreview();
+                            setImages((prev) => prev.filter((item) => item.id !== img.id));
+                          }}
                           aria-label={`移除第 ${idx + 1} 张原图`}
                         >
                           <X size={14} />
@@ -1620,7 +1493,7 @@ export function ImportTimetableModal({
                     <button
                       type="button"
                       className="import-image-add-card"
-                      disabled={busy || verifying}
+                      disabled={reading}
                       onClick={() => imageInputRef.current?.click()}
                       title="追加更多局部放大截图一起合并识别"
                     >
@@ -1632,66 +1505,59 @@ export function ImportTimetableModal({
               )}
 
               {(images.length > 0 || aiStructuredText || sourcePdfFile) && (
-                <div className="import-precision-bar">
-                  <span className="meta-pill today">
-                    <ShieldCheck size={12} />
-                    {tableSourceBadge.includes('GLM-OCR')
-                      ? 'GLM-OCR 已还原表格'
-                      : images.length > 0
-                        ? images.some((it) => isUltraTallImage(it.width, it.height))
-                          ? '超长原图自动安全分块 · 100%原像素'
-                          : '原图无损直传 · 高清识图'
-                        : '已还原表格坐标 · 防串列'}
-                  </span>
-                  {(sourcePdfFile || images.length > 0) && (
-                    <button
-                      type="button"
-                      className="ocr-action-btn"
-                      disabled={busy || verifying || ocrBusy}
-                      onClick={() => void handleGlmOcrParse()}
-                      title={
-                        hasGlmOcrReady(aiConfig)
-                          ? '直接用智谱 GLM-OCR 还原 PDF / 截图合并表格'
-                          : '点击开启智谱 GLM-OCR 高精度表格解析'
-                      }
-                    >
-                      <ScanText size={13} />
-                      {ocrBusy ? 'GLM-OCR 解析中…' : hasGlmOcrReady(aiConfig) ? 'GLM-OCR 精准还原' : '启用 GLM-OCR'}
-                    </button>
-                  )}
-                  {sourcePdfFile && images.length === 0 && (
-                    <button
-                      type="button"
-                      className="ocr-action-btn secondary"
-                      disabled={busy || verifying || ocrBusy}
-                      onClick={() => void handleRenderPdfImages()}
-                      title="把 PDF 渲染为高清无损页图，交给视觉模型直接识图"
-                    >
-                      <Images size={13} />
-                      转高清页图
-                    </button>
-                  )}
-                  {images.length === 1 && (
-                    <label className="exam-inline-check" title="保留完整原图并自动追加原像素高清局部切片（带表头拼接）">
+                <details className="settings-section import-help">
+                  <summary>识别选项<ChevronDown size={16} /></summary>
+                  <div className="import-precision-bar">
+                    {(sourcePdfFile || images.length > 0) && (
+                      <button
+                        type="button"
+                        className="ocr-action-btn"
+                        disabled={busy || verifying || ocrBusy}
+                        onClick={() => void handleGlmOcrParse()}
+                        title={
+                          hasGlmOcrReady(aiConfig)
+                            ? '直接用智谱 GLM-OCR 还原 PDF / 截图合并表格'
+                            : '点击开启智谱 GLM-OCR 高精度表格解析'
+                        }
+                      >
+                        <ScanText size={13} />
+                        {ocrBusy ? 'GLM-OCR 解析中…' : hasGlmOcrReady(aiConfig) ? 'GLM-OCR 精准还原' : '启用 GLM-OCR'}
+                      </button>
+                    )}
+                    {sourcePdfFile && images.length === 0 && (
+                      <button
+                        type="button"
+                        className="ocr-action-btn secondary"
+                        disabled={busy || verifying || ocrBusy}
+                        onClick={() => void handleRenderPdfImages()}
+                        title="把 PDF 渲染为高清无损页图，交给视觉模型直接识图"
+                      >
+                        <Images size={13} />
+                        转高清页图
+                      </button>
+                    )}
+                    {images.length === 1 && (
+                      <label className="exam-inline-check" title="保留完整原图并自动追加原像素高清局部切片（带表头拼接）">
+                        <input
+                          type="checkbox"
+                          checked={highResTiling}
+                          disabled={busy || verifying || ocrBusy}
+                          onChange={(e) => setHighResTiling(e.target.checked)}
+                        />
+                        <span>高清切片增强</span>
+                      </label>
+                    )}
+                    <label className="exam-inline-check" title="初版识别完成后自动执行第二轮逐格复核查漏">
                       <input
                         type="checkbox"
-                        checked={highResTiling}
+                        checked={autoDoubleCheck}
                         disabled={busy || verifying || ocrBusy}
-                        onChange={(e) => setHighResTiling(e.target.checked)}
+                        onChange={(e) => setAutoDoubleCheck(e.target.checked)}
                       />
-                      <span>高清切片增强</span>
+                      <span>自动二次复核</span>
                     </label>
-                  )}
-                  <label className="exam-inline-check" title="初版识别完成后自动执行第二轮逐格复核查漏">
-                    <input
-                      type="checkbox"
-                      checked={autoDoubleCheck}
-                      disabled={busy || verifying || ocrBusy}
-                      onChange={(e) => setAutoDoubleCheck(e.target.checked)}
-                    />
-                    <span>自动二次复核</span>
-                  </label>
-                </div>
+                  </div>
+                </details>
               )}
 
               {structuredTables.length > 0 && (
@@ -1703,7 +1569,7 @@ export function ImportTimetableModal({
                 />
               )}
 
-              {(structuredTables.length === 0 || showRawText) && (
+              {(structuredTables.length === 0 || showRawText) && (!campusPoster || hasText) && (
                 <textarea
                   disabled={busy || verifying || ocrBusy}
                   className="detail-notes-input"
@@ -1727,11 +1593,11 @@ export function ImportTimetableModal({
 
               {(images.length > 0 || hasText) && (
                 <ImportActions
-                  busy={busy || verifying}
+                  busy={reading}
                   aiConfig={aiConfig}
                   hasText={hasText}
                   onLocal={handleLocalParse}
-                  onAi={handleAiParse}
+                  onAi={() => void handleAiParse()}
                   onOpenAiSettings={onOpenAiSettings}
                 />
               )}
@@ -1796,10 +1662,10 @@ export function ImportTimetableModal({
                       className="btn-tonal"
                       disabled={portalBusy}
                       onClick={() => handleOpenPerfectCampus()}
-                      title="跳转到完美校园 App 查看课表，截屏后点系统分享→日程清单即可自动识别"
+                      title="打开整周课表后，截屏分享给日程清单"
                     >
                       <ExternalLink size={14} />
-                      <span>跳转完美校园 App</span>
+                      <span>打开完美校园</span>
                     </button>
                   )}
                 </div>
@@ -1853,24 +1719,6 @@ export function ImportTimetableModal({
           {/* ======================== TAB 3: QR CODE IMPORT ======================== */}
           {mode === 'qr' && (
             <>
-              <div className="info-banner">
-                支持扫码或选二维码图片：离线分享码直接导入；完美校园、教务系统等网址链接可自动跳到登录页，进入课表后自动识别。
-              </div>
-
-              {portalSupported && (
-                <div className="qr-auto-jump-row">
-                  <label className="exam-inline-check" title="扫到完美校园、教务或其他网页链接时，自动打开内置登录页并在进入课表后自动提取">
-                    <input
-                      type="checkbox"
-                      checked={autoJumpQrUrl}
-                      disabled={qrBusy || portalBusy}
-                      onChange={(e) => setAutoJumpQrUrl(e.target.checked)}
-                    />
-                    <span>扫到链接后自动跳转登录并自动识别课表</span>
-                  </label>
-                </div>
-              )}
-
               <div
                 className={`qr-dropzone ${qrDragOver ? 'drag-over' : ''}`}
                 onDragOver={(e) => {
@@ -1882,33 +1730,33 @@ export function ImportTimetableModal({
                   e.preventDefault();
                   setQrDragOver(false);
                   const file = e.dataTransfer.files?.[0];
-                  if (file) void handleQrImageSelected(file);
+                  if (file && !reading) void handleQrImageSelected(file);
                 }}
               >
                 <div className="qr-dropzone-icon">
                   <QrCode size={26} />
                 </div>
                 <div className="qr-dropzone-text">
-                  <strong>{qrBusy || portalBusy ? '正在识别并跳转...' : '扫码、拖入或粘贴课表二维码'}</strong>
+                  <strong>{qrBusy || portalBusy ? '正在识别…' : '扫描或选择课表二维码'}</strong>
                 </div>
                 <div className="qr-dropzone-actions">
                   <button
                     type="button"
                     className="btn-primary"
                     onClick={() => (cameraActive ? stopCamera() : void startCameraScan())}
-                    disabled={qrBusy || portalBusy}
+                    disabled={reading}
                   >
                     {cameraActive ? <CameraOff size={14} /> : <Camera size={14} />}
-                    {cameraActive ? '停止扫码' : '相机扫码'}
+                    {cameraActive ? '停止扫码' : portalRuntime === 'android' ? '拍照识码' : '相机扫码'}
                   </button>
                   <button
                     type="button"
                     className="btn-tonal"
                     onClick={() => qrImageInputRef.current?.click()}
-                    disabled={qrBusy || portalBusy}
+                    disabled={reading}
                   >
                     <ImageIcon size={14} />
-                    选二维码图
+                    选择图片
                   </button>
                 </div>
               </div>
@@ -1917,7 +1765,7 @@ export function ImportTimetableModal({
                 <div className="qr-camera-box">
                   <video ref={videoRef} className="qr-camera-video" playsInline muted />
                   <div className="qr-camera-frame" aria-hidden="true" />
-                  <span className="qr-camera-hint">请将课表二维码对准取景框，识别成功后自动跳转</span>
+                  <span className="qr-camera-hint">将二维码对准取景框</span>
                 </div>
               )}
 
@@ -1926,8 +1774,11 @@ export function ImportTimetableModal({
               <div className="qr-code-paste-row">
                 <input
                   type="text"
-                  className="modal-input"
-                  placeholder="粘贴完美校园/教务链接或分享口令"
+                  className="field-control"
+                  placeholder="粘贴链接或分享口令"
+                  aria-label="链接或分享口令"
+                  autoComplete="off"
+                  disabled={reading}
                   value={qrInputText}
                   onChange={(e) => setQrInputText(e.target.value)}
                   onKeyDown={(e) => {
@@ -1941,15 +1792,35 @@ export function ImportTimetableModal({
                   type="button"
                   className="btn-tonal"
                   style={{ flexShrink: 0 }}
-                  disabled={!qrInputText.trim() || qrBusy || portalBusy}
+                  disabled={!qrInputText.trim() || reading}
                   onClick={() => void processQrText(qrInputText)}
                 >
-                  识别并跳转
+                  识别
                 </button>
               </div>
 
-              {/* Auth-Gated / Web URL QR Action Card (Perfect Campus / Xuexitong / Campus Portal / Any Web Link) */}
-              {qrOutcome?.kind === 'auth_gated' && (
+              {portalSupported && (
+                <label className="exam-inline-check qr-auto-jump-row">
+                  <input
+                    type="checkbox"
+                    checked={autoJumpQrUrl}
+                    disabled={reading}
+                    onChange={(e) => setAutoJumpQrUrl(e.target.checked)}
+                  />
+                  <span>扫码后自动打开教务网页</span>
+                </label>
+              )}
+
+              {qrOutcome?.kind === 'auth_gated' && (qrOutcome.preferNativeApp === 'perfect_campus' ? (
+                <CampusImport
+                  busy={reading}
+                  onPick={() => rawImageInputRef.current?.click()}
+                  onOpen={perfectCampusSupported ? () => handleOpenPerfectCampus(qrOutcome.rawText) : undefined}
+                  onWeb={qrPortalUrl && !isAppOnlyCampusLink(qrPortalUrl)
+                    ? () => void handleLaunchPortal(qrPortalUrl, 'qr', { preserveQrOutcome: qrOutcome })
+                    : undefined}
+                />
+              ) : (
                 <div className="qr-auth-card" role="alert">
                   <div className="qr-auth-head">
                     <span className="qr-auth-icon" aria-hidden="true">
@@ -1967,29 +1838,18 @@ export function ImportTimetableModal({
                   <p className="qr-auth-msg">{qrOutcome.message}</p>
                   <p className="qr-auth-tip">{qrOutcome.tip}</p>
 
-                  {(qrPortalUrl || qrOutcome.rawText) && (
-                    <div className="qr-raw-preview" title={qrPortalUrl || qrOutcome.rawText}>
-                      <span>解码链接：</span>
-                      <code>{qrPortalUrl || qrOutcome.rawText}</code>
+                  {qrPortalUrl && (
+                    <div className="qr-raw-preview">
+                      <span>域名</span>
+                      <code>{new URL(qrPortalUrl).host}</code>
                     </div>
                   )}
 
                   <div className="qr-auth-actions">
-                    {qrOutcome.preferNativeApp === 'perfect_campus' && perfectCampusSupported && (
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        disabled={portalBusy}
-                        onClick={() => handleOpenPerfectCampus(qrPortalUrl || qrOutcome.rawText)}
-                      >
-                        <ExternalLink size={14} />
-                        <span>跳转完美校园 App</span>
-                      </button>
-                    )}
                     {canOpenQrUrlInPortal && qrPortalUrl && (
                       <button
                         type="button"
-                        className={qrOutcome.preferNativeApp === 'perfect_campus' && perfectCampusSupported ? 'btn-tonal' : 'btn-primary'}
+                        className="btn-primary"
                         disabled={portalBusy}
                         onClick={() => {
                           void handleLaunchPortal(qrPortalUrl, 'qr', {
@@ -1999,13 +1859,7 @@ export function ImportTimetableModal({
                         }}
                       >
                         <LogIn size={14} />
-                        <span>
-                          {portalBusy
-                            ? '正在打开...'
-                            : qrOutcome.preferNativeApp === 'perfect_campus' && perfectCampusSupported
-                              ? '仍尝试网页打开'
-                              : '立即登录并自动识别'}
-                        </span>
+                        <span>{portalBusy ? '正在打开…' : '登录并识别'}</span>
                       </button>
                     )}
                     {!portalSupported && qrPortalUrl && (
@@ -2023,7 +1877,6 @@ export function ImportTimetableModal({
                     <button
                       type="button"
                       className={
-                        (qrOutcome.preferNativeApp === 'perfect_campus' && perfectCampusSupported) ||
                         canOpenQrUrlInPortal ||
                         (!portalSupported && qrPortalUrl)
                           ? 'btn-tonal'
@@ -2044,7 +1897,7 @@ export function ImportTimetableModal({
                     </button>
                   </div>
                 </div>
-              )}
+              ))}
 
               {qrOutcome?.kind === 'unsupported' && (
                 <div className="qr-auth-card is-neutral" role="status">
@@ -2279,7 +2132,7 @@ export function ImportTimetableModal({
             <button
               type="button"
               className="btn-primary"
-              disabled={busy || verifying || qrBusy || portalBusy}
+              disabled={reading}
               onClick={confirmImport}
             >
               {replaceAll && courses.length > 0 ? '替换并导入' : '确认导入'} {drafts.length} 门

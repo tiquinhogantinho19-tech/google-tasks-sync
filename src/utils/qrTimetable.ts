@@ -1,5 +1,6 @@
+import type jsQR from 'jsqr';
 import type { CourseItem, PeriodTime, TimetableSettings, WeekParity } from '../types';
-import { normalizePortalInputUrl } from './campusPortal.ts';
+import { isPerfectCampusUrl, normalizePortalInputUrl } from './campusPortal.ts';
 import {
   autoParseTimetable,
   buildDynamicPeriodsFromCourses,
@@ -354,12 +355,18 @@ export async function decodeQrFromRgba(
   return decode(data, width, height);
 }
 
+interface ImageQr {
+  text: string;
+  standalone: boolean;
+  mask: () => string;
+}
+
 function renderAndDecodeOnCanvas(
   source: HTMLImageElement,
   maxDim: number,
   highContrast: boolean,
-  decode: QrRgbaDecoder,
-): string | null {
+  decode: typeof jsQR,
+): ImageQr | null {
   const natW = source.naturalWidth || source.width;
   const natH = source.naturalHeight || source.height;
   if (!natW || !natH) return null;
@@ -398,42 +405,68 @@ function renderAndDecodeOnCanvas(
     }
   }
 
-  return decode(imgData.data, w, h);
+  const hit = decode(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
+  canvas.width = canvas.height = 0;
+  if (!hit?.data.trim()) return null;
+
+  const { topLeftCorner, topRightCorner, bottomLeftCorner, bottomRightCorner } = hit.location;
+  const corners = [topLeftCorner, topRightCorner, bottomLeftCorner, bottomRightCorner];
+  const xs = corners.map(point => point.x * natW / w);
+  const ys = corners.map(point => point.y * natH / h);
+  const left = Math.min(...xs);
+  const top = Math.min(...ys);
+  const width = Math.max(...xs) - left;
+  const height = Math.max(...ys) - top;
+
+  return {
+    text: hit.data.trim(),
+    // A small code in a schedule poster must not take over the entire image.
+    standalone: (width * height) / (natW * natH) >= 0.32,
+    mask() {
+      // Use the native pixel grid for OCR and never fall back to the unmasked file.
+      const error = new Error('无法遮挡分享码，请裁去二维码后重新选图。');
+      if (natW * natH > 16_777_216 || ![left, top, width, height].every(Number.isFinite)) throw error;
+      const output = document.createElement('canvas');
+      try {
+        output.width = natW;
+        output.height = natH;
+        const context = output.getContext('2d');
+        if (!context) throw error;
+        context.drawImage(source, 0, 0);
+        context.fillStyle = '#fff';
+        const pad = Math.ceil(Math.max(width, height) * 0.04);
+        context.fillRect(left - pad, top - pad, width + pad * 2, height + pad * 2);
+        const dataUrl = output.toDataURL('image/png');
+        if (!dataUrl.startsWith('data:image/png;base64,')) throw error;
+        return dataUrl;
+      } finally {
+        output.width = output.height = 0;
+      }
+    },
+  };
 }
 
-/**
- * 从用户上传/粘贴的图片 File 解码二维码（支持带中心 Logo 的手机截图与高分辨率照片）
- */
-export async function decodeQrFromImageFile(file: File): Promise<string | null> {
-  if (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name)) {
-    return null;
-  }
+/** Read once for gallery, paste and Android shares. The QR text stays on device. */
+export async function inspectTimetableImage(src: string) {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('无法读取图片，请选择 PNG 或 JPG 截图。'));
+    el.src = src;
+  });
+  const width = img.naturalWidth;
+  const height = img.naturalHeight;
+  const { default: decode } = await import('jsqr');
+  const qr = renderAndDecodeOnCanvas(img, 1400, false, decode)
+    || (Math.max(width, height) > 760 && renderAndDecodeOnCanvas(img, 760, false, decode))
+    || renderAndDecodeOnCanvas(img, 900, true, decode);
+  return { width, height, qr };
+}
 
+export async function decodeQrFromImageFile(file: File): Promise<string | null> {
   const objectUrl = URL.createObjectURL(file);
   try {
-    const [img, decode] = await Promise.all([
-      new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('无法读取图片'));
-        el.src = objectUrl;
-      }),
-      loadQrRgbaDecoder(),
-    ]);
-
-    // Pass 1: sharp native/near-native scale
-    const pass1 = renderAndDecodeOnCanvas(img, 1400, false, decode);
-    if (pass1) return pass1;
-
-    // Pass 2: downscaled pass (improves noisy phone camera photos / screenshot artifacts)
-    const pass2 = renderAndDecodeOnCanvas(img, 760, false, decode);
-    if (pass2) return pass2;
-
-    // Pass 3: adaptive high-contrast binarization pass
-    const pass3 = renderAndDecodeOnCanvas(img, 900, true, decode);
-    if (pass3) return pass3;
-
-    return null;
+    return (await inspectTimetableImage(objectUrl)).qr?.text || null;
   } catch {
     return null;
   } finally {
@@ -448,9 +481,9 @@ export function extractHttpUrlFromQrText(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  // 1. Direct URL
+  // 1. Direct URL, including a link followed by Chinese sentence punctuation.
   if (/^https?:\/\//i.test(trimmed) && !/\s/.test(trimmed)) {
-    return normalizePortalInputUrl(trimmed);
+    return normalizePortalInputUrl(trimmed.replace(/[，。；！？、】）]+$/g, ''));
   }
 
   // 2. Embedded URL inside share text (e.g. "我在完美校园分享了课表 https://h5.59wanmei.com/...")
@@ -461,7 +494,7 @@ export function extractHttpUrlFromQrText(raw: string): string | null {
     if (normalized) return normalized;
   }
 
-  // 3. Bare host/path without spaces (e.g. "jwxt.ecut.edu.cn/login")
+  // 3. Bare host/path without spaces.
   if (!/\s/.test(trimmed) && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[:/?#]|$)/i.test(trimmed)) {
     return normalizePortalInputUrl(trimmed);
   }
@@ -469,13 +502,13 @@ export function extractHttpUrlFromQrText(raw: string): string | null {
   return null;
 }
 
-/**
- * 智能识别二维码内容：
- * 1. 本应用离线课表分享码（GTS1: / GTS0:）→ 直接解压导入
- * 2. 完美校园 / 学习通 / 超级课程表 / WakeUp / 教务系统 / 任意网页链接 → 优先支持自动跳转内置浏览器登录并自动识别课表
- * 3. 开放格式（JSON / ICS / 文本课表）→ 自动本地解析
- * 4. 其他非课表二维码 → 清晰展示识别结果并引导使用截图 / PDF 导课
- */
+export function extractPerfectCampusLink(raw: string): string | null {
+  const scheme = raw.match(/(?:^|[\s：:，,（【])(wanxiao:\/\/[^\s<>"'{}|\\^`【】（）()]+)/i)?.[1].replace(/[.,;!?，。；！？、]+$/g, '');
+  const url = scheme || extractHttpUrlFromQrText(raw);
+  return url && isPerfectCampusUrl(url) ? url : null;
+}
+
+/** Decode offline data locally. A Perfect Campus link always needs a user action. */
 export async function classifyAndParseQrPayload(
   rawText: string,
   settings: TimetableSettings,
@@ -520,45 +553,30 @@ export async function classifyAndParseQrPayload(
     }
   }
 
-  const portalUrl = extractHttpUrlFromQrText(trimmed) ?? undefined;
-
-  // 2. Auth-gated / campus app QR detection (Perfect Campus first!)
-  if (
-    /(?:59wanmei|17wanxiao|wanxiao)\.com/i.test(trimmed) ||
-    /^wanxiao:\/\//i.test(trimmed) ||
-    /shareCoursePreview/i.test(trimmed) ||
-    /完美校园/.test(trimmed)
-  ) {
-    const isInAppOnlyCoursePage =
-      !portalUrl ||
-      /(?:^https?:\/\/course\.59wanmei\.com|shareCoursePreview)/i.test(portalUrl);
-    if (portalUrl) {
-      return {
-        kind: 'auth_gated',
-        platform: '完美校园',
-        badge: isInAppOnlyCoursePage ? '一键跳转完美校园 App' : '支持跳转完美校园 / 内置打开',
-        title: '已识别完美校园课表链接',
-        message: isInAppOnlyCoursePage
-          ? '完美校园课表页强校验 App 登录态（外部网页打开会提示“获取TOKEN为空”）。可直接一键跳转到完美校园 App 查看课表。'
-          : '已识别完美校园链接：可一键跳转完美校园 App 查看，或尝试在内置浏览器打开。',
-        tip: '跳转到完美校园打开课表后，直接截屏并点系统「分享 → 日程清单」，即可自动无损回传并识别全部课程！',
-        rawText: trimmed,
-        portalUrl,
-        autoOpenPortal: !isInAppOnlyCoursePage,
-        preferNativeApp: 'perfect_campus',
-      };
-    }
+  const campusLink = extractPerfectCampusLink(trimmed);
+  if (campusLink) {
     return {
       kind: 'auth_gated',
       platform: '完美校园',
-      badge: '一键跳转完美校园 App',
-      title: '已识别完美校园专属链接',
-      message:
-        '该二维码使用完美校园 App 专属协议，支持直接跳转到本机安装的完美校园 App 打开。',
-      tip: '在完美校园打开课表并截屏后，点系统「分享 → 日程清单」，即可一步自动无损识别导入！',
-      rawText: trimmed,
+      badge: '需在 App 内查看',
+      title: '完美校园分享链接',
+      message: '分享码需要在完美校园中打开，无法直接读取课程。',
+      tip: '打开完整周课表，截屏后导入。',
+      rawText: campusLink,
+      portalUrl: /^https?:\/\//i.test(campusLink) ? campusLink : undefined,
       autoOpenPortal: false,
       preferNativeApp: 'perfect_campus',
+    };
+  }
+
+  const portalUrl = extractHttpUrlFromQrText(trimmed) ?? undefined;
+  if (/(?:59wanmei|17wanxiao|wanxiao)\.com|shareCoursePreview|wanxiao:\/\//i.test(trimmed) ||
+      (portalUrl && /完美校园/.test(trimmed))) {
+    return {
+      kind: 'unsupported',
+      title: '请核对分享来源',
+      message: '链接域名与完美校园不符。请从官方 App 重新分享或选择课表截图。',
+      rawText: '',
     };
   }
 

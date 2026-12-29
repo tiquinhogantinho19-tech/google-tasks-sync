@@ -466,7 +466,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
                 }
                 cancelAutoExtractCountdown();
                 timetableDetected = false;
-                if (!isPerfectCampusUrl(url)) {
+                if (!PerfectCampusLink.accepts(url)) {
                     sawAppOnly = false;
                 }
                 updateAutoUiState();
@@ -556,7 +556,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
         extractBtn.setMinHeight(dp(38));
         extractBtn.setMinimumHeight(dp(38));
         extractBtn.setOnClickListener(v -> {
-            if (sawAppOnly && isPerfectCampusUrl(webView != null ? webView.getUrl() : startUrl)) {
+            if (sawAppOnly && PerfectCampusLink.accepts(webView != null ? webView.getUrl() : startUrl)) {
                 openPerfectCampusFromPortal();
             } else {
                 extractCurrentPage(false);
@@ -703,25 +703,16 @@ public class PortalBrowserActivity extends AppCompatActivity {
         }
     }
 
-    private static boolean isPerfectCampusUrl(String url) {
-        if (url == null) return false;
-        String lower = url.toLowerCase();
-        return lower.contains("59wanmei.com")
-            || lower.contains("17wanxiao.com")
-            || lower.contains("wanxiao.com")
-            || lower.startsWith("wanxiao://");
-    }
-
     private void openPerfectCampusFromPortal() {
         String currentUrl = webView != null ? webView.getUrl() : startUrl;
         boolean opened = MainActivity.launchPerfectCampusApp(this, currentUrl);
         if (opened) {
             Toast.makeText(
                 this,
-                "已跳转完美校园：打开课表后截屏点「分享→日程清单」即可自动识别",
+                "打开整周课表，截屏后分享给「日程清单」",
                 Toast.LENGTH_LONG
             ).show();
-            finishCancelled();
+            finishCancelled(true);
         } else {
             Toast.makeText(this, "未检测到本机安装完美校园 App", Toast.LENGTH_SHORT).show();
         }
@@ -745,7 +736,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
         }
         if (extractBtn != null && !extracting) {
             boolean largeFont = getResources().getConfiguration().fontScale > 1.5f;
-            if (sawAppOnly && isPerfectCampusUrl(webView != null ? webView.getUrl() : startUrl)) {
+            if (sawAppOnly && PerfectCampusLink.accepts(webView != null ? webView.getUrl() : startUrl)) {
                 extractBtn.setText("跳转完美校园");
                 extractBtn.setTextColor(color("#FFFFFF", "#062E6F"));
                 extractBtn.setBackground(pillBg(color("#E37400", "#F9AB00"), Color.TRANSPARENT, 20));
@@ -854,6 +845,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
                 }
                 JSONObject info = new JSONObject((String) parsed);
                 String status = info.optString("status", "browsing");
+                if ("ready".equals(status) || "login".equals(status)) sawAppOnly = false;
                 if ("ready".equals(status)) {
                     timetableDetected = true;
                     updateAutoUiState();
@@ -877,8 +869,8 @@ public class PortalBrowserActivity extends AppCompatActivity {
                     sawAppOnly = true;
                     updateAutoUiState();
                     if (hintTv != null) {
-                        hintTv.setText(isPerfectCampusUrl(probedUrl)
-                            ? "需完美校园 App 登录态：点「跳转完美校园」查看课表，截屏点分享→日程清单即可自动识别"
+                        hintTv.setText(PerfectCampusLink.accepts(probedUrl)
+                            ? "请在完美校园登录，打开整周课表后分享截图"
                             : "该页面限制在原 App 打开，可切电脑版或返回用原图导课");
                     }
                     scheduleProbe(2600L);
@@ -972,13 +964,19 @@ public class PortalBrowserActivity extends AppCompatActivity {
     }
 
     private void finishCancelled() {
+        finishCancelled(false);
+    }
+
+    private void finishCancelled(boolean openedPerfectCampus) {
         cancelProbe();
         cancelAutoExtractCountdown();
         try {
             JSONObject out = new JSONObject();
             out.put("ok", false);
             out.put("cancelled", true);
-            if (sawAppOnly) {
+            if (openedPerfectCampus) {
+                out.put("openedPerfectCampus", true);
+            } else if (sawAppOnly) {
                 out.put("appOnlyBlocked", true);
             }
             pendingResultJson = out.toString();

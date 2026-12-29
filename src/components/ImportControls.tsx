@@ -1,4 +1,4 @@
-import { FileText, Image, ImagePlus, Lock, Sparkles } from 'lucide-react';
+import { ExternalLink, FileText, Image, ImagePlus, Lock, QrCode, Sparkles } from 'lucide-react';
 import { hasAiApiKey } from '../services/aiConfigStore';
 import type { AiConfig } from '../types';
 
@@ -30,6 +30,47 @@ export function ImportSources({ busy, onFile, onImage, onRawImage }: SourcesProp
         </button>
       )}
     </div>
+  );
+}
+
+interface CampusImportProps {
+  poster?: boolean;
+  busy: boolean;
+  onPick: () => void;
+  onOpen?: () => void;
+  onWeb?: () => void;
+}
+
+export function CampusImport({ poster, busy, onPick, onOpen, onWeb }: CampusImportProps) {
+  return (
+    <section className="campus-import" aria-label="完美校园导课">
+      <div className="campus-import-title">
+        <QrCode size={18} aria-hidden="true" />
+        <strong>{poster ? '完美校园分享图' : '完美校园分享链接'}</strong>
+      </div>
+      <p>
+        {poster
+          ? '已遮挡分享码。只能识别图中可见的课程，建议换用整周课表截图。'
+          : onWeb
+            ? '可以打开分享页查看，或直接导入整周课表截图。'
+            : '分享码需要在完美校园中打开。请进入整周课表，截屏后导入。'}
+      </p>
+      <div className="campus-import-actions">
+        <button type="button" className={poster ? 'btn-tonal' : 'btn-primary'} disabled={busy} onClick={onPick}>
+          <Image size={15} />{poster ? '换整周截图' : '选课表截图'}
+        </button>
+        {onOpen && (
+          <button type="button" className="btn-text" disabled={busy} onClick={onOpen}>
+            打开完美校园<ExternalLink size={14} />
+          </button>
+        )}
+        {onWeb && (
+          <button type="button" className="btn-text" disabled={busy} onClick={onWeb}>
+            打开分享页<ExternalLink size={14} />
+          </button>
+        )}
+      </div>
+    </section>
   );
 }
 

@@ -216,10 +216,7 @@ jobs:
           grep -F "package: name='$expected_pkg' versionCode='$code' versionName='${RELEASE_TAG#v}'" <<< "$manifest"
           grep -F "application-label:'$expected_label'" <<< "$manifest"
           permissions=$(grep "^uses-permission: name='android.permission\." <<< "$manifest" | sort)
-          expected_perms=$(printf "%s\n%s" \
-            "uses-permission: name='android.permission.CAMERA'" \
-            "uses-permission: name='android.permission.INTERNET'")
-          test "$permissions" = "$expected_perms"
+          test "$permissions" = "uses-permission: name='android.permission.INTERNET'"
           unzip -tq "$apk" 'assets/public/assets/schools-*.js' 'assets/public/assets/schoolDiscovery-*.js' \
             'assets/public/school-sources.txt' 'assets/public/school-hosts.txt'
           unzip -p "$apk" assets/public/school-hosts.txt | cmp - dist/school-hosts.txt

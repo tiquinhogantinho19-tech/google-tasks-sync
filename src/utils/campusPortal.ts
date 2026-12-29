@@ -17,6 +17,7 @@ export interface CampusPortalExtractResult {
   tableCount?: number;
   autoExtracted?: boolean;
   appOnlyBlocked?: boolean;
+  openedPerfectCampus?: boolean;
 }
 
 export interface CampusPortalLaunchOptions {
@@ -210,7 +211,8 @@ export async function launchCampusPortalAndExtract(
 
 export function isPerfectCampusLaunchSupported(): boolean {
   const android = getAndroidBridge();
-  return typeof android?.openPerfectCampus === 'function';
+  return typeof android?.openPerfectCampus === 'function' &&
+    (typeof android.isPerfectCampusInstalled !== 'function' || isPerfectCampusInstalled());
 }
 
 export function isPerfectCampusInstalled(): boolean {
@@ -222,6 +224,26 @@ export function isPerfectCampusInstalled(): boolean {
   }
 }
 
+// A platform name in the share caption, path or query is not proof of ownership.
+export function isPerfectCampusUrl(raw: string): boolean {
+  if (!/^(?:https?|wanxiao):\/\//i.test(raw) || /[\\\s\x00-\x1f\x7f]/.test(raw)) return false;
+  try {
+    const url = new URL(raw);
+    if (!url.hostname || url.username || url.password || url.port) return false;
+    if (url.protocol === 'wanxiao:') return /^[a-z0-9._-]+$/i.test(url.hostname);
+    return /(?:^|\.)(?:59wanmei|17wanxiao|wanxiao)\.com$/i.test(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isAppOnlyCampusLink(raw: string): boolean {
+  if (!isPerfectCampusUrl(raw)) return false;
+  const url = new URL(raw);
+  return url.protocol === 'wanxiao:' || url.hostname === 'course.59wanmei.com' ||
+    /shareCoursePreview/i.test(url.pathname + url.hash);
+}
+
 /**
  * Jumps directly to the installed Perfect Campus app (com.newcapec.mobile.ncp) on Android.
  */
@@ -230,11 +252,13 @@ export function openPerfectCampusApp(rawUrl?: string): { ok: boolean; error?: st
   if (typeof android?.openPerfectCampus !== 'function') {
     return { ok: false, error: '当前环境不支持直接拉起完美校园 App，请在手机上打开完美校园。' };
   }
+  const target = rawUrl?.trim() || '';
+  if (target && !isPerfectCampusUrl(target)) return { ok: false, error: '请使用完美校园官方分享链接。' };
   try {
-    const ok = Boolean(android.openPerfectCampus(rawUrl ? String(rawUrl).trim() : ''));
+    const ok = Boolean(android.openPerfectCampus(target));
     return ok
       ? { ok: true }
-      : { ok: false, error: '未检测到本机安装「完美校园」App，请先安装或直接用「教务登录」导课。' };
+      : { ok: false, error: '无法打开完美校园，请改选课表截图。' };
   } catch {
     return { ok: false, error: '无法跳转完美校园 App，请手动打开完美校园。' };
   }

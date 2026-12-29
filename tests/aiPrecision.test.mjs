@@ -22,6 +22,7 @@ import { parseGlmOcrStructuredOutput } from '../src/services/glmOcrService.ts';
 import {
   classifyAndParseQrPayload,
   extractHttpUrlFromQrText,
+  extractPerfectCampusLink,
 } from '../src/utils/qrTimetable.ts';
 import { parsePortalTimetable } from '../src/utils/timetableParser.ts';
 import { DEFAULT_PERIODS } from '../src/utils/timetable.ts';
@@ -259,6 +260,32 @@ test('扫码链接识别：完美校园 H5 与任意网页链接自动提取网�
   // 4. 非链接纯文本
   const plain = await classifyAndParseQrPayload('只是一段普通文字', settings);
   assert.equal(plain.kind, 'unsupported');
+});
+
+test('完美校园分享文案提取实际链接，无论是否能在网页查看都不自动跳转', async () => {
+  const settings = { totalWeeks: 20, periods: DEFAULT_PERIODS };
+  for (const [text, url] of [
+    ['查看分享：https://H5.59WANMEI.com/view?demo=1。', 'https://h5.59wanmei.com/view?demo=1'],
+    ['【课表】 wanxiao://course/share?id=demo。', 'wanxiao://course/share?id=demo'],
+    ['course.59wanmei.com/#/shareCoursePreview', 'https://course.59wanmei.com/#/shareCoursePreview'],
+    ['https://h5.17wanxiao.com/view。', 'https://h5.17wanxiao.com/view'],
+  ]) {
+    assert.equal(extractPerfectCampusLink(text), url);
+    const outcome = await classifyAndParseQrPayload(text, settings);
+    assert.equal(outcome.kind, 'auth_gated');
+    assert.equal(outcome.autoOpenPortal, false);
+    assert.equal(outcome.rawText, url);
+  }
+  for (const invalid of [
+    '完美校园课表 https://example.org/shareCoursePreview',
+    'https://course.59wanmei.com.other.example/',
+    'https://example.org/?next=wanxiao://course/share',
+    'https://name@course.59wanmei.com/',
+  ]) {
+    const outcome = await classifyAndParseQrPayload(invalid, settings);
+    assert.equal(outcome.kind, 'unsupported');
+    assert.equal(outcome.rawText, '');
+  }
 });
 
 test('完美校园 / 移动端 H5 多行卡片列表课表本地直出解析，不误把教师名当课名', () => {

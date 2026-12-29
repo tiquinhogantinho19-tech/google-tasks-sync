@@ -421,6 +421,7 @@ function openCampusPortalAndExtract(rawUrl, options = {}) {
       }
       const res = await detectPortalPage(wc).catch(() => ({ status: 'browsing' }));
       if (settled || wc !== current() || extracting || clearing || autoExtractPending) return;
+      if (res.status === 'ready' || res.status === 'login') sawAppOnly = false;
       if (res.status === 'ready') {
         timetableDetected = true;
         if (autoExtractEnabled) {
