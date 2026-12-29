@@ -1,6 +1,6 @@
 import type jsQR from 'jsqr';
 import type { CourseItem, PeriodTime, TimetableSettings, WeekParity } from '../types';
-import { isPerfectCampusUrl, normalizePortalInputUrl } from './campusPortal.ts';
+import { normalizePortalInputUrl } from './campusPortal.ts';
 import {
   autoParseTimetable,
   buildDynamicPeriodsFromCourses,
@@ -60,7 +60,6 @@ export type QrParseOutcome =
       rawText: string;
       portalUrl?: string;
       autoOpenPortal?: boolean;
-      preferNativeApp?: 'perfect_campus';
     }
   | {
       kind: 'unsupported';
@@ -355,25 +354,42 @@ export async function decodeQrFromRgba(
   return decode(data, width, height);
 }
 
+export interface MaskedImageResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
 interface ImageQr {
   text: string;
   standalone: boolean;
-  mask: () => string;
+  mask: () => MaskedImageResult;
 }
 
-function renderAndDecodeOnCanvas(
+interface DecodeRegion {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+}
+
+const MAX_MASK_CANVAS_PIXELS = 16_777_216;
+const MAX_MASK_CANVAS_DIM = 12_000;
+
+function renderRegionAndDecode(
   source: HTMLImageElement,
+  region: DecodeRegion,
   maxDim: number,
   highContrast: boolean,
   decode: typeof jsQR,
 ): ImageQr | null {
   const natW = source.naturalWidth || source.width;
   const natH = source.naturalHeight || source.height;
-  if (!natW || !natH) return null;
+  if (!natW || !natH || region.sw <= 0 || region.sh <= 0) return null;
 
-  const scale = Math.min(1, maxDim / Math.max(natW, natH));
-  const w = Math.max(1, Math.round(natW * scale));
-  const h = Math.max(1, Math.round(natH * scale));
+  const scale = Math.min(1, maxDim / Math.max(region.sw, region.sh));
+  const w = Math.max(1, Math.round(region.sw * scale));
+  const h = Math.max(1, Math.round(region.sh * scale));
 
   const canvas = document.createElement('canvas');
   canvas.width = w;
@@ -383,7 +399,7 @@ function renderAndDecodeOnCanvas(
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, w, h);
-  ctx.drawImage(source, 0, 0, w, h);
+  ctx.drawImage(source, region.sx, region.sy, region.sw, region.sh, 0, 0, w, h);
 
   const imgData = ctx.getImageData(0, 0, w, h);
   if (highContrast) {
@@ -411,8 +427,8 @@ function renderAndDecodeOnCanvas(
 
   const { topLeftCorner, topRightCorner, bottomLeftCorner, bottomRightCorner } = hit.location;
   const corners = [topLeftCorner, topRightCorner, bottomLeftCorner, bottomRightCorner];
-  const xs = corners.map(point => point.x * natW / w);
-  const ys = corners.map(point => point.y * natH / h);
+  const xs = corners.map((point) => region.sx + (point.x * region.sw) / w);
+  const ys = corners.map((point) => region.sy + (point.y * region.sh) / h);
   const left = Math.min(...xs);
   const top = Math.min(...ys);
   const width = Math.max(...xs) - left;
@@ -420,34 +436,61 @@ function renderAndDecodeOnCanvas(
 
   return {
     text: hit.data.trim(),
-    // A small code in a schedule poster must not take over the entire image.
+    // A small code embedded in a schedule screenshot must not hijack the whole image.
     standalone: (width * height) / (natW * natH) >= 0.32,
     mask() {
-      // Use the native pixel grid for OCR and never fall back to the unmasked file.
-      const error = new Error('无法遮挡分享码，请裁去二维码后重新选图。');
-      if (natW * natH > 16_777_216 || ![left, top, width, height].every(Number.isFinite)) throw error;
-      const output = document.createElement('canvas');
-      try {
-        output.width = natW;
-        output.height = natH;
-        const context = output.getContext('2d');
-        if (!context) throw error;
-        context.drawImage(source, 0, 0);
-        context.fillStyle = '#fff';
-        const pad = Math.ceil(Math.max(width, height) * 0.04);
-        context.fillRect(left - pad, top - pad, width + pad * 2, height + pad * 2);
-        const dataUrl = output.toDataURL('image/png');
-        if (!dataUrl.startsWith('data:image/png;base64,')) throw error;
-        return dataUrl;
-      } finally {
-        output.width = output.height = 0;
+      // Never fall back to the unmasked original if rendering fails.
+      const error = new Error('无法遮挡图中二维码，请裁去二维码后重新选图。');
+      if (![left, top, width, height].every(Number.isFinite)) throw error;
+
+      const baseScale = Math.min(
+        1,
+        MAX_MASK_CANVAS_DIM / Math.max(natW, natH),
+        Math.sqrt(MAX_MASK_CANVAS_PIXELS / Math.max(1, natW * natH)),
+      );
+      const pad = Math.ceil(Math.max(width, height) * 0.05);
+
+      for (const factor of [1, 0.75, 0.55]) {
+        const outScale = baseScale * factor;
+        const outW = Math.max(1, Math.round(natW * outScale));
+        const outH = Math.max(1, Math.round(natH * outScale));
+        const output = document.createElement('canvas');
+        try {
+          output.width = outW;
+          output.height = outH;
+          const context = output.getContext('2d');
+          if (!context) continue;
+          context.drawImage(source, 0, 0, outW, outH);
+          context.fillStyle = '#fff';
+          context.fillRect(
+            (left - pad) * outScale,
+            (top - pad) * outScale,
+            (width + pad * 2) * outScale,
+            (height + pad * 2) * outScale,
+          );
+          const dataUrl = output.toDataURL('image/png');
+          if (dataUrl.startsWith('data:image/png;base64,')) {
+            return { dataUrl, width: outW, height: outH };
+          }
+        } catch {
+          // Retry at slightly smaller safe canvas size on memory-constrained mobile WebViews.
+        } finally {
+          output.width = output.height = 0;
+        }
       }
+      throw error;
     },
   };
 }
 
-/** Read once for gallery, paste and Android shares. The QR text stays on device. */
-export async function inspectTimetableImage(src: string) {
+/**
+ * Read an image once for gallery, paste, camera capture and Android system share.
+ * Decoded QR text stays on device; ultra-tall screenshots only probe top/bottom viewports.
+ */
+export async function inspectTimetableImage(
+  src: string,
+  options?: { exhaustive?: boolean },
+) {
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
     el.onload = () => resolve(el);
@@ -456,17 +499,38 @@ export async function inspectTimetableImage(src: string) {
   });
   const width = img.naturalWidth;
   const height = img.naturalHeight;
+  const exhaustive = Boolean(options?.exhaustive);
   const { default: decode } = await import('jsqr');
-  const qr = renderAndDecodeOnCanvas(img, 1400, false, decode)
-    || (Math.max(width, height) > 760 && renderAndDecodeOnCanvas(img, 760, false, decode))
-    || renderAndDecodeOnCanvas(img, 900, true, decode);
+
+  // Ultra-tall scrolling screenshots shrink to unusable width if downscaled as a single frame.
+  // Probe top and bottom viewport regions instead so header/footer QR codes are caught fast.
+  if (width > 0 && height >= 2400 && height / width >= 2.8) {
+    const sliceH = Math.min(height, Math.round(width * 2.1));
+    const regions: DecodeRegion[] = [
+      { sx: 0, sy: 0, sw: width, sh: sliceH },
+      { sx: 0, sy: Math.max(0, height - sliceH), sw: width, sh: sliceH },
+    ];
+    let qr: ImageQr | null = null;
+    for (const region of regions) {
+      qr = renderRegionAndDecode(img, region, 1200, false, decode)
+        || (exhaustive ? renderRegionAndDecode(img, region, 900, true, decode) : null);
+      if (qr) break;
+    }
+    return { width, height, qr };
+  }
+
+  const full: DecodeRegion = { sx: 0, sy: 0, sw: width, sh: height };
+  const qr =
+    renderRegionAndDecode(img, full, 1400, false, decode)
+    || (Math.max(width, height) > 760 ? renderRegionAndDecode(img, full, 760, false, decode) : null)
+    || (exhaustive ? renderRegionAndDecode(img, full, 900, true, decode) : null);
   return { width, height, qr };
 }
 
 export async function decodeQrFromImageFile(file: File): Promise<string | null> {
   const objectUrl = URL.createObjectURL(file);
   try {
-    return (await inspectTimetableImage(objectUrl)).qr?.text || null;
+    return (await inspectTimetableImage(objectUrl, { exhaustive: true })).qr?.text || null;
   } catch {
     return null;
   } finally {
@@ -486,7 +550,7 @@ export function extractHttpUrlFromQrText(raw: string): string | null {
     return normalizePortalInputUrl(trimmed.replace(/[，。；！？、】）]+$/g, ''));
   }
 
-  // 2. Embedded URL inside share text (e.g. "我在完美校园分享了课表 https://h5.59wanmei.com/...")
+  // 2. Embedded URL inside share text (e.g. "教务课表入口：https://jwxt.example.edu.cn/...")
   const urlMatch = trimmed.match(/https?:\/\/[^\s<>"'{}|\\^`【】（）()]+/i);
   if (urlMatch) {
     const cleaned = urlMatch[0].replace(/[.,;!?，。；！？、]+$/g, '');
@@ -502,13 +566,7 @@ export function extractHttpUrlFromQrText(raw: string): string | null {
   return null;
 }
 
-export function extractPerfectCampusLink(raw: string): string | null {
-  const scheme = raw.match(/(?:^|[\s：:，,（【])(wanxiao:\/\/[^\s<>"'{}|\\^`【】（）()]+)/i)?.[1].replace(/[.,;!?，。；！？、]+$/g, '');
-  const url = scheme || extractHttpUrlFromQrText(raw);
-  return url && isPerfectCampusUrl(url) ? url : null;
-}
-
-/** Decode offline data locally. A Perfect Campus link always needs a user action. */
+/** Decode offline timetable share codes locally and classify portal / web links safely. */
 export async function classifyAndParseQrPayload(
   rawText: string,
   settings: TimetableSettings,
@@ -553,32 +611,7 @@ export async function classifyAndParseQrPayload(
     }
   }
 
-  const campusLink = extractPerfectCampusLink(trimmed);
-  if (campusLink) {
-    return {
-      kind: 'auth_gated',
-      platform: '完美校园',
-      badge: '需在 App 内查看',
-      title: '完美校园分享链接',
-      message: '分享码需要在完美校园中打开，无法直接读取课程。',
-      tip: '打开完整周课表，截屏后导入。',
-      rawText: campusLink,
-      portalUrl: /^https?:\/\//i.test(campusLink) ? campusLink : undefined,
-      autoOpenPortal: false,
-      preferNativeApp: 'perfect_campus',
-    };
-  }
-
   const portalUrl = extractHttpUrlFromQrText(trimmed) ?? undefined;
-  if (/(?:59wanmei|17wanxiao|wanxiao)\.com|shareCoursePreview|wanxiao:\/\//i.test(trimmed) ||
-      (portalUrl && /完美校园/.test(trimmed))) {
-    return {
-      kind: 'unsupported',
-      title: '请核对分享来源',
-      message: '链接域名与完美校园不符。请从官方 App 重新分享或选择课表截图。',
-      rawText: '',
-    };
-  }
 
   if (/(?:chaoxing|xuexitong)\.com/i.test(trimmed) || /学习通/.test(trimmed)) {
     return {

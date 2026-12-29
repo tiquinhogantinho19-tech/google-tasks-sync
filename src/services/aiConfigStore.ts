@@ -211,3 +211,12 @@ export function hasGlmOcrReady(config: AiConfig): boolean {
   const creds = resolveGlmOcrCredentials(config);
   return creds.enabled && Boolean(creds.apiKey && creds.endpoint);
 }
+
+export function isLikelyTextOnlyModel(modelName: string): boolean {
+  const lower = (modelName || '').toLowerCase();
+  if (!lower) return false;
+  if (/(?:vl|vision|omni|4o|gemini|claude|qvq|internvl|glm-4\.?[56]?v|glm-4v|pixtral|llava|minicpm-v|step-1v)/.test(lower)) {
+    return false;
+  }
+  return /(?:deepseek|qwen-turbo|qwen-plus|qwen-max|qwen2\.5|qwen3|glm-4-flash|glm-4-air|glm-4-plus|glm-4\.5(?!v)|glm-5|o1-mini|o3-mini|yi-)/.test(lower);
+}

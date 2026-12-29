@@ -16,13 +16,13 @@ import {
 import {
   createDefaultAiConfig,
   hasGlmOcrReady,
+  isLikelyTextOnlyModel,
   resolveGlmOcrCredentials,
 } from '../src/services/aiConfigStore.ts';
 import { parseGlmOcrStructuredOutput } from '../src/services/glmOcrService.ts';
 import {
   classifyAndParseQrPayload,
   extractHttpUrlFromQrText,
-  extractPerfectCampusLink,
 } from '../src/utils/qrTimetable.ts';
 import { parsePortalTimetable } from '../src/utils/timetableParser.ts';
 import { DEFAULT_PERIODS } from '../src/utils/timetable.ts';
@@ -223,7 +223,7 @@ test('GLM-OCR 输出解析（HTML 合并表格与 Markdown 管道表）及智谱
   assert.equal(hasGlmOcrReady({ ...dsCfg, ocrApiKey: 'zhipu-ocr-key' }), true);
 });
 
-test('扫码链接识别：完美校园 H5 与任意网页链接自动提取网址并开启内置登录自动识别，私有协议不误跳', async () => {
+test('扫码链接识别：教务系统与第三方网页链接自动提取网址并开启内置登录，纯文本不误跳', async () => {
   const settings = {
     semesterName: '2026秋',
     semesterStartDate: '2026-09-07',
@@ -231,64 +231,46 @@ test('扫码链接识别：完美校园 H5 与任意网页链接自动提取网�
     periods: DEFAULT_PERIODS,
   };
 
-  // 1. 完美校园课程分享页（course.59wanmei.com / shareCoursePreview）优先推荐一键跳转完美校园 App，不强跳报 TOKEN 为空的白屏网页
-  const wanmeiText = '我在完美校园分享了课表，点此查看：https://course.59wanmei.com/course/shareCoursePreview?id=9988。';
+  // 1. 教务系统分享文案提取实际网址（去除末尾中文标点）
+  const jwxtText = '查看我的学期课表：https://jwxt.example.edu.cn/course/schedule?term=2026。';
   assert.equal(
-    extractHttpUrlFromQrText(wanmeiText),
-    'https://course.59wanmei.com/course/shareCoursePreview?id=9988',
+    extractHttpUrlFromQrText(jwxtText),
+    'https://jwxt.example.edu.cn/course/schedule?term=2026',
   );
-  const wanmeiRes = await classifyAndParseQrPayload(wanmeiText, settings);
-  assert.equal(wanmeiRes.kind, 'auth_gated');
-  assert.equal(wanmeiRes.platform, '完美校园');
-  assert.equal(wanmeiRes.preferNativeApp, 'perfect_campus');
-  assert.equal(wanmeiRes.autoOpenPortal, false);
-  assert.equal(wanmeiRes.portalUrl, 'https://course.59wanmei.com/course/shareCoursePreview?id=9988');
+  const jwxtRes = await classifyAndParseQrPayload(jwxtText, settings);
+  assert.equal(jwxtRes.kind, 'auth_gated');
+  assert.equal(jwxtRes.autoOpenPortal, true);
+  assert.equal(jwxtRes.portalUrl, 'https://jwxt.example.edu.cn/course/schedule?term=2026');
 
-  // 2. 完美校园 App 私有协议（非 http/https）同样支持直接跳转完美校园 App
-  const wanxiaoScheme = await classifyAndParseQrPayload('wanxiao://course/share?id=123', settings);
-  assert.equal(wanxiaoScheme.kind, 'auth_gated');
-  assert.equal(wanxiaoScheme.preferNativeApp, 'perfect_campus');
-  assert.equal(wanxiaoScheme.autoOpenPortal, false);
-  assert.equal(wanxiaoScheme.portalUrl, undefined);
-
-  // 3. 普通第三方/自建网页课表链接同样支持自动跳转登录并识别
+  // 2. 普通第三方/自建网页课表链接同样支持自动跳转登录并识别
   const genericUrl = await classifyAndParseQrPayload('https://kb.mycampus.cn/mobile/table', settings);
   assert.equal(genericUrl.kind, 'auth_gated');
   assert.equal(genericUrl.autoOpenPortal, true);
   assert.equal(genericUrl.portalUrl, 'https://kb.mycampus.cn/mobile/table');
 
-  // 4. 非链接纯文本
+  // 3. 私有非 http(s) 协议与纯文本不误当网址跳转
+  const schemeText = await classifyAndParseQrPayload('myapp://course/share?id=123', settings);
+  assert.equal(schemeText.kind, 'unsupported');
   const plain = await classifyAndParseQrPayload('只是一段普通文字', settings);
   assert.equal(plain.kind, 'unsupported');
 });
 
-test('完美校园分享文案提取实际链接，无论是否能在网页查看都不自动跳转', async () => {
-  const settings = { totalWeeks: 20, periods: DEFAULT_PERIODS };
-  for (const [text, url] of [
-    ['查看分享：https://H5.59WANMEI.com/view?demo=1。', 'https://h5.59wanmei.com/view?demo=1'],
-    ['【课表】 wanxiao://course/share?id=demo。', 'wanxiao://course/share?id=demo'],
-    ['course.59wanmei.com/#/shareCoursePreview', 'https://course.59wanmei.com/#/shareCoursePreview'],
-    ['https://h5.17wanxiao.com/view。', 'https://h5.17wanxiao.com/view'],
-  ]) {
-    assert.equal(extractPerfectCampusLink(text), url);
-    const outcome = await classifyAndParseQrPayload(text, settings);
-    assert.equal(outcome.kind, 'auth_gated');
-    assert.equal(outcome.autoOpenPortal, false);
-    assert.equal(outcome.rawText, url);
-  }
-  for (const invalid of [
-    '完美校园课表 https://example.org/shareCoursePreview',
-    'https://course.59wanmei.com.other.example/',
-    'https://example.org/?next=wanxiao://course/share',
-    'https://name@course.59wanmei.com/',
-  ]) {
-    const outcome = await classifyAndParseQrPayload(invalid, settings);
-    assert.equal(outcome.kind, 'unsupported');
-    assert.equal(outcome.rawText, '');
-  }
+test('纯文本模型与多模态识图模型启发式判断准确（用于决定 GLM-OCR 无表时是否保留原图）', () => {
+  assert.equal(isLikelyTextOnlyModel('deepseek-chat'), true);
+  assert.equal(isLikelyTextOnlyModel('deepseek-reasoner'), true);
+  assert.equal(isLikelyTextOnlyModel('qwen-plus'), true);
+  assert.equal(isLikelyTextOnlyModel('glm-4-flash'), true);
+  assert.equal(isLikelyTextOnlyModel('glm-5.2'), true);
+
+  assert.equal(isLikelyTextOnlyModel('qwen-vl-plus'), false);
+  assert.equal(isLikelyTextOnlyModel('glm-4v-flash'), false);
+  assert.equal(isLikelyTextOnlyModel('glm-4.5v'), false);
+  assert.equal(isLikelyTextOnlyModel('gpt-4o-mini'), false);
+  assert.equal(isLikelyTextOnlyModel('gemini-2.5-flash'), false);
+  assert.equal(isLikelyTextOnlyModel('custom-vision-model'), false);
 });
 
-test('完美校园 / 移动端 H5 多行卡片列表课表本地直出解析，不误把教师名当课名', () => {
+test('移动端 H5 多行卡片列表课表本地直出解析，不误把教师名当课名', () => {
   const wanmeiPageText = `
 分享课表
 共有 3 门课

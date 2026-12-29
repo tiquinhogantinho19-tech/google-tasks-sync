@@ -2,6 +2,61 @@ export type SupabaseConfigValidation =
   | { ok: true; url: string; anonKey: string }
   | { ok: false; field: 'url' | 'key'; error: string };
 
+export type CloudAccountResolution =
+  | { ok: true; authEmail: string; displayId: string; isUid: boolean }
+  | { ok: false; error: string };
+
+const UID_SYNTHETIC_DOMAIN = 'uid.tasks.app';
+
+/**
+ * Accepts either a plain Account ID / UID (e.g. "longer", "2025214174") or a standard
+ * email address (backward-compatible with existing accounts).
+ */
+export function normalizeCloudAccount(raw: unknown): CloudAccountResolution {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed || /[\s\x00-\x1f\x7f]/.test(trimmed)) {
+    return { ok: false, error: '请输入账号 ID 或邮箱' };
+  }
+  if (trimmed.includes('@')) {
+    const lower = trimmed.toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(lower)) {
+      return { ok: false, error: '账号格式不正确' };
+    }
+    return {
+      ok: true,
+      authEmail: lower,
+      displayId: formatCloudAccountDisplay(lower),
+      isUid: lower.endsWith(`@${UID_SYNTHETIC_DOMAIN}`),
+    };
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.length < 2) {
+    return { ok: false, error: '账号 ID 至少需要 2 个字符' };
+  }
+  if (!/^[a-z0-9](?:[a-z0-9._-]{0,46}[a-z0-9])?$/.test(lower) || lower.includes('..')) {
+    return {
+      ok: false,
+      error: '账号 ID 仅支持字母、数字、点、下划线或短横线',
+    };
+  }
+  return {
+    ok: true,
+    authEmail: `${lower}@${UID_SYNTHETIC_DOMAIN}`,
+    displayId: trimmed,
+    isUid: true,
+  };
+}
+
+export function formatCloudAccountDisplay(email?: string | null): string {
+  const clean = (email || '').trim();
+  if (!clean) return '';
+  const suffix = `@${UID_SYNTHETIC_DOMAIN}`;
+  if (clean.toLowerCase().endsWith(suffix)) {
+    return clean.slice(0, -suffix.length);
+  }
+  return clean;
+}
+
 /** Classify public client keys only. Authentication remains the server's responsibility. */
 function isPublicClientKey(key: string): boolean {
   if (/^sb_publishable_[A-Za-z0-9_-]{20,}$/.test(key)) return true;
@@ -19,7 +74,7 @@ function isPublicClientKey(key: string): boolean {
 export function validateSupabaseConfig(rawUrl: unknown, rawKey: unknown): SupabaseConfigValidation {
   const url = typeof rawUrl === 'string' ? rawUrl.trim() : '';
   const anonKey = typeof rawKey === 'string' ? rawKey.trim() : '';
-  const urlError = '请填写 https:// 开头的 Supabase 项目地址（如 https://example.supabase.co）。邮箱请在账号登录中填写。';
+  const urlError = '请填写 https:// 开头的项目地址（如 https://example.supabase.co）。账号请在登录栏填写。';
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(url);

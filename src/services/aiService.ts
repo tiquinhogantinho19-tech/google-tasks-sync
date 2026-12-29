@@ -77,6 +77,7 @@ import {
   createDefaultAiConfig,
   hasAiApiKey,
   hasGlmOcrReady,
+  isLikelyTextOnlyModel,
   loadAiConfig,
   loadCachedAiPlan,
   saveAiConfig,
@@ -1175,8 +1176,7 @@ function buildVisionFailureHint(
   metas: Array<{ width: number; height: number; byteSize: number } | undefined>,
 ): string {
   const tips: string[] = [];
-  const lowerModel = modelName.toLowerCase();
-  if (/deepseek|qwen-turbo|qwen-plus|qwen-max|qwen3|glm-4-flash|glm-4-air|glm-4-plus/.test(lowerModel) && !/vl|vision|omni|4o|gemini|claude/.test(lowerModel)) {
+  if (isLikelyTextOnlyModel(modelName)) {
     tips.push(
       `当前所选模型「**${modelName}**」大概率是**纯文本模型**（部分中转接口不会直接报 HTTP 400，而是忽略图片导致模型回复“无法读取”）。请点顶部下拉框切换到明确支持识图的多模态模型（如 \`qwen-vl-plus\`、\`gemini-2.5-flash\`、\`gpt-4o-mini\`、\`glm-4v-flash\`）。`,
     );

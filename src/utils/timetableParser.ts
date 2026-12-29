@@ -1117,7 +1117,7 @@ function splitCardMetaParts(rest: string): { teacher: string; location: string; 
 }
 
 /**
- * 解析移动端 H5 卡片列表课表（如完美校园「分享课表」、移动端教务卡片列表）：
+ * 解析移动端 H5 卡片列表课表（如手机端分享课表、移动端教务卡片列表）：
  * 典型 3 行结构：
  *   思想道德与法治
  *   周一 1-2节 · 涂建芳 · 地质宫南侧203（一楼）

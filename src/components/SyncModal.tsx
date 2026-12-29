@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import type { AuthUserInfo, SupabaseConfig, SyncState } from '../types';
 import { buildShareableSetupUrl } from '../services/supabase';
-import { validateSupabaseConfig } from '../utils/supabaseConfig';
+import { formatCloudAccountDisplay, validateSupabaseConfig } from '../utils/supabaseConfig';
 import type { MobileDockMode } from '../utils/dockMode';
 import type { AppIconId } from '../utils/appIcon';
 import { APP_VERSION } from '../utils/version';
@@ -110,16 +110,16 @@ export function SyncModal({
     setConfigError(null);
     try {
       onSaveConfig(result.url, result.anonKey);
-      setFeedback({ type: 'success', text: '已连接，使用邮箱登录或注册。' });
+      setFeedback({ type: 'success', text: '已连接，请登录或注册。' });
     } catch {
-      setFeedback({ type: 'error', text: '未能保存云端配置，请检查设备是否允许本地存储后重试。' });
+      setFeedback({ type: 'error', text: '未能保存云端配置，请重试。' });
     }
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim() || password.length < 6) {
-      setFeedback({ type: 'error', text: '请输入有效邮箱和至少 6 位密码' });
+      setFeedback({ type: 'error', text: '请输入账号 ID 和至少 6 位密码' });
       return;
     }
     setBusy(true);
@@ -130,7 +130,7 @@ export function SyncModal({
         if (err) setFeedback({ type: 'error', text: err });
         else {
           setPassword('');
-          setFeedback({ type: 'success', text: '已登录，同步已开启。' });
+          setFeedback({ type: 'success', text: '已登录' });
         }
       } else {
         const { error, needsConfirm } = await onSignUp(email.trim(), password);
@@ -139,15 +139,15 @@ export function SyncModal({
         } else if (needsConfirm) {
           setFeedback({
             type: 'success',
-            text: '请先查收验证邮件，激活后登录。',
+            text: '已发送验证邮件，激活后登录。',
           });
         } else {
           setPassword('');
-          setFeedback({ type: 'success', text: '已注册并登录。' });
+          setFeedback({ type: 'success', text: '已注册并登录' });
         }
       }
     } catch {
-      setFeedback({ type: 'error', text: '暂时无法连接云端，请检查网络后重试。' });
+      setFeedback({ type: 'error', text: '无法连接云端，请检查网络。' });
     } finally {
       setBusy(false);
     }
@@ -189,7 +189,7 @@ export function SyncModal({
           {supabaseConfig && user ? (
             <>
               <div className="account-summary">
-                <strong>{user.email}</strong>
+                <strong>{formatCloudAccountDisplay(user.email)}</strong>
                 <span>{syncState === 'synced' ? '已同步' : syncState === 'offline' ? '离线' : syncState === 'error' ? '同步异常' : '同步中'}
                   {lastSyncedAt && ` · ${lastSyncedAt.toLocaleTimeString('zh-CN')}`}
                 </span>
@@ -206,13 +206,13 @@ export function SyncModal({
                   disabled={busy}
                 >
                   <RefreshCw size={14} className={busy ? 'spin' : ''} />
-                  立即刷新
+                  同步
                 </button>
 
                 {supabaseConfig.source === 'local' && (
                   <button type="button" className="btn-tonal" onClick={handleCopyShareLink}>
                     {copiedLink ? <Check size={14} /> : <Copy size={14} />}
-                    {copiedLink ? '已复制' : '复制配置链接'}
+                    {copiedLink ? '已复制' : '复制配置'}
                   </button>
                 )}
 
@@ -226,7 +226,7 @@ export function SyncModal({
                   }}
                 >
                   <LogOut size={14} />
-                  退出登录
+                  退出
                 </button>
               </div>
             </>
@@ -254,14 +254,14 @@ export function SyncModal({
                 </button>
               </div>
 
-              <label className="detail-field" htmlFor="sync-email">
-                <span className="detail-label">邮箱</span>
+              <label className="detail-field" htmlFor="sync-account">
+                <span className="detail-label">账号 ID</span>
                 <input
-                  id="sync-email"
-                  name="email"
-                  type="email"
+                  id="sync-account"
+                  name="username"
+                  type="text"
                   className="field-control"
-                  placeholder="邮箱地址"
+                  placeholder="ID / UID 或邮箱"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
@@ -297,13 +297,13 @@ export function SyncModal({
                       setFeedback(null);
                     }}
                   >
-                    断开自建云端
+                    断开云端
                   </button>
                 ) : (
                   <span />
                 )}
                 <button type="submit" className="btn-primary" disabled={busy}>
-                  {busy ? '处理中...' : authTab === 'login' ? '登录并同步' : '注册账号'}
+                  {busy ? '处理中…' : authTab === 'login' ? '登录' : '注册'}
                 </button>
               </div>
             </form>
@@ -311,18 +311,13 @@ export function SyncModal({
 
           {/* A missing packaged service is distinct from account sign-in. */}
           {!supabaseConfig ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <p className="sync-help">此版本未配置云端，日程保存在本机。</p>
-
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <details className="sync-advanced">
-                <summary>自建云端（高级）</summary>
+                <summary>云端同步配置</summary>
                 <div className="sync-config-fields">
-                  <p className="sync-help" id="sync-config-help">
-                    请填写已初始化的 Supabase 项目地址和公开密钥。切勿在此输入邮箱或密码。
-                  </p>
                   <div className="detail-field">
                     <label className="detail-label" htmlFor="sb-url">
-                      项目地址（Project URL）
+                      项目地址
                     </label>
                     <input
                       id="sb-url"
@@ -332,10 +327,10 @@ export function SyncModal({
                       autoCapitalize="none"
                       autoCorrect="off"
                       spellCheck={false}
-                      aria-describedby={configError ? 'sync-config-help sync-config-error' : 'sync-config-help'}
+                      aria-describedby={configError ? 'sync-config-error' : undefined}
                       aria-invalid={configError?.field === 'url'}
                       className="field-control"
-                      placeholder="https://xxxxxxxxxxxx.supabase.co"
+                      placeholder="https://xxxx.supabase.co"
                       value={urlInput}
                       onChange={(e) => { setUrlInput(e.target.value); setConfigError(null); }}
                     />
@@ -343,7 +338,7 @@ export function SyncModal({
 
                   <div className="detail-field">
                     <label className="detail-label" htmlFor="sb-key">
-                      公开密钥（Publishable / anon）
+                      公开密钥
                     </label>
                     <input
                       id="sb-key"
@@ -353,10 +348,10 @@ export function SyncModal({
                       autoCapitalize="none"
                       autoCorrect="off"
                       spellCheck={false}
-                      aria-describedby={configError ? 'sync-config-help sync-config-error' : 'sync-config-help'}
+                      aria-describedby={configError ? 'sync-config-error' : undefined}
                       aria-invalid={configError?.field === 'key'}
                       className="field-control"
-                      placeholder="sb_publishable_… 或 anon 公钥"
+                      placeholder="Publishable / anon key"
                       value={keyInput}
                       onChange={(e) => { setKeyInput(e.target.value); setConfigError(null); }}
                     />
@@ -365,7 +360,7 @@ export function SyncModal({
                   {configError && <div className="info-banner error" id="sync-config-error" role="alert">{configError.error}</div>}
                   <div className="sync-form-actions">
                     <button type="button" className="btn-primary" onClick={handleSaveConfig}>
-                      保存项目配置
+                      保存
                     </button>
                   </div>
                 </div>

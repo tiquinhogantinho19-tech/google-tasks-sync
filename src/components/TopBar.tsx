@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Menu, Search, X } from 'lucide-react';
 import type { AuthUserInfo, SyncState } from '../types';
 import { getAppIconUrl, type AppIconId } from '../utils/appIcon';
+import { formatCloudAccountDisplay } from '../utils/supabaseConfig';
 import type { AiStarOrigin } from './AiTransitionOverlay';
 import { GeminiStarIcon } from './GeminiStarIcon';
 
@@ -59,7 +60,8 @@ export function TopBar({
     local: '仅本机',
   }[syncState];
 
-  const avatarChar = user?.email ? user.email.charAt(0).toUpperCase() : '我';
+  const displayAccount = formatCloudAccountDisplay(user?.email);
+  const avatarChar = displayAccount ? displayAccount.charAt(0).toUpperCase() : '我';
 
   return (
     <header className="topbar">

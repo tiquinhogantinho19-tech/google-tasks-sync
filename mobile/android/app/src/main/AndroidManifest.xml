@@ -111,7 +111,6 @@
 
     <!-- Capacitor resolves the system camera for capture="environment". -->
     <queries>
-        <package android:name="com.newcapec.mobile.ncp" />
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>

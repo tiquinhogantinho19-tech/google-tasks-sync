@@ -70,26 +70,31 @@ async function fits(page, scope) {
   assert.deepEqual(problems, [], scope);
 }
 
-const shareUrl = 'https://course.59wanmei.com/course/shareCoursePreview?id=demo-only';
+const portalShareUrl = 'https://jwxt.example.edu/schedule?ticket=demo-only';
 
-// Exercise the real QR decoder with an invented poster. No user data or external service.
+// Exercise the real QR decoder with synthetic schedule screenshots. No user data or external service.
 async function samplePictures(page) {
-  const code = await QRCode.toDataURL(shareUrl, { width: 218, margin: 2, errorCorrectionLevel: 'H' });
+  const code = await QRCode.toDataURL(portalShareUrl, { width: 218, margin: 2, errorCorrectionLevel: 'H' });
   return page.evaluate(async code => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 864;
-    canvas.height = 1920;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, 864, 1920);
-    ctx.fillStyle = '#bdd6ff';
-    ctx.fillRect(124, 944, 92, 235);
-    ctx.fillStyle = '#152a56';
-    ctx.font = '28px sans-serif';
-    ctx.fillText('周一', 135, 908);
-    ctx.fillText('示例课', 127, 1030);
-    ctx.fillText('1', 70, 992);
-    ctx.fillText('2', 70, 1137);
+    const drawBase = (width, height) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = '#bdd6ff';
+      ctx.fillRect(124, 944, 92, 235);
+      ctx.fillStyle = '#152a56';
+      ctx.font = '28px sans-serif';
+      ctx.fillText('周一', 135, 908);
+      ctx.fillText('示例课', 127, 1030);
+      ctx.fillText('1', 70, 992);
+      ctx.fillText('2', 70, 1137);
+      return { canvas, ctx };
+    };
+
+    const { canvas, ctx } = drawBase(864, 1920);
     const plain = canvas.toDataURL();
     const image = new Image();
     image.src = code;
@@ -97,7 +102,13 @@ async function samplePictures(page) {
     ctx.drawImage(image, 542, 635);
     ctx.fillStyle = '#ff8033';
     ctx.fillRect(637, 730, 28, 28);
-    return { code, plain, poster: canvas.toDataURL() };
+    const poster = canvas.toDataURL();
+
+    const tall = drawBase(864, 3400);
+    tall.ctx.drawImage(image, 542, 3080);
+    const tallPoster = tall.canvas.toDataURL();
+
+    return { code, plain, poster, tallPoster };
   }, code);
 }
 
@@ -112,11 +123,12 @@ async function openImport(page, tab) {
   await page.getByRole('tab', { name: tab }).click();
 }
 
-async function checkPoster(page) {
-  await page.getByText('完美校园分享图', { exact: true }).waitFor();
+async function checkMaskedPoster(page) {
+  await page.locator('.info-banner').getByText(/已遮挡图中二维码/).waitFor();
   assert.equal(await page.getByRole('tab', { name: '文件' }).getAttribute('aria-selected'), 'true');
   assert.equal(await page.locator('.import-image-card').count(), 1);
-  await fits(page, '.timetable-import, .modal-body, .campus-import, .campus-import-actions, .import-image-grid, .import-actions');
+  assert.equal(await page.locator('.ocr-action-btn').count(), 1);
+  await fits(page, '.timetable-import, .modal-body, .import-precision-bar, .import-image-grid, .import-actions');
   const preview = page.locator('.import-image-card img');
   const pixels = await preview.evaluate(async img => {
     await img.decode();
@@ -138,9 +150,12 @@ function fakeAndroid(initial) {
   window.pending = initial;
   window.TasksAndroidBridge = {
     isCampusPortalSupported: () => true,
-    isPerfectCampusInstalled: () => true,
     openCampusPortal: url => { window.opened.push(url); return false; },
-    openPerfectCampus: url => { window.opened.push(url); return true; },
+    openCampusPortalWithOptions: url => {
+      window.opened.push(url);
+      queueMicrotask(() => window.__onNativePortalResult?.({ ok: false, cancelled: true }));
+      return true;
+    },
     consumePendingShare: () => {
       const next = window.pending;
       window.pending = null;
@@ -149,49 +164,57 @@ function fakeAndroid(initial) {
   };
 }
 
-test('Android 360px · 纯码、相机和含码截图分流，只有主动点击才打开完美校园', async t => {
+test('Android 360px · 拍照识码、独立码与含小码截图分流，且不显示完美校园入口', async t => {
   const p = await workspace(t, 360, 'light');
   await p.evaluate(fakeAndroid);
   const { code, poster, plain } = await samplePictures(p);
   await openImport(p, '二维码');
+  assert.equal(await p.getByText(/完美校园/).count(), 0);
   const photo = p.locator('input[capture=environment]');
   const gallery = p.locator('input[accept="image/*"]:not([multiple]):not([capture])');
   const chooser = p.waitForEvent('filechooser');
   await p.getByRole('button', { name: '拍照识码' }).click();
   assert.equal(await (await chooser).element().getAttribute('capture'), 'environment');
   await photo.setInputFiles(pictureFile(code));
-  await p.getByText('完美校园分享链接', { exact: true }).waitFor();
-  await fits(p, '.modal-body, .qr-dropzone, .qr-code-paste-row, .campus-import-actions');
-  assert.deepEqual(await p.evaluate(() => window.opened), []);
-  assert.doesNotMatch(await p.locator('.timetable-import').innerText(), /demo-only|TOKEN|全部课程/);
-  await p.locator('.campus-import').getByText('打开完美校园').click();
-  assert.deepEqual(await p.evaluate(() => window.opened), [shareUrl]);
-  assert.equal(await p.locator('.info-banner.success').count(), 0);
+  await p.getByText('已识别校园教务链接', { exact: true }).waitFor();
+  await fits(p, '.modal-body, .qr-dropzone, .qr-code-paste-row, .qr-auth-card');
+  assert.deepEqual(await p.evaluate(() => window.opened), [portalShareUrl]);
+  assert.doesNotMatch(await p.locator('.timetable-import').innerText(), /demo-only|完美校园/);
   await gallery.setInputFiles(pictureFile(poster));
-  await checkPoster(p);
-  assert.deepEqual(await p.evaluate(() => window.opened), [shareUrl]);
-  const replace = p.waitForEvent('filechooser');
-  await p.getByText('换整周截图').click();
-  await (await replace).setFiles(pictureFile(plain));
-  await p.locator('.campus-import').waitFor({ state: 'detached' });
+  await checkMaskedPoster(p);
+  assert.deepEqual(await p.evaluate(() => window.opened), [portalShareUrl]);
+  await p.getByRole('button', { name: '移除第 1 张原图' }).click();
+  await p.locator('input[accept*=".png"]').setInputFiles(pictureFile(plain));
   await p.locator('.import-image-card img').waitFor();
   assert.equal(await p.locator('.import-image-card').count(), 1);
   assert.equal(await p.locator('.import-image-card img').getAttribute('src'), plain);
+  await fits(p, '.timetable-import, .import-sources, .import-precision-bar, .import-actions');
 });
 
-test('网页 320px · 从文件选取含码截图不丢图，也不显示原生 App 按钮', async t => {
+test('网页 320px · 文件 3 按钮单行紧凑对齐、含码图遮挡并展示账号 ID 登录', async t => {
   const p = await workspace(t, 320, 'light');
   const { poster } = await samplePictures(p);
   await openImport(p, '文件');
+  await fits(p, '.timetable-import, .import-sources');
   await p.locator('input[accept="image/*"][multiple]').setInputFiles(pictureFile(poster));
-  await checkPoster(p);
-  assert.equal(await p.getByText('打开完美校园').count(), 0);
+  await checkMaskedPoster(p);
+  assert.equal(await p.getByText(/完美校园/).count(), 0);
   assert.equal(await p.getByText('设置 AI', { exact: true }).count(), 1);
+  await p.keyboard.press('Escape');
+  await p.evaluate(() => localStorage.setItem('gts_supabase_config_v1', JSON.stringify({
+    url: 'https://project.example.test',
+    anonKey: 'sb_publishable_examplePublicClientKey1234',
+  })));
+  await p.reload();
+  await p.getByRole('button', { name: '账号与云端同步设置' }).click();
+  await p.getByLabel('账号 ID').waitFor();
+  assert.equal(await p.getByLabel('账号 ID').getAttribute('type'), 'text');
+  await fits(p, '.sync-settings, .modal-body');
 });
 
-test('Android 暗色 · 冷启动分享、再次分享与 AI 导入只使用已遮码图片，默认追加', async t => {
+test('Android 暗色 · 冷启动分享、超长含码图遮挡与 AI 导入只使用已遮码图片，默认追加', async t => {
   const p = await workspace(t, 360, 'dark');
-  const { poster, plain } = await samplePictures(p);
+  const { poster, plain, tallPoster } = await samplePictures(p);
   const shared = { kind: 'images', images: [{ fileName: 'sample.png', mimeType: 'image/png', dataUrl: poster }] };
   const requests = [];
   await p.route('https://model.test/**', route => {
@@ -213,18 +236,18 @@ test('Android 暗色 · 冷启动分享、再次分享与 AI 导入只使用已�
   })));
   await p.addInitScript(fakeAndroid, shared);
   await p.reload();
-  await checkPoster(p);
+  await checkMaskedPoster(p);
   const send = payload => p.evaluate(payload => {
     window.pending = payload;
     window.__onNativeSharedImportReady();
     window.__onNativeSharedImportReady();
   }, payload);
-  await send({ kind: 'text', text: `我在完美校园分享了一张课表 ${shareUrl}。` });
-  await p.getByText('完美校园分享链接', { exact: true }).waitFor();
+  await send({ kind: 'text', text: `教务课表入口：${portalShareUrl}。` });
+  await p.getByText('已识别校园教务链接', { exact: true }).waitFor();
   assert.equal(await p.getByLabel('链接或分享口令').inputValue(), '');
   assert.deepEqual(await p.evaluate(() => window.opened), []);
   await send(shared);
-  const masked = await checkPoster(p);
+  const masked = await checkMaskedPoster(p);
   assert.equal(requests.length, 0);
   const courses = () => p.evaluate(() => JSON.parse(localStorage.getItem('gts_local_data_v1')).courses.map(c => c.id));
   const existing = await courses();
@@ -243,6 +266,23 @@ test('Android 暗色 · 冷启动分享、再次分享与 AI 导入只使用已�
   await p.waitForFunction(n => JSON.parse(localStorage.getItem('gts_local_data_v1')).courses.length === n, existing.length + 1);
   const updated = await courses();
   assert.ok(existing.every(id => updated.includes(id)));
+
+  // Ultra-tall screenshot with a bottom-corner QR masks cleanly without throwing
+  await send({ kind: 'images', images: [{ fileName: 'tall.png', mimeType: 'image/png', dataUrl: tallPoster }] });
+  await p.locator('.info-banner').getByText(/已遮挡图中二维码/).waitFor();
+  const tallMaskedOk = await p.locator('.import-image-card img').evaluate(async img => {
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return ctx.getImageData(553, 3091, 196, 196).data.every(byte => byte === 255);
+  });
+  assert.equal(tallMaskedOk, true);
+  assert.equal(requests.length, 1);
+
+  // Plain screenshot via system share auto-runs AI recognition
   await send({ kind: 'images', images: [{ fileName: 'plain.png', mimeType: 'image/png', dataUrl: plain }] });
   await p.locator('.import-preview-name').getByText('示例课').waitFor();
   assert.equal(requests.length, 2);
@@ -250,29 +290,18 @@ test('Android 暗色 · 冷启动分享、再次分享与 AI 导入只使用已�
   assert.deepEqual(await courses(), updated);
 });
 
-test('安卓内置登录返回后清除旧错误，粘贴分享图仍可继续导入', async t => {
+test('粘贴含小码截图自动遮挡并保留图片，不误跳转外部网页', async t => {
   const p = await workspace(t, 360, 'dark');
   await p.evaluate(fakeAndroid);
-  await p.evaluate(() => {
-    window.TasksAndroidBridge.openCampusPortalWithOptions = () => {
-      queueMicrotask(() => window.__onNativePortalResult({ ok: false, cancelled: true, openedPerfectCampus: true }));
-      return true;
-    };
-  });
   const { poster } = await samplePictures(p);
-  await openImport(p, '二维码');
-  await p.getByLabel('链接或分享口令').fill('https://h5.17wanxiao.com/schedule');
-  await p.getByRole('button', { name: '识别', exact: true }).click();
-  await p.getByText('打开分享页', { exact: true }).click();
-  await p.locator('.info-banner').getByText(/整周课表/).waitFor();
-  assert.equal(await p.locator('.info-banner.error, .info-banner.success').count(), 0);
+  await openImport(p, '文件');
   await p.evaluate(async dataUrl => {
     const file = new File([await (await fetch(dataUrl)).blob()], 'paste.png', { type: 'image/png' });
     const clipboardData = new DataTransfer();
     clipboardData.items.add(file);
     window.dispatchEvent(new ClipboardEvent('paste', { clipboardData }));
   }, poster);
-  await checkPoster(p);
+  await checkMaskedPoster(p);
   assert.deepEqual(await p.evaluate(() => window.opened), []);
 });
 

@@ -15,7 +15,6 @@ import {
   Folder,
   GraduationCap,
   ImagePlus,
-  KeyRound,
   ListPlus,
   MapPin,
   Palette,
@@ -52,6 +51,7 @@ import {
   DEFAULT_GLM_OCR_ENDPOINT,
   resolveGlmOcrCredentials,
 } from '../services/aiConfigStore';
+import { formatCloudAccountDisplay } from '../utils/supabaseConfig';
 import { extractDocumentContent } from '../utils/documentExtractor';
 import { detectImageQualityWarning } from '../utils/imageVision';
 import {
@@ -1903,13 +1903,6 @@ export function AiAssistantDrawer({
           </>
         ) : (
           <div className="detail-body ai-config">
-            <div className="ai-key-note">
-              <KeyRound size={15} />
-              <span>
-                {cloudUserEmail ? `保存后，密钥会同步到 ${cloudUserEmail}。` : '密钥仅保存在本机。'}
-                请求直达所选服务商。
-              </span>
-            </div>
             {configFeedback && (
               <div role="status" className={`info-banner ${configFeedback.type}`}>{configFeedback.text}</div>
             )}
@@ -1922,7 +1915,7 @@ export function AiAssistantDrawer({
             </div>
 
             <div className="detail-field">
-              <label className="detail-label" htmlFor="ai-url">接口地址（OpenAI 兼容）</label>
+              <label className="detail-label" htmlFor="ai-url">接口地址</label>
               <input
                 id="ai-url"
                 type="url"
@@ -1934,7 +1927,14 @@ export function AiAssistantDrawer({
             </div>
 
             <div className="detail-field">
-              <label className="detail-label" htmlFor="ai-key">API Key</label>
+              <div className="detail-label" style={{ justifyContent: 'space-between' }}>
+                <label htmlFor="ai-key">API Key</label>
+                {cloudUserEmail && (
+                  <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 400 }}>
+                    同步 · {formatCloudAccountDisplay(cloudUserEmail)}
+                  </span>
+                )}
+              </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <input
                   id="ai-key"
@@ -2010,7 +2010,7 @@ export function AiAssistantDrawer({
               </button>
               <button type="button" className="btn-tonal" onClick={handleTest} disabled={testing}>
                 <RefreshCw size={14} className={testing ? 'spin' : ''} />
-                {testing ? '测试中…' : '保存并测试分析'}
+                {testing ? '测试中…' : '测试连接'}
               </button>
             </div>
 
@@ -2032,14 +2032,9 @@ export function AiAssistantDrawer({
                   onUpdateAiConfig(next);
                 }}
               >
-                <span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <ScanText size={15} color="var(--primary)" />
-                    智谱 GLM-OCR 表格/文档解析
-                  </span>
-                  <span className="view-subtitle" style={{ display: 'block' }}>
-                    直接还原 PDF（≤100页）和图片复杂合并表格；开启后纯文本 DeepSeek 也能高精度识图
-                  </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <ScanText size={16} color="var(--primary)" />
+                  GLM-OCR 解析
                 </span>
                 <span className="setting-switch" />
               </button>
@@ -2048,7 +2043,7 @@ export function AiAssistantDrawer({
                 <div className="ai-ocr-fields">
                   <div className="detail-field">
                     <label className="detail-label" htmlFor="ai-ocr-key">
-                      智谱 BigModel API Key
+                      智谱 API Key
                     </label>
                     <div style={{ display: 'flex', gap: 6 }}>
                       <input
@@ -2057,8 +2052,8 @@ export function AiAssistantDrawer({
                         className="field-control"
                         placeholder={
                           draftConfig.providerId === 'zhipu' || /bigmodel\.cn/i.test(draftConfig.baseUrl)
-                            ? '留空则自动复用上方智谱 API Key'
-                            : '填写智谱开放平台 API Key'
+                            ? '留空复用上方智谱密钥'
+                            : '填写智谱 API Key'
                         }
                         value={draftConfig.ocrApiKey || ''}
                         onChange={(e) =>
@@ -2078,7 +2073,7 @@ export function AiAssistantDrawer({
 
                   <div className="detail-field">
                     <label className="detail-label" htmlFor="ai-ocr-url">
-                      GLM-OCR 接口地址（默认官方 layout_parsing）
+                      OCR 接口地址
                     </label>
                     <input
                       id="ai-ocr-url"
@@ -2100,7 +2095,7 @@ export function AiAssistantDrawer({
                       disabled={testingOcr || !resolveGlmOcrCredentials(draftConfig).apiKey}
                     >
                       <ScanText size={14} />
-                      {testingOcr ? '测试中…' : '保存并测试 GLM-OCR'}
+                      {testingOcr ? '测试中…' : '测试 OCR'}
                     </button>
                   </div>
                 </div>
@@ -2120,10 +2115,7 @@ export function AiAssistantDrawer({
                 onUpdateAiConfig(next);
               }}
             >
-              <span>
-                启动时自动分析
-                <span className="view-subtitle" style={{ display: 'block' }}>15 分钟内复用上次结果</span>
-              </span>
+              <span>启动时自动分析</span>
               <span className="setting-switch" />
             </button>
           </div>

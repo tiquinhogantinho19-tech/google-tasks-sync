@@ -44,6 +44,7 @@ import {
   loadSupabaseConfig,
   saveLocalSupabaseConfig,
 } from '../services/supabase';
+import { normalizeCloudAccount } from '../utils/supabaseConfig';
 import {
   deleteCloudCourse,
   deleteCloudCoursesBatch,
@@ -2185,50 +2186,54 @@ export function useTasksApp() {
   const formatCloudAuthError = useCallback((rawMessage: string): string => {
     const msg = rawMessage.toLowerCase();
     if (msg.includes('invalid login credentials')) {
-      return '邮箱或密码不正确（请检查邮箱拼写是否有误，比如是否多打了小数点）';
+      return '账号 ID 或密码不正确';
     }
     if (msg.includes('email not confirmed')) {
-      return '该邮箱尚未完成验证，请到邮箱点确认链接后再回来登录';
+      return '账号未激活，请查收验证邮件';
     }
     if (msg.includes('user already registered')) {
-      return '该邮箱已经注册过，请直接切换到「登录账号」登录';
+      return '该账号 ID 已注册，请直接登录';
     }
     if (msg.includes('failed to fetch') || msg.includes('network') || msg.includes('load failed')) {
-      return '无法连接到云端服务器，请检查网络连接后重试';
+      return '无法连接云端，请检查网络';
     }
     if (msg.includes('rate limit') || msg.includes('too many requests')) {
-      return '操作过于频繁，请稍等 1 分钟后再试';
+      return '操作频繁，请稍后再试';
     }
     return rawMessage;
   }, []);
 
   const signInCloud = useCallback(
-    async (email: string, password: string): Promise<string | null> => {
-      if (!client) return '请先填写 Supabase 项目 URL 和 Anon Key';
-      const { error } = await client.auth.signInWithPassword({ email: email.trim(), password });
+    async (account: string, password: string): Promise<string | null> => {
+      if (!client) return '请先配置云端同步';
+      const resolved = normalizeCloudAccount(account);
+      if (!resolved.ok) return resolved.error;
+      const { error } = await client.auth.signInWithPassword({ email: resolved.authEmail, password });
       if (error) return formatCloudAuthError(error.message);
-      showSnackbar('登录成功，正在同步云端数据');
+      showSnackbar('已登录，同步中');
       return null;
     },
     [client, showSnackbar, formatCloudAuthError],
   );
 
   const signUpCloud = useCallback(
-    async (email: string, password: string): Promise<{ error: string | null; needsConfirm: boolean }> => {
-      if (!client) return { error: '请先填写 Supabase 项目 URL 和 Anon Key', needsConfirm: false };
+    async (account: string, password: string): Promise<{ error: string | null; needsConfirm: boolean }> => {
+      if (!client) return { error: '请先配置云端同步', needsConfirm: false };
+      const resolved = normalizeCloudAccount(account);
+      if (!resolved.ok) return { error: resolved.error, needsConfirm: false };
       const redirectTo =
         typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin) && !window.location.hostname.includes('localhost')
           ? `${window.location.origin}${window.location.pathname}`
           : 'https://tiquinhogantinho19-tech.github.io/google-tasks-sync/';
       const { data: res, error } = await client.auth.signUp({
-        email: email.trim(),
+        email: resolved.authEmail,
         password,
-        options: { emailRedirectTo: redirectTo },
+        options: resolved.isUid ? undefined : { emailRedirectTo: redirectTo },
       });
       if (error) return { error: formatCloudAuthError(error.message), needsConfirm: false };
       const needsConfirm = !res.session;
       if (!needsConfirm) {
-        showSnackbar('注册并登录成功，已开启云端实时同步');
+        showSnackbar('已注册并登录');
       }
       return { error: null, needsConfirm };
     },

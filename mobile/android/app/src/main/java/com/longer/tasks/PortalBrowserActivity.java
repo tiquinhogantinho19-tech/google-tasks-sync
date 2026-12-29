@@ -137,7 +137,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
           var cardHits = 0;
           var weekHits = 0;
           var titleHint = /课表|课程表|分享课表|我的课程|学期课表|schedule|timetable/i.test(document.title || '');
-          var appOnlyRe = /获取\\s*TOKEN\\s*(?:为空|失败)|TOKEN\\s*(?:为空|失败|无效|过期)|请在完美校园.{0,8}打开|请使用完美校园|前往完美校园|下载完美校园|仅支持.{0,10}客户端|请在.{0,10}(?:APP|客户端|微信|钉钉|学习通).{0,6}打开/i;
+          var appOnlyRe = /获取\\s*TOKEN\\s*(?:为空|失败)|TOKEN\\s*(?:为空|失败|无效|过期)|仅支持.{0,10}客户端|请在.{0,10}(?:APP|客户端|微信|钉钉|学习通).{0,6}打开/i;
           var dayTokens = ['周一','周二','周三','周四','周五','周六','周日','周天','星期一','星期二','星期三','星期四','星期五','星期六','星期日','星期天'];
           var cardScheduleRe = /(?:星期|周)[一二三四五六日天]\\s*(?:第?\\s*\\d{1,2}\\s*[-~～—–至到]\\s*\\d{1,2}\\s*节|\\d{1,2}\\s*[:：]\\s*\\d{2}\\s*[-~～]\\s*\\d{1,2}\\s*[:：]\\s*\\d{2})/g;
           var weekRangeRe = /\\d{1,2}\\s*[-~～至到]\\s*\\d{1,2}\\s*周|第\\s*\\d{1,2}\\s*周|[（(][单双]周?[）)]/g;
@@ -202,9 +202,6 @@ public class PortalBrowserActivity extends AppCompatActivity {
             return JSON.stringify({ status: 'ready', reason: tableReady ? 'table' : 'cards' });
           }
           if (appOnly) return JSON.stringify({ status: 'app_only' });
-          if (/^course\\.59wanmei\\.com$/i.test(location.hostname || '') && (((document.body && document.body.innerText) || '').trim().length < 30)) {
-            return JSON.stringify({ status: 'app_only' });
-          }
           return JSON.stringify({ status: 'browsing' });
         })()
         """;
@@ -466,9 +463,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
                 }
                 cancelAutoExtractCountdown();
                 timetableDetected = false;
-                if (!PerfectCampusLink.accepts(url)) {
-                    sawAppOnly = false;
-                }
+                sawAppOnly = false;
                 updateAutoUiState();
                 scheduleProbe(900L);
             }
@@ -555,13 +550,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
         extractBtn.setMinimumWidth(0);
         extractBtn.setMinHeight(dp(38));
         extractBtn.setMinimumHeight(dp(38));
-        extractBtn.setOnClickListener(v -> {
-            if (sawAppOnly && PerfectCampusLink.accepts(webView != null ? webView.getUrl() : startUrl)) {
-                openPerfectCampusFromPortal();
-            } else {
-                extractCurrentPage(false);
-            }
-        });
+        extractBtn.setOnClickListener(v -> extractCurrentPage(false));
         LinearLayout.LayoutParams extractLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         );
@@ -703,21 +692,6 @@ public class PortalBrowserActivity extends AppCompatActivity {
         }
     }
 
-    private void openPerfectCampusFromPortal() {
-        String currentUrl = webView != null ? webView.getUrl() : startUrl;
-        boolean opened = MainActivity.launchPerfectCampusApp(this, currentUrl);
-        if (opened) {
-            Toast.makeText(
-                this,
-                "打开整周课表，截屏后分享给「日程清单」",
-                Toast.LENGTH_LONG
-            ).show();
-            finishCancelled(true);
-        } else {
-            Toast.makeText(this, "未检测到本机安装完美校园 App", Toast.LENGTH_SHORT).show();
-        }
-    }
-
     private void updateAutoUiState() {
         if (autoToggleBtn != null) {
             if (autoExtractPending) {
@@ -736,11 +710,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
         }
         if (extractBtn != null && !extracting) {
             boolean largeFont = getResources().getConfiguration().fontScale > 1.5f;
-            if (sawAppOnly && PerfectCampusLink.accepts(webView != null ? webView.getUrl() : startUrl)) {
-                extractBtn.setText("跳转完美校园");
-                extractBtn.setTextColor(color("#FFFFFF", "#062E6F"));
-                extractBtn.setBackground(pillBg(color("#E37400", "#F9AB00"), Color.TRANSPARENT, 20));
-            } else if (timetableDetected) {
+            if (timetableDetected) {
                 extractBtn.setText(largeFont ? "提取课表✓" : "检测到课表 · 提取");
                 extractBtn.setTextColor(color("#FFFFFF", "#052E16"));
                 extractBtn.setBackground(pillBg(color("#188038", "#81C995"), Color.TRANSPARENT, 20));
@@ -869,9 +839,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
                     sawAppOnly = true;
                     updateAutoUiState();
                     if (hintTv != null) {
-                        hintTv.setText(PerfectCampusLink.accepts(probedUrl)
-                            ? "请在完美校园登录，打开整周课表后分享截图"
-                            : "该页面限制在原 App 打开，可切电脑版或返回用原图导课");
+                        hintTv.setText("该页面限制在原 App 打开，可切电脑版或截屏后分享导入");
                     }
                     scheduleProbe(2600L);
                 } else {
@@ -964,19 +932,13 @@ public class PortalBrowserActivity extends AppCompatActivity {
     }
 
     private void finishCancelled() {
-        finishCancelled(false);
-    }
-
-    private void finishCancelled(boolean openedPerfectCampus) {
         cancelProbe();
         cancelAutoExtractCountdown();
         try {
             JSONObject out = new JSONObject();
             out.put("ok", false);
             out.put("cancelled", true);
-            if (openedPerfectCampus) {
-                out.put("openedPerfectCampus", true);
-            } else if (sawAppOnly) {
+            if (sawAppOnly) {
                 out.put("appOnlyBlocked", true);
             }
             pendingResultJson = out.toString();

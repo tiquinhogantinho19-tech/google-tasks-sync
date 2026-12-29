@@ -241,7 +241,7 @@ export function App() {
     }
   }, []);
 
-  // Receive images / links shared from Android system share sheet (e.g. Perfect Campus screenshot -> Share -> 日程清单)
+  // Receive images / links shared into the Android app via system share sheet (e.g. screenshot -> Share -> 日程清单)
   useEffect(() => {
     const pickUpSharedPayload = () => {
       const payload = consumeNativeSharedImport();
@@ -840,12 +840,12 @@ export function App() {
             <div className="modal-header" style={{ paddingBottom: 6 }}>
               <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <CheckCircle2 size={20} color="var(--success)" />
-                邮箱验证成功
+                账号已激活
               </h3>
             </div>
             <div className="modal-body" style={{ gap: 8 }}>
               <p className="time-guard-reason">
-                你的账号已激活完成！现在可以直接在这里使用网页版，或者切回手机 / 电脑「日程清单」客户端登录同步。
+                账号已完成验证，现在可以登录同步。
               </p>
             </div>
             <div className="modal-footer" style={{ borderTop: 'none', paddingTop: 4 }}>

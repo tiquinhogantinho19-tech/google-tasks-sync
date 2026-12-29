@@ -4,13 +4,9 @@ import test from 'node:test';
 import {
   consumeNativeSharedImport,
   getPortalRuntimeMode,
-  isAppOnlyCampusLink,
-  isPerfectCampusLaunchSupported,
-  isPerfectCampusUrl,
   launchCampusPortalAndExtract,
   loadRecentPortalEntries,
   normalizePortalInputUrl,
-  openPerfectCampusApp,
   removeRecentPortalEntry,
   saveRecentPortalEntry,
 } from '../src/utils/campusPortal.ts';
@@ -101,18 +97,16 @@ test('Android 自动识别模式优先调用 openCampusPortalWithOptions 并向�
   assert.deepEqual(autoCalls, [[target, true]]);
 });
 
-test('Android 一键跳转完美校园与系统分享回传原图消费接口正常', () => {
-  const launched = [];
+test('Android 系统分享回传原图与文本消费接口正常（一次性消费且过滤非法项）', () => {
   let pending = JSON.stringify({
     kind: 'images',
-    images: [{ fileName: 'wanmei.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,AAAA' }],
+    images: [
+      { fileName: 'schedule.jpg', mimeType: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
+      { fileName: 'bad.txt', mimeType: 'text/plain', dataUrl: 'javascript:alert(1)' },
+    ],
   });
   globalThis.window = {
     TasksAndroidBridge: {
-      openPerfectCampus: (url) => {
-        launched.push(url);
-        return true;
-      },
       consumePendingShare: () => {
         const out = pending;
         pending = '';
@@ -120,36 +114,14 @@ test('Android 一键跳转完美校园与系统分享回传原图消费接口正
       },
     },
   };
-  assert.equal(isPerfectCampusLaunchSupported(), true);
-  assert.deepEqual(openPerfectCampusApp('https://course.59wanmei.com/demo'), { ok: true });
-  assert.deepEqual(launched, ['https://course.59wanmei.com/demo']);
   const shared = consumeNativeSharedImport();
   assert.equal(shared?.kind, 'images');
   assert.equal(shared?.images.length, 1);
+  assert.equal(shared?.images[0].mimeType, 'image/jpeg');
   assert.equal(consumeNativeSharedImport(), null);
-});
 
-test('完美校园只接受官方域名和专属协议，未安装时不显示打开按钮', () => {
-  const opened = [];
-  globalThis.window = {
-    TasksAndroidBridge: {
-      isPerfectCampusInstalled: () => false,
-      openPerfectCampus: url => { opened.push(url); return true; },
-    },
-  };
-  assert.equal(isPerfectCampusLaunchSupported(), false);
-  assert.equal(isAppOnlyCampusLink('https://course.59wanmei.com/schedule?id=demo'), true);
-  assert.equal(isAppOnlyCampusLink('https://h5.17wanxiao.com/#/shareCoursePreview'), true);
-  assert.equal(isAppOnlyCampusLink('wanxiao://course/share?id=demo'), true);
-  assert.equal(isAppOnlyCampusLink('https://www.wanxiao.com/'), false);
-  for (const invalid of [
-    'https://course.59wanmei.com.example.org/shareCoursePreview',
-    'https://example.org/?next=https://course.59wanmei.com',
-    'https://not59wanmei.com/', 'https://www.59wanmei.com:9000/',
-    'https://user@course.59wanmei.com/', 'wanxiao://', 'file:///wanxiao.com',
-  ]) {
-    assert.equal(isPerfectCampusUrl(invalid), false);
-    assert.equal(openPerfectCampusApp(invalid).ok, false);
-  }
-  assert.deepEqual(opened, []);
+  pending = JSON.stringify({ kind: 'text', text: '  https://jwxt.example.edu/schedule  ' });
+  const sharedText = consumeNativeSharedImport();
+  assert.deepEqual(sharedText, { kind: 'text', text: 'https://jwxt.example.edu/schedule' });
+  assert.equal(consumeNativeSharedImport(), null);
 });

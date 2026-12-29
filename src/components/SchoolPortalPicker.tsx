@@ -59,10 +59,10 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
   const selected = destinations.find(row => row.key === entrance && row.dest) ?? destinations[0];
   const target = selected?.dest;
   const missing = destinations.some(row => !row.dest);
-  const note = discovery.message ?? (loading ? '正在从学校官网查找入口…'
-    : incomplete ? (embedded ? '部分官网页面暂时无法读取。' : '学校网站可能不允许跨站读取。')
-    : discovery.status === 'file' ? '已从本地网页补充入口。'
-    : missing ? '官网公开页面中未找到全部入口。' : '');
+  const note = discovery.message ?? (loading ? '查找入口中…'
+    : incomplete ? (embedded ? '部分入口暂未获取' : '官网不支持跨站读取')
+    : discovery.status === 'file' ? '已从本地网页补充入口'
+    : '');
 
   function edit(next: string) {
     setActive(-1);
@@ -122,7 +122,7 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
           ref={input}
           type="text"
           className="field-control"
-          placeholder="输入校名、简称或教务网址"
+          placeholder="校名、简称或教务网址"
           aria-label="学校名称或教务网址"
           role="combobox"
           aria-autocomplete="list"
@@ -186,7 +186,7 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
             const Icon = icons[key];
             const subtitle = dest
               ? (dest.source === 'preset' ? '内置 · ' : '') + dest.host
-              : loading ? '查找中…' : incomplete ? '暂未获取' : '未找到公开链接';
+              : loading ? '查找中…' : '暂无';
             return (
               <label key={key} className={!dest ? 'unavailable' : selected.key === key ? 'selected' : ''}>
                 <Icon size={19} aria-hidden="true" />
@@ -218,26 +218,20 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
         {(!byName || target) && (
           <button type="button" className="btn-primary" disabled={!query || busy} onClick={open}>
             <OpenIcon size={16} />
-            {busy ? '等待提取…' : target ? '进入' + schoolEntrances[selected.key]
-              : embedded ? '打开内嵌教务页' : '新窗口打开教务页'}
+            {busy ? '提取中…' : target ? '进入' + schoolEntrances[selected.key]
+              : embedded ? '打开教务页' : '新窗口打开'}
           </button>
         )}
         {!embedded && (
-          <button type="button" className="btn-tonal" onClick={onImportFile}>导入网页或截图</button>
+          <button type="button" className="btn-tonal" onClick={onImportFile}>文件导入</button>
         )}
       </div>}
-      {(!byName || target) && query && <p className="portal-instructions">
-        {embedded
-          ? '登录后打开整周课表，点击「提取当前页课表」。'
-          : '在新窗口登录，将课表保存为网页、PDF 或截图后导入。'}
-      </p>}
-      <p className="portal-privacy-note">
-        <Lock size={13} />
-        <span>
-          {/^http:\/\//i.test(query) ? '此网址使用未加密的 HTTP，请尽量改用学校提供的 HTTPS 地址。'
-            : '校名在本机匹配，选校后读取官网公开页面。登录前请核对域名。'}
-        </span>
-      </p>
+      {/^http:\/\//i.test(query) && (
+        <p className="portal-privacy-note">
+          <Lock size={13} />
+          <span>建议使用 HTTPS 网址</span>
+        </p>
+      )}
     </div>
   );
 }

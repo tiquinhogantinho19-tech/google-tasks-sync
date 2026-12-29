@@ -2,12 +2,10 @@ import { useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   CalendarCog,
-  ChevronDown,
   Images,
   MapPin,
   ScanText,
   Search,
-  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -38,7 +36,6 @@ import type { ExcelSheetData } from '../utils/documentExtractor';
 import {
   detectImageQualityWarning,
   estimateDataUrlBytes,
-  formatImageByteSize,
   measureImageDataUrl,
   type VisionImageItem,
 } from '../utils/imageVision';
@@ -151,15 +148,7 @@ export function ImportExamModal({
         if (warn) {
           setMessage({ type: 'error', text: warn });
         } else {
-          const first = loaded[0];
-          const dimText =
-            first && first.width > 0 && first.height > 0
-              ? `（${first.width}×${first.height}${first.byteSize ? ` · ${formatImageByteSize(first.byteSize)}` : ''}）`
-              : '';
-          setMessage({
-            type: 'info',
-            text: `已无损载入 ${loaded.length} 张原图${loaded.length === 1 ? dimText : ''}（高清直传），请点「AI 识别」。`,
-          });
+          setMessage(null);
         }
       } catch (err) {
         setMessage({
@@ -593,44 +582,6 @@ export function ImportExamModal({
             onImage={() => imageInputRef.current?.click()}
             onRawImage={() => rawImageInputRef.current?.click()}
           />
-          <details className="settings-section import-help">
-            <summary>支持的格式与示例<ChevronDown size={16} /></summary>
-            <p>支持 Excel、PDF、Word、CSV、网页和纯文本。截图和扫描件需要 AI 识别。</p>
-            <button
-              type="button"
-              className="chip-btn"
-              disabled={busy}
-              onClick={() => {
-                setImages([]);
-                setAiStructuredText(null);
-                setStructuredTables([]);
-                setTableSourceBadge('');
-                setSourcePdfFile(null);
-                setShowRawText(true);
-                setExcelSheets(null);
-                setRawText(SAMPLE_SOFTWARE_COLLEGE_EXAMS);
-                const res = parseExamsLocally(SAMPLE_SOFTWARE_COLLEGE_EXAMS, settings, {
-                  filterKeyword,
-                  onlyMatchMyCourses,
-                  myCourses: courses,
-                });
-                setExams(res.exams);
-                setMessage(
-                  res.exams.length > 0
-                    ? {
-                        type: 'success',
-                        text: `示例中有 ${res.exams.length} 场考试。`,
-                      }
-                    : {
-                        type: 'error',
-                        text: res.warnings[0] || '当前筛选条件下没有匹配的考试，请调整筛选词后重试。',
-                      },
-                );
-              }}
-            >
-              载入示例
-            </button>
-          </details>
           <input
             ref={fileInputRef}
             type="file"
@@ -688,8 +639,7 @@ export function ImportExamModal({
                   <img src={img.dataUrl} alt={`考试安排原图 ${idx + 1}`} />
                   <div className="import-image-card-foot">
                     <span className="import-image-meta" title={img.fileName}>
-                      原图{img.width > 0 && img.height > 0 ? ` ${img.width}×${img.height}` : ` ${idx + 1}/${images.length}`}
-                      {img.byteSize > 0 ? ` · ${formatImageByteSize(img.byteSize)}` : ''}
+                      {img.width > 0 && img.height > 0 ? `${img.width}×${img.height}` : `${idx + 1}/${images.length}`}
                     </span>
                     <button
                       type="button"
@@ -705,44 +655,27 @@ export function ImportExamModal({
             </div>
           )}
 
-          {(images.length > 0 || sourcePdfFile || aiStructuredText) && (
+          {(images.length > 0 || sourcePdfFile) && (
             <div className="import-precision-bar">
-              <span className="meta-pill today">
-                <ShieldCheck size={12} />
-                {tableSourceBadge.includes('GLM-OCR')
-                  ? 'GLM-OCR 已还原表格'
-                  : structuredTables.length > 0
-                    ? '已还原结构化表格 · 防串列'
-                    : images.length > 0
-                      ? '原图无损直传 · 高清识图'
-                      : '结构化解析'}
-              </span>
-              {(sourcePdfFile || images.length > 0) && (
-                <button
-                  type="button"
-                  className="ocr-action-btn"
-                  disabled={busy || ocrBusy}
-                  onClick={() => void handleGlmOcrParse()}
-                  title={
-                    hasGlmOcrReady(aiConfig)
-                      ? '直接将原 PDF 或原图送入智谱 GLM-OCR 还原复杂合并表格'
-                      : '点击配置智谱 GLM-OCR，彻底解决复杂 PDF 与图片错行'
-                  }
-                >
-                  <ScanText size={13} />
-                  {ocrBusy ? 'GLM-OCR 解析中…' : hasGlmOcrReady(aiConfig) ? 'GLM-OCR 精准还原' : '启用 GLM-OCR'}
-                </button>
-              )}
+              <button
+                type="button"
+                className="ocr-action-btn"
+                disabled={busy || ocrBusy}
+                onClick={() => void handleGlmOcrParse()}
+                title="使用智谱 GLM-OCR 还原表格"
+              >
+                <ScanText size={13} />
+                {ocrBusy ? 'OCR 中…' : hasGlmOcrReady(aiConfig) ? 'GLM-OCR' : '启用 GLM-OCR'}
+              </button>
               {sourcePdfFile && images.length === 0 && (
                 <button
                   type="button"
                   className="ocr-action-btn secondary"
                   disabled={busy || ocrBusy}
                   onClick={() => void handleRenderPdfImages()}
-                  title="把文字版 PDF 渲染为高清无损 PNG 页面，交由视觉模型直接看图识别"
                 >
                   <Images size={13} />
-                  转高清页图
+                  转图片
                 </button>
               )}
             </div>
@@ -782,19 +715,52 @@ export function ImportExamModal({
             <input
               type="text"
               className="field-control"
-              placeholder="班级、学院或专业（可选）"
+              placeholder="按班级/专业筛选（可选）"
               value={filterKeyword}
               onChange={(e) => setFilterKeyword(e.target.value)}
             />
-            <label className="exam-inline-check" title="仅保留与你当前课表课程名称匹配的考试">
+            <label className="exam-inline-check" title="仅保留与当前课表匹配的考试">
               <input
                 type="checkbox"
                 checked={onlyMatchMyCourses}
                 onChange={(e) => setOnlyMatchMyCourses(e.target.checked)}
               />
-              <span>仅课表内课程</span>
+              <span>仅课表内</span>
             </label>
           </div>
+
+          {!images.length && !rawText.trim() && !excelSheets?.length && (
+            <div className="import-inline-links">
+              <button
+                type="button"
+                className="btn-text"
+                disabled={busy}
+                onClick={() => {
+                  setImages([]);
+                  setAiStructuredText(null);
+                  setStructuredTables([]);
+                  setTableSourceBadge('');
+                  setSourcePdfFile(null);
+                  setShowRawText(true);
+                  setExcelSheets(null);
+                  setRawText(SAMPLE_SOFTWARE_COLLEGE_EXAMS);
+                  const res = parseExamsLocally(SAMPLE_SOFTWARE_COLLEGE_EXAMS, settings, {
+                    filterKeyword,
+                    onlyMatchMyCourses,
+                    myCourses: courses,
+                  });
+                  setExams(res.exams);
+                  setMessage(
+                    res.exams.length > 0
+                      ? { type: 'success', text: `示例中有 ${res.exams.length} 场考试` }
+                      : { type: 'error', text: res.warnings[0] || '无匹配考试' },
+                  );
+                }}
+              >
+                载入示例
+              </button>
+            </div>
+          )}
 
           {(images.length > 0 || rawText.trim() || excelSheets?.length) ? (
             <ImportActions

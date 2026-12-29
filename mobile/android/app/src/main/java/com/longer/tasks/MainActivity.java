@@ -1,6 +1,5 @@
 package com.longer.tasks;
 
-import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.Context;
@@ -8,7 +7,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.util.Base64;
@@ -32,7 +30,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
-    public static final String PERFECT_CAMPUS_PACKAGE = "com.newcapec.mobile.ncp";
     private static final int MAX_SHARED_IMAGES = 6;
     private static final int MAX_SHARED_IMAGE_BYTES = 16 * 1024 * 1024;
     private static final int MAX_SHARED_BATCH_BYTES = 24 * 1024 * 1024;
@@ -48,56 +45,6 @@ public class MainActivity extends BridgeActivity {
         ICON_ALIASES.put("sapphire", "com.longer.tasks.LauncherSapphire");
         ICON_ALIASES.put("midnight", "com.longer.tasks.LauncherMidnight");
         ICON_ALIASES.put("acrylic", "com.longer.tasks.LauncherAcrylic");
-    }
-
-    public static boolean isPerfectCampusAppInstalled(Context context) {
-        if (context == null) return false;
-        PackageManager pm = context.getPackageManager();
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(PERFECT_CAMPUS_PACKAGE, PackageManager.PackageInfoFlags.of(0));
-            } else {
-                pm.getPackageInfo(PERFECT_CAMPUS_PACKAGE, 0);
-            }
-            return true;
-        } catch (Exception ignored) {
-            return pm.getLaunchIntentForPackage(PERFECT_CAMPUS_PACKAGE) != null;
-        }
-    }
-
-    /**
-     * Launch the installed Perfect Campus app (com.newcapec.mobile.ncp) using official Android Intents.
-     * Tries the provided URL / wanxiao:// deep link first, then falls back to launching the app home screen.
-     */
-    public static boolean launchPerfectCampusApp(Context context, String rawUrl) {
-        if (context == null) return false;
-        String trimmed = rawUrl == null ? "" : rawUrl.trim();
-
-        if (!trimmed.isEmpty()) {
-            if (!PerfectCampusLink.accepts(trimmed)) return false;
-            try {
-                Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
-                view.setPackage(PERFECT_CAMPUS_PACKAGE);
-                view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(view);
-                return true;
-            } catch (ActivityNotFoundException | SecurityException ignored) {
-                // Never pass a private share URL to another scheme handler.
-            }
-        }
-
-        // Some versions only expose a launcher, not a public course deep link.
-        try {
-            Intent launch = context.getPackageManager().getLaunchIntentForPackage(PERFECT_CAMPUS_PACKAGE);
-            if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(launch);
-                return true;
-            }
-        } catch (Exception ignored) {
-            // Not installed or unavailable
-        }
-        return false;
     }
 
     @Override
@@ -236,12 +183,13 @@ public class MainActivity extends BridgeActivity {
                     byte[] bytes = readUriBytesBounded(appCtx, uri, Math.min(remaining, MAX_SHARED_IMAGE_BYTES));
                     if (bytes == null || bytes.length == 0) continue;
                     remaining -= bytes.length;
-                    if ("image/*".equals(mime)) mime = "image/png";
-                    String name = queryDisplayName(appCtx, uri, "分享课表原图_" + (idx + 1) + ".png");
-                    String dataUrl = "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
+                    String resolvedMime = SharedImageMime.resolve(bytes, mime);
+                    String ext = SharedImageMime.extensionForMime(resolvedMime);
+                    String name = queryDisplayName(appCtx, uri, "分享课表原图_" + (idx + 1) + ext);
+                    String dataUrl = "data:" + resolvedMime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
                     JSONObject item = new JSONObject();
                     item.put("fileName", name);
-                    item.put("mimeType", mime);
+                    item.put("mimeType", resolvedMime);
                     item.put("dataUrl", dataUrl);
                     items.put(item);
                 }
@@ -379,16 +327,6 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean isCampusPortalSupported() {
             return true;
-        }
-
-        @JavascriptInterface
-        public boolean isPerfectCampusInstalled() {
-            return isPerfectCampusAppInstalled(getApplicationContext());
-        }
-
-        @JavascriptInterface
-        public boolean openPerfectCampus(String rawUrl) {
-            return launchPerfectCampusApp(MainActivity.this, rawUrl);
         }
 
         @JavascriptInterface

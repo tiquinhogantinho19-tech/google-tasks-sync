@@ -1,7 +1,11 @@
 // Node 22.13+: node --experimental-strip-types --test tests/supabaseConfig.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validateSupabaseConfig } from '../src/utils/supabaseConfig.ts';
+import {
+  formatCloudAccountDisplay,
+  normalizeCloudAccount,
+  validateSupabaseConfig,
+} from '../src/utils/supabaseConfig.ts';
 
 const url = 'https://project.example.test';
 const publicKey = 'sb_publishable_examplePublicClientKey1234';
@@ -41,5 +45,38 @@ test('账号密码与服务端私密密钥不会被保存为客户端公开配�
     assert.equal(result.ok, false, String(invalid));
     assert.equal(result.field, 'key');
     if (typeof invalid === 'string' && invalid) assert.ok(!result.error.includes(invalid));
+  }
+});
+
+test('账号 ID（UID）与传统邮箱均可登录，展示时自动还原纯 ID', () => {
+  assert.deepEqual(normalizeCloudAccount('longer'), {
+    ok: true,
+    authEmail: 'longer@uid.tasks.app',
+    displayId: 'longer',
+    isUid: true,
+  });
+  assert.deepEqual(normalizeCloudAccount('  2025214174  '), {
+    ok: true,
+    authEmail: '2025214174@uid.tasks.app',
+    displayId: '2025214174',
+    isUid: true,
+  });
+  assert.deepEqual(normalizeCloudAccount('User.Name_01'), {
+    ok: true,
+    authEmail: 'user.name_01@uid.tasks.app',
+    displayId: 'User.Name_01',
+    isUid: true,
+  });
+  assert.deepEqual(normalizeCloudAccount('Alice@Example.com'), {
+    ok: true,
+    authEmail: 'alice@example.com',
+    displayId: 'alice@example.com',
+    isUid: false,
+  });
+  assert.equal(formatCloudAccountDisplay('longer@uid.tasks.app'), 'longer');
+  assert.equal(formatCloudAccountDisplay('alice@example.com'), 'alice@example.com');
+
+  for (const bad of ['', ' ', 'a', '_bad', 'bad.', 'a..b', 'bad id', '中文id', 'foo@bar']) {
+    assert.equal(normalizeCloudAccount(bad).ok, false, bad);
   }
 });

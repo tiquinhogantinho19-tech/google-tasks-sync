@@ -133,7 +133,7 @@ function detectPortalFrame() {
   const periodRe = /第?\s*\d{1,2}\s*[-~～]\s*\d{1,2}\s*节|第\s*[1-9一二三四五六七八九十]\s*大?节|\b0?[89]:\d{2}\b|\b1[0-9]:\d{2}\b/g;
   const weekRangeRe = /\d{1,2}\s*[-~～至到]\s*\d{1,2}\s*周|第\s*\d{1,2}\s*周|[（(][单双]周?[）)]/g;
   const cardScheduleRe = /(?:星期|周)[一二三四五六日天]\s*(?:第?\s*\d{1,2}\s*[-~～—–至到]\s*\d{1,2}\s*节|\d{1,2}\s*[:：]\s*\d{2}\s*[-~～]\s*\d{1,2}\s*[:：]\s*\d{2})/g;
-  const appOnlyRe = /获取\s*TOKEN\s*(?:为空|失败)|TOKEN\s*(?:为空|失败|无效|过期)|请在完美校园.{0,8}打开|请使用完美校园|前往完美校园|下载完美校园|仅支持.{0,10}客户端|请在.{0,10}(?:APP|客户端|微信|钉钉|学习通).{0,6}打开/i;
+  const appOnlyRe = /获取\s*TOKEN\s*(?:为空|失败)|TOKEN\s*(?:为空|失败|无效|过期)|仅支持.{0,10}客户端|请在.{0,10}(?:APP|客户端|微信|钉钉|学习通).{0,6}打开/i;
 
   let tableReady = false;
   for (const tbl of document.querySelectorAll('table')) {
