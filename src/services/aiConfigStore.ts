@@ -5,6 +5,8 @@ const AI_CONFIG_LOCAL_KEY = 'gts_ai_config_local_v1';
 const AI_CONFIG_USER_PREFIX = 'gts_ai_config_user_';
 const AI_PLAN_CACHE_KEY = 'gts_ai_plan_cache_v1';
 
+export const DEFAULT_GLM_OCR_ENDPOINT = 'https://open.bigmodel.cn/api/paas/v4/layout_parsing';
+
 export interface AiModelOption {
   id: string;
   label: string;
@@ -116,6 +118,9 @@ export function createDefaultAiConfig(): AiConfig {
     model: AI_PROVIDER_PRESETS[0].defaultModel,
     autoAnalyzeOnOpen: false,
     browserNotifyEnabled: false,
+    ocrEnabled: false,
+    ocrApiKey: '',
+    ocrEndpoint: DEFAULT_GLM_OCR_ENDPOINT,
   };
 }
 
@@ -140,6 +145,12 @@ export function loadAiConfig(userId?: string | null): AiConfig {
         model: parsed.model || AI_PROVIDER_PRESETS[0].defaultModel,
         autoAnalyzeOnOpen: Boolean(parsed.autoAnalyzeOnOpen),
         browserNotifyEnabled: Boolean(parsed.browserNotifyEnabled),
+        ocrEnabled: Boolean(parsed.ocrEnabled),
+        ocrApiKey: typeof parsed.ocrApiKey === 'string' ? parsed.ocrApiKey : '',
+        ocrEndpoint:
+          typeof parsed.ocrEndpoint === 'string' && parsed.ocrEndpoint.trim()
+            ? parsed.ocrEndpoint.trim()
+            : DEFAULT_GLM_OCR_ENDPOINT,
       };
     }
   } catch {
@@ -178,4 +189,25 @@ export function saveCachedAiPlan(plan: AiNextPlan): void {
 
 export function hasAiApiKey(config: AiConfig): boolean {
   return Boolean(config.apiKey.trim() && config.baseUrl.trim() && config.model.trim());
+}
+
+export function resolveGlmOcrCredentials(config: AiConfig): {
+  enabled: boolean;
+  apiKey: string;
+  endpoint: string;
+} {
+  const endpoint = (config.ocrEndpoint || '').trim() || DEFAULT_GLM_OCR_ENDPOINT;
+  const isZhipuMain =
+    config.providerId === 'zhipu' || /bigmodel\.cn/i.test(config.baseUrl || '');
+  const apiKey = (config.ocrApiKey || '').trim() || (isZhipuMain ? (config.apiKey || '').trim() : '');
+  return {
+    enabled: Boolean(config.ocrEnabled),
+    apiKey,
+    endpoint,
+  };
+}
+
+export function hasGlmOcrReady(config: AiConfig): boolean {
+  const creds = resolveGlmOcrCredentials(config);
+  return creds.enabled && Boolean(creds.apiKey && creds.endpoint);
 }

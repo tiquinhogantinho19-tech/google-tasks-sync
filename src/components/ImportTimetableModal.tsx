@@ -13,10 +13,12 @@ import {
   Globe,
   History,
   Image as ImageIcon,
+  Images,
   Lock,
   LogIn,
   Plus,
   QrCode,
+  ScanText,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -38,7 +40,11 @@ import {
   type ParsedCourseDraft,
 } from '../utils/timetableParser';
 import { formatCourseWeeksLabel } from '../utils/timetable';
-import { extractDocumentContent } from '../utils/documentExtractor';
+import {
+  extractDocumentContent,
+  readFileAsDataUrl,
+  renderPdfFileToImages,
+} from '../utils/documentExtractor';
 import {
   detectImageQualityWarning,
   estimateDataUrlBytes,
@@ -47,8 +53,13 @@ import {
   measureImageDataUrl,
   type VisionImageItem,
 } from '../utils/imageVision';
-import { extractHtmlTablesToMatrices, formatStructuredTablesForAi } from '../utils/tableStructure';
-import { hasAiApiKey } from '../services/aiConfigStore';
+import {
+  extractHtmlTablesToMatrices,
+  formatStructuredTablesForAi,
+  type StructuredTableSheet,
+} from '../utils/tableStructure';
+import { hasAiApiKey, hasGlmOcrReady } from '../services/aiConfigStore';
+import { StructuredTablePreview } from './StructuredTablePreview';
 import { generateId } from '../utils/id';
 import {
   classifyAndParseQrPayload,
@@ -101,6 +112,11 @@ export function ImportTimetableModal({
   const [mode, setMode] = useState<ImportTimetableMode>('portal');
   const [rawText, setRawText] = useState('');
   const [aiStructuredText, setAiStructuredText] = useState<string | null>(null);
+  const [structuredTables, setStructuredTables] = useState<StructuredTableSheet[]>([]);
+  const [tableSourceBadge, setTableSourceBadge] = useState('');
+  const [sourcePdfFile, setSourcePdfFile] = useState<File | null>(null);
+  const [showRawText, setShowRawText] = useState(false);
+  const [ocrBusy, setOcrBusy] = useState(false);
   const [rawHtml, setRawHtml] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [images, setImages] = useState<VisionImageItem[]>([]);
@@ -259,6 +275,10 @@ export function ImportTimetableModal({
     setPortalFallback(false);
     setRawHtml(null);
     setAiStructuredText(null);
+    setStructuredTables([]);
+    setTableSourceBadge('');
+    setSourcePdfFile(null);
+    setShowRawText(false);
     setRawText('');
     setImages([]);
     setFileName(null);
@@ -428,6 +448,10 @@ export function ImportTimetableModal({
         setRawText('');
         setRawHtml(null);
         setAiStructuredText(null);
+        setStructuredTables([]);
+        setTableSourceBadge('');
+        setSourcePdfFile(null);
+        setShowRawText(false);
         setDrafts([]);
         setDetectedPeriods([]);
         setDetectedSemester(undefined);
@@ -538,6 +562,10 @@ export function ImportTimetableModal({
       setFileName(file.name);
       setRawText('');
       setAiStructuredText(null);
+      setStructuredTables([]);
+      setTableSourceBadge('');
+      setSourcePdfFile(null);
+      setShowRawText(false);
       setImages([]);
       setRawHtml(null);
       setDrafts([]);
@@ -549,6 +577,9 @@ export function ImportTimetableModal({
 
       try {
         const doc = await extractDocumentContent(file);
+        if (doc.isPdf && doc.sourceFile) {
+          setSourcePdfFile(doc.sourceFile);
+        }
 
         if (doc.kind === 'image' && (doc.imageDataUrls?.length || doc.imageDataUrl)) {
           const urls = doc.imageDataUrls?.length ? doc.imageDataUrls : [doc.imageDataUrl!];
@@ -570,7 +601,7 @@ export function ImportTimetableModal({
           setMessage({
             type: 'info',
             text: doc.isScannedPdf
-              ? `扫描版 PDF 已无损转为 ${pdfImages.length} 张高清原图（未裁边），请点「AI 识别」。`
+              ? `扫描版 PDF 已无损转为 ${pdfImages.length} 张高清原图（未裁边），可点「GLM-OCR 精准还原」或「AI 识别」。`
               : '已无损载入原图，请点「AI 识别」。',
           });
           return;
@@ -578,6 +609,13 @@ export function ImportTimetableModal({
 
         setRawText(doc.text);
         setAiStructuredText(doc.aiStructuredText || null);
+        if (doc.structuredTables && doc.structuredTables.length > 0) {
+          setStructuredTables(doc.structuredTables);
+          setTableSourceBadge(doc.formatLabel);
+          setShowRawText(false);
+        } else {
+          setShowRawText(true);
+        }
         setRawHtml(doc.html || null);
         if (doc.kind === 'html') setReplaceAll(courses.length === 0);
 
@@ -737,6 +775,110 @@ export function ImportTimetableModal({
     applyParseResult(result.courses, result.detectedPeriods, result.detectedFormat, result.warnings[0]);
   };
 
+  const handleRenderPdfImages = async () => {
+    if (!sourcePdfFile) return;
+    setBusy(true);
+    setMessage({ type: 'info', text: '正在将 PDF 页面渲染为无损高清原图...' });
+    try {
+      const urls = await renderPdfFileToImages(sourcePdfFile, 6);
+      if (urls.length === 0) {
+        setMessage({ type: 'error', text: '未能渲染 PDF 页面，请检查文件是否损坏。' });
+        return;
+      }
+      const pdfImgs: VisionImageItem[] = [];
+      for (let i = 0; i < urls.length; i++) {
+        const { width, height } = await measureImageDataUrl(urls[i]);
+        pdfImgs.push({
+          id: generateId(),
+          fileName: `${sourcePdfFile.name} 第${i + 1}页`,
+          dataUrl: urls[i],
+          width,
+          height,
+          byteSize: estimateDataUrlBytes(urls[i]),
+          mimeType: 'image/png',
+        });
+      }
+      setImages(pdfImgs);
+      setMessage({
+        type: 'success',
+        text: `已将 PDF 转为 ${pdfImgs.length} 张无损高清页图，点击「AI 识别」即可直接看图提取课表。`,
+      });
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text: `PDF 转图失败：${err instanceof Error ? err.message : '请重试'}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGlmOcrParse = async () => {
+    if (!hasGlmOcrReady(aiConfig)) {
+      setMessage({
+        type: 'info',
+        text: '请先在「AI 助手 → 设置」底部开启智谱 GLM-OCR 并填写 API Key（支持直接精准还原 PDF 和复杂课表图片）。',
+      });
+      onOpenAiSettings();
+      return;
+    }
+    if (!sourcePdfFile && images.length === 0) {
+      setMessage({ type: 'error', text: '请先上传课表 PDF 或课表原图。' });
+      return;
+    }
+    setOcrBusy(true);
+    setAuditNotes([]);
+    setMessage({
+      type: 'info',
+      text: sourcePdfFile
+        ? '正在调用智谱 GLM-OCR 直接解析原 PDF 课表与合并单元格...'
+        : `正在调用智谱 GLM-OCR 高精度还原 ${images.length} 张课表原图的表格结构...`,
+    });
+    try {
+      const { parseFileWithGlmOcr, parseBatchWithGlmOcr } = await import('../services/glmOcrService');
+      const res = sourcePdfFile
+        ? await parseFileWithGlmOcr(aiConfig, {
+            fileDataUrl: await readFileAsDataUrl(sourcePdfFile),
+          })
+        : await parseBatchWithGlmOcr(
+            aiConfig,
+            images.map((item) => item.dataUrl),
+          );
+
+      setRawText(res.plainText);
+      setAiStructuredText(res.aiStructuredText);
+      if (res.html) setRawHtml(res.html);
+      if (res.tables.length > 0) {
+        setStructuredTables(res.tables);
+        setTableSourceBadge(`GLM-OCR 高精度还原（${res.pageCount} 页）`);
+        setShowRawText(false);
+      } else {
+        setShowRawText(true);
+      }
+
+      const localRes = autoParseTimetable(res.html || res.plainText, fileName, settings);
+      if (localRes.courses.length > 0) {
+        applyParseResult(
+          localRes.courses,
+          localRes.detectedPeriods,
+          `GLM-OCR 表格还原 · ${localRes.detectedFormat}`,
+        );
+      } else {
+        setMessage({
+          type: 'success',
+          text: `GLM-OCR 已精准还原课表结构${res.tables.length > 0 ? `（${res.tables.length} 张表格）` : ''}，请点击「AI 识别」自动提取所有课程！`,
+        });
+      }
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'GLM-OCR 解析失败',
+      });
+    } finally {
+      setOcrBusy(false);
+    }
+  };
+
   const handleAiParse = async () => {
     if (!hasAiApiKey(aiConfig)) {
       setMessage({
@@ -745,31 +887,65 @@ export function ImportTimetableModal({
       });
       return;
     }
-    const imageUrls = images.map((img) => img.dataUrl);
-    if (!rawText.trim() && !aiStructuredText?.trim() && imageUrls.length === 0) {
+    let effectiveImageUrls = images.map((img) => img.dataUrl);
+    let effectiveRawText = rawText;
+    let effectiveStructuredText = aiStructuredText || undefined;
+    let usedGlmOcr = tableSourceBadge.includes('GLM-OCR');
+
+    if (!effectiveRawText.trim() && !effectiveStructuredText?.trim() && effectiveImageUrls.length === 0 && !sourcePdfFile) {
       setMessage({ type: 'error', text: '请先上传课表文档/原图，或粘贴课表文字' });
       return;
     }
     setBusy(true);
     setAuditNotes([]);
-    const modeLabel =
-      imageUrls.length > 0
-        ? imageUrls.length === 1 && highResTiling
-          ? '原图 + 高清切片'
-          : `${imageUrls.length} 张无损原图`
-        : aiStructuredText
-          ? '结构化表格坐标'
-          : '文本';
-    setMessage({
-      type: 'info',
-      text: `正在调用 ${aiConfig.model}（${modeLabel}模式）高精度分析课表与作息时间...`,
-    });
     try {
+      if (hasGlmOcrReady(aiConfig) && !usedGlmOcr && (sourcePdfFile || effectiveImageUrls.length > 0)) {
+        setMessage({
+          type: 'info',
+          text: '正在先用智谱 GLM-OCR 精准还原课表表格，再交给 AI 提取全部课程...',
+        });
+        try {
+          const { parseFileWithGlmOcr, parseBatchWithGlmOcr } = await import('../services/glmOcrService');
+          const ocrRes = sourcePdfFile
+            ? await parseFileWithGlmOcr(aiConfig, {
+                fileDataUrl: await readFileAsDataUrl(sourcePdfFile),
+              })
+            : await parseBatchWithGlmOcr(aiConfig, effectiveImageUrls);
+          effectiveRawText = ocrRes.plainText;
+          effectiveStructuredText = ocrRes.aiStructuredText;
+          setRawText(ocrRes.plainText);
+          setAiStructuredText(ocrRes.aiStructuredText);
+          if (ocrRes.html) setRawHtml(ocrRes.html);
+          if (ocrRes.tables.length > 0) {
+            setStructuredTables(ocrRes.tables);
+            setTableSourceBadge(`GLM-OCR 高精度还原（${ocrRes.pageCount} 页）`);
+            setShowRawText(false);
+          }
+          effectiveImageUrls = [];
+          usedGlmOcr = true;
+        } catch {
+          // Gracefully fall back to direct vision / text extraction
+        }
+      }
+
+      const modeLabel = usedGlmOcr
+        ? 'GLM-OCR 表格坐标'
+        : effectiveImageUrls.length > 0
+          ? effectiveImageUrls.length === 1 && highResTiling
+            ? '原图 + 高清切片'
+            : `${effectiveImageUrls.length} 张无损原图`
+          : effectiveStructuredText
+            ? '结构化表格坐标'
+            : '文本';
+      setMessage({
+        type: 'info',
+        text: `正在调用 ${aiConfig.model}（${modeLabel}模式）高精度分析课表与作息时间...`,
+      });
       const { parseTimetableWithAi, verifyTimetableWithAi } = await import('../services/aiService');
       const res = await parseTimetableWithAi(aiConfig, {
-        text: rawText.slice(0, 28000),
-        structuredText: aiStructuredText || undefined,
-        imageDataUrls: imageUrls.length > 0 ? imageUrls : undefined,
+        text: effectiveRawText.slice(0, 28000),
+        structuredText: effectiveStructuredText,
+        imageDataUrls: effectiveImageUrls.length > 0 ? effectiveImageUrls : undefined,
         highResTiling,
       });
 
@@ -809,9 +985,9 @@ export function ImportTimetableModal({
         const verified = await verifyTimetableWithAi(aiConfig, {
           drafts: finalCourses,
           detectedPeriods: finalPeriods,
-          text: rawText.slice(0, 28000),
-          structuredText: aiStructuredText || undefined,
-          imageDataUrls: imageUrls.length > 0 ? imageUrls : undefined,
+          text: effectiveRawText.slice(0, 28000),
+          structuredText: effectiveStructuredText,
+          imageDataUrls: effectiveImageUrls.length > 0 ? effectiveImageUrls : undefined,
           highResTiling,
         });
         if (verified.courses.length > 0) {
@@ -825,18 +1001,19 @@ export function ImportTimetableModal({
       }
 
       const tags: string[] = [];
-      if (res.usedScrollBatches) tags.push(`超长图${res.usedTileCount}段分批识别`);
+      if (usedGlmOcr) tags.push('GLM-OCR表格');
+      else if (res.usedScrollBatches) tags.push(`超长图${res.usedTileCount}段分批识别`);
       else if (res.usedTileCount > 0) tags.push(`原图+${res.usedTileCount}高清切片`);
-      else if (imageUrls.length > 1) tags.push(`${imageUrls.length}张原图`);
-      else if (imageUrls.length === 1) tags.push('原图高清');
-      if (res.usedStructuredTable) tags.push('坐标矩阵');
+      else if (effectiveImageUrls.length > 1) tags.push(`${effectiveImageUrls.length}张原图`);
+      else if (effectiveImageUrls.length === 1) tags.push('原图高清');
+      if (res.usedStructuredTable && !usedGlmOcr) tags.push('坐标矩阵');
       if (supplementedCount > 0) tags.push(`补全${supplementedCount}门同格换课`);
       const detailLabel = tags.length > 0 ? ` · ${tags.join(' / ')}` : '';
 
       applyParseResult(
         finalCourses,
         finalPeriods,
-        `${imageUrls.length > 0 ? 'AI 识图' : 'AI 识表'} (${aiConfig.model})${detailLabel}${verifiedTag}`,
+        `${usedGlmOcr ? 'GLM-OCR + AI' : effectiveImageUrls.length > 0 ? 'AI 识图' : 'AI 识表'} (${aiConfig.model})${detailLabel}${verifiedTag}`,
         'AI 未从内容中提取到课程，请检查文本或截图是否清晰。',
       );
     } catch (err) {
@@ -1071,6 +1248,10 @@ export function ImportTimetableModal({
                     onClick={() => {
                       setImages([]);
                       setAiStructuredText(null);
+                      setStructuredTables([]);
+                      setTableSourceBadge('');
+                      setSourcePdfFile(null);
+                      setShowRawText(true);
                       setAuditNotes([]);
                       setRawHtml(null);
                       setFileName(null);
@@ -1123,22 +1304,52 @@ export function ImportTimetableModal({
                 </div>
               )}
 
-              {(images.length > 0 || aiStructuredText) && (
+              {(images.length > 0 || aiStructuredText || sourcePdfFile) && (
                 <div className="import-precision-bar">
                   <span className="meta-pill today">
                     <ShieldCheck size={12} />
-                    {images.length > 0
-                      ? images.some((it) => isUltraTallImage(it.width, it.height))
-                        ? '超长原图自动安全分块 · 100%原像素'
-                        : '原图无损直传 · 高清识图'
-                      : '已还原表格坐标 · 防串列'}
+                    {tableSourceBadge.includes('GLM-OCR')
+                      ? 'GLM-OCR 已还原表格'
+                      : images.length > 0
+                        ? images.some((it) => isUltraTallImage(it.width, it.height))
+                          ? '超长原图自动安全分块 · 100%原像素'
+                          : '原图无损直传 · 高清识图'
+                        : '已还原表格坐标 · 防串列'}
                   </span>
+                  {(sourcePdfFile || images.length > 0) && (
+                    <button
+                      type="button"
+                      className="ocr-action-btn"
+                      disabled={busy || verifying || ocrBusy}
+                      onClick={() => void handleGlmOcrParse()}
+                      title={
+                        hasGlmOcrReady(aiConfig)
+                          ? '直接用智谱 GLM-OCR 还原 PDF / 截图合并表格'
+                          : '点击开启智谱 GLM-OCR 高精度表格解析'
+                      }
+                    >
+                      <ScanText size={13} />
+                      {ocrBusy ? 'GLM-OCR 解析中…' : hasGlmOcrReady(aiConfig) ? 'GLM-OCR 精准还原' : '启用 GLM-OCR'}
+                    </button>
+                  )}
+                  {sourcePdfFile && images.length === 0 && (
+                    <button
+                      type="button"
+                      className="ocr-action-btn secondary"
+                      disabled={busy || verifying || ocrBusy}
+                      onClick={() => void handleRenderPdfImages()}
+                      title="把 PDF 渲染为高清无损页图，交给视觉模型直接识图"
+                    >
+                      <Images size={13} />
+                      转高清页图
+                    </button>
+                  )}
                   {images.length === 1 && (
                     <label className="exam-inline-check" title="保留完整原图并自动追加原像素高清局部切片（带表头拼接）">
                       <input
                         type="checkbox"
                         checked={highResTiling}
-                        disabled={busy || verifying}
+                        disabled={busy || verifying || ocrBusy}
                         onChange={(e) => setHighResTiling(e.target.checked)}
                       />
                       <span>高清切片增强</span>
@@ -1148,7 +1359,7 @@ export function ImportTimetableModal({
                     <input
                       type="checkbox"
                       checked={autoDoubleCheck}
-                      disabled={busy || verifying}
+                      disabled={busy || verifying || ocrBusy}
                       onChange={(e) => setAutoDoubleCheck(e.target.checked)}
                     />
                     <span>自动二次复核</span>
@@ -1156,22 +1367,36 @@ export function ImportTimetableModal({
                 </div>
               )}
 
-              <textarea
-                disabled={busy || verifying}
-                className="detail-notes-input"
-                rows={3}
-                aria-label="课表文字"
-                placeholder="或粘贴课表文字、截图（支持连续 Ctrl+V 多张原图）"
-                value={rawText}
-                onChange={(e) => {
-                  clearPreview();
-                  setRawText(e.target.value);
-                  setAiStructuredText(null);
-                  setRawHtml(null);
-                  setFileName(null);
-                  setPortalFallback(false);
-                }}
-              />
+              {structuredTables.length > 0 && (
+                <StructuredTablePreview
+                  tables={structuredTables}
+                  sourceBadge={tableSourceBadge || '结构化表格'}
+                  showRawText={showRawText}
+                  onToggleRawText={() => setShowRawText((v) => !v)}
+                />
+              )}
+
+              {(structuredTables.length === 0 || showRawText) && (
+                <textarea
+                  disabled={busy || verifying || ocrBusy}
+                  className="detail-notes-input"
+                  rows={3}
+                  aria-label="课表文字"
+                  placeholder="或粘贴课表文字、截图（支持连续 Ctrl+V 多张原图）"
+                  value={rawText}
+                  onChange={(e) => {
+                    clearPreview();
+                    setRawText(e.target.value);
+                    setAiStructuredText(null);
+                    setStructuredTables([]);
+                    setTableSourceBadge('');
+                    setSourcePdfFile(null);
+                    setRawHtml(null);
+                    setFileName(null);
+                    setPortalFallback(false);
+                  }}
+                />
+              )}
 
               {(images.length > 0 || hasText) && (
                 <ImportActions

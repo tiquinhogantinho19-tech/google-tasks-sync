@@ -3,7 +3,10 @@ import {
   buildCellMatrixFromExcel,
   extractHtmlTablesToMatrices,
   formatStructuredTablesForAi,
+  reconstructGenericPdfTable,
+  structuredSheetToTsvText,
   type MergeRange,
+  type StructuredTableSheet,
 } from './tableStructure';
 import { measureImageDataUrl } from './imageVision';
 
@@ -17,6 +20,8 @@ export interface ExtractedDocument {
   text: string;
   /** 专供 AI 高精度识别的带显式坐标 / 无损 Markdown 表格文本（不丢列、保留单元格内换行与合并跨度） */
   aiStructuredText?: string;
+  /** 还原后的可视化结构化表格矩阵（Excel / Word / HTML / PDF 表格预览） */
+  structuredTables?: StructuredTableSheet[];
   html?: string;
   imageDataUrl?: string;
   /** 支持多页扫描 PDF 或多张原图直接送入视觉模型 */
@@ -28,6 +33,9 @@ export interface ExtractedDocument {
     mimeType: string;
   };
   excelSheets?: ExcelSheetData[];
+  /** 保留原文件句柄（用于 PDF 按需转高清页图或原文件直传 GLM-OCR） */
+  sourceFile?: File;
+  isPdf?: boolean;
   formatLabel: string;
   pageCount?: number;
   isScannedPdf?: boolean;
@@ -67,16 +75,64 @@ const WEEKDAY_HEADER_MAP: Record<string, number> = {
 
 const WEEKDAY_TITLES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
-function readFileAsDataUrl(file: File): Promise<string> {
+export function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error('图片读取失败'));
+      else reject(new Error('文件读取失败'));
     };
-    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.onerror = () => reject(new Error('文件读取失败'));
     reader.readAsDataURL(file);
   });
+}
+
+/**
+ * 将任意 PDF（含复杂排版的文字版 PDF）逐页渲染为不裁边的高清无损 PNG（默认最多 6 页），
+ * 供视觉大模型或 GLM-OCR 直接看图识别。
+ */
+export async function renderPdfFileToImages(file: File, maxPages = 6): Promise<string[]> {
+  const pdfjs = await import('pdfjs-dist');
+  pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+  const buffer = await file.arrayBuffer();
+  const baseUrl =
+    typeof window !== 'undefined'
+      ? new URL(import.meta.env.BASE_URL || '/', window.location.href).href
+      : '/';
+
+  const pdf = await pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+    cMapUrl: `${baseUrl}pdfjs/cmaps/`,
+    cMapPacked: true,
+    standardFontDataUrl: `${baseUrl}pdfjs/standard_fonts/`,
+    useSystemFonts: true,
+  }).promise;
+
+  const out: string[] = [];
+  const limit = Math.min(pdf.numPages, Math.max(1, maxPages));
+  for (let pageNum = 1; pageNum <= limit; pageNum++) {
+    try {
+      const renderPage = await pdf.getPage(pageNum);
+      const baseViewport = renderPage.getViewport({ scale: 1 });
+      const longestSide = Math.max(baseViewport.width, baseViewport.height, 1);
+      const fitScale = Math.min(2.5, 2400 / longestSide);
+      const viewport = renderPage.getViewport({ scale: fitScale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await renderPage.render({ canvasContext: ctx, viewport, canvas }).promise;
+        out.push(canvas.toDataURL('image/png'));
+      }
+    } catch {
+      // ignore individual page render error
+    }
+  }
+  return out;
 }
 
 /**
@@ -426,7 +482,15 @@ async function extractPdfFile(file: File): Promise<ExtractedDocument> {
   }
 
   const columnarText = tryBuildColumnarTimetableText(allSpans, pageWidths, pageHeights);
-  const combinedText = (columnarText || rowPageLines.join('\n')).trim();
+  const genericPdfTable = !columnarText
+    ? reconstructGenericPdfTable(allSpans, pageHeights)
+    : null;
+  const structuredTables = genericPdfTable ? [genericPdfTable] : undefined;
+  const genericFormatted = genericPdfTable
+    ? formatStructuredTablesForAi([genericPdfTable]).text
+    : undefined;
+  const genericTsv = genericPdfTable ? structuredSheetToTsvText(genericPdfTable) : '';
+  const combinedText = (columnarText || genericTsv || rowPageLines.join('\n')).trim();
   const cleanCharCount = combinedText.replace(/=== 第 \d+ 页 ===|\s+/g, '').length;
 
   let imageDataUrl: string | undefined;
@@ -463,14 +527,19 @@ async function extractPdfFile(file: File): Promise<ExtractedDocument> {
   return {
     kind: isScannedPdf && imageDataUrl ? 'image' : 'text',
     text: combinedText,
-    aiStructuredText: columnarText ? columnarText.trim() : undefined,
+    aiStructuredText: (columnarText || genericFormatted)?.trim() || undefined,
+    structuredTables,
     imageDataUrl,
     imageDataUrls: imageDataUrls.length > 0 ? imageDataUrls : undefined,
+    sourceFile: file,
+    isPdf: true,
     formatLabel: isScannedPdf
       ? `扫描版 PDF (${imageDataUrls.length}/${pdf.numPages} 页 · 已转高清无损原图)`
       : columnarText
         ? `教务课表 PDF (${pdf.numPages} 页 · 已自动按星期分栏拼接)`
-        : `PDF 文档 (${pdf.numPages} 页)`,
+        : genericPdfTable
+          ? `PDF 表格 (${pdf.numPages} 页 · 已按列坐标还原)`
+          : `PDF 文档 (${pdf.numPages} 页)`,
     pageCount: pdf.numPages,
     isScannedPdf,
   };
@@ -533,14 +602,20 @@ async function extractExcelFile(file: File): Promise<ExtractedDocument> {
 
   const structuredAi = formatStructuredTablesForAi(structuredSheets);
 
+  const nonEmptyStructured = structuredSheets.filter((s) =>
+    s.rows.some((r) => r.some((c) => !c.covered && c.text.length > 0)),
+  );
+
   return {
     kind: 'text',
     text: sheetBlocks.join('\n').trim(),
     aiStructuredText: structuredAi.text || undefined,
+    structuredTables: nonEmptyStructured.length > 0 ? nonEmptyStructured : undefined,
     excelSheets,
+    sourceFile: file,
     formatLabel: structuredAi.isWeeklyCoordinate
       ? `Excel 课表 (${workbook.SheetNames.length} 个工作表 · 已还原星期节次坐标)`
-      : `Excel 表格 (${workbook.SheetNames.length} 个工作表)`,
+      : `Excel 表格 (${workbook.SheetNames.length} 个工作表 · 已还原单元格结构)`,
   };
 }
 
@@ -557,8 +632,10 @@ async function extractDocxFile(file: File): Promise<ExtractedDocument> {
 
   let structuredText = rawRes.value.trim();
   let aiStructuredText: string | undefined;
+  let structuredTables: StructuredTableSheet[] | undefined;
   if (hasTable) {
     const matrices = extractHtmlTablesToMatrices(html);
+    if (matrices.length > 0) structuredTables = matrices;
     const formatted = formatStructuredTablesForAi(matrices);
     if (formatted.text) aiStructuredText = formatted.text;
 
@@ -579,7 +656,9 @@ async function extractDocxFile(file: File): Promise<ExtractedDocument> {
     kind: hasTable ? 'html' : 'text',
     text: structuredText,
     aiStructuredText,
+    structuredTables,
     html: hasTable ? html : undefined,
+    sourceFile: file,
     formatLabel: hasTable ? 'Word 表格文档 (.docx · 已还原表格结构)' : 'Word 文档 (.docx)',
   };
 }
@@ -630,9 +709,11 @@ export async function extractDocumentContent(file: File): Promise<ExtractedDocum
   }
   let preview = text;
   let aiStructuredText: string | undefined;
+  let structuredTables: StructuredTableSheet[] | undefined;
   if (isHtml) {
     const matrices = extractHtmlTablesToMatrices(text);
     if (matrices.length > 0) {
+      structuredTables = matrices;
       const formatted = formatStructuredTablesForAi(matrices);
       if (formatted.text) aiStructuredText = formatted.text;
     }
@@ -653,7 +734,9 @@ export async function extractDocumentContent(file: File): Promise<ExtractedDocum
     kind: isHtml ? 'html' : 'text',
     text: preview,
     aiStructuredText,
+    structuredTables,
     html: isHtml ? text : undefined,
+    sourceFile: file,
     formatLabel: name.endsWith('.ics')
       ? 'iCalendar (.ics)'
       : name.endsWith('.csv')

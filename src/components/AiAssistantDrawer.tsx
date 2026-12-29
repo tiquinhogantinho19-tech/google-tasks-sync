@@ -22,6 +22,7 @@ import {
   Paperclip,
   Pencil,
   RefreshCw,
+  ScanText,
   Send,
   Settings,
   Sparkles,
@@ -47,6 +48,10 @@ import {
   testAiConnection,
   type ChatFileAttachment,
 } from '../services/aiService';
+import {
+  DEFAULT_GLM_OCR_ENDPOINT,
+  resolveGlmOcrCredentials,
+} from '../services/aiConfigStore';
 import { extractDocumentContent } from '../utils/documentExtractor';
 import { detectImageQualityWarning } from '../utils/imageVision';
 import {
@@ -114,7 +119,9 @@ export function AiAssistantDrawer({
   // Config form local copy
   const [draftConfig, setDraftConfig] = useState<AiConfig>(aiConfig);
   const [showKey, setShowKey] = useState(false);
+  const [showOcrKey, setShowOcrKey] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [testingOcr, setTestingOcr] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [manualModel, setManualModel] = useState(false);
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
@@ -411,6 +418,32 @@ export function AiAssistantDrawer({
       });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleTestOcr = async () => {
+    const saveRes = await onUpdateAiConfig(draftConfig);
+    setTestingOcr(true);
+    setConfigFeedback(null);
+    try {
+      const { testGlmOcrConnection } = await import('../services/glmOcrService');
+      const res = await testGlmOcrConnection(draftConfig);
+      const syncHint = cloudUserEmail
+        ? saveRes.synced
+          ? `（已同步至 ${cloudUserEmail}）`
+          : '（本机已保存，云端同步失败）'
+        : '';
+      setConfigFeedback({
+        type: 'success',
+        text: `GLM-OCR 连接测试通过！识别样本：${res}${syncHint}`,
+      });
+    } catch (err) {
+      setConfigFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'GLM-OCR 测试失败，请核对智谱 API Key',
+      });
+    } finally {
+      setTestingOcr(false);
     }
   };
 
@@ -1979,6 +2012,99 @@ export function AiAssistantDrawer({
                 <RefreshCw size={14} className={testing ? 'spin' : ''} />
                 {testing ? '测试中…' : '保存并测试分析'}
               </button>
+            </div>
+
+            <div className="nav-divider" style={{ margin: '4px 0' }} />
+
+            <div className="ai-ocr-section">
+              <button
+                type="button"
+                className="preference-row"
+                role="switch"
+                aria-checked={Boolean(draftConfig.ocrEnabled)}
+                onClick={() => {
+                  const next: AiConfig = {
+                    ...draftConfig,
+                    ocrEnabled: !draftConfig.ocrEnabled,
+                    ocrEndpoint: draftConfig.ocrEndpoint || DEFAULT_GLM_OCR_ENDPOINT,
+                  };
+                  setDraftConfig(next);
+                  onUpdateAiConfig(next);
+                }}
+              >
+                <span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <ScanText size={15} color="var(--primary)" />
+                    智谱 GLM-OCR 表格/文档解析
+                  </span>
+                  <span className="view-subtitle" style={{ display: 'block' }}>
+                    直接还原 PDF（≤100页）和图片复杂合并表格；开启后纯文本 DeepSeek 也能高精度识图
+                  </span>
+                </span>
+                <span className="setting-switch" />
+              </button>
+
+              {draftConfig.ocrEnabled && (
+                <div className="ai-ocr-fields">
+                  <div className="detail-field">
+                    <label className="detail-label" htmlFor="ai-ocr-key">
+                      智谱 BigModel API Key
+                    </label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        id="ai-ocr-key"
+                        type={showOcrKey ? 'text' : 'password'}
+                        className="field-control"
+                        placeholder={
+                          draftConfig.providerId === 'zhipu' || /bigmodel\.cn/i.test(draftConfig.baseUrl)
+                            ? '留空则自动复用上方智谱 API Key'
+                            : '填写智谱开放平台 API Key'
+                        }
+                        value={draftConfig.ocrApiKey || ''}
+                        onChange={(e) =>
+                          setDraftConfig({ ...draftConfig, ocrApiKey: e.target.value })
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => setShowOcrKey((s) => !s)}
+                        aria-label={showOcrKey ? '隐藏 OCR 密钥' : '显示 OCR 密钥'}
+                      >
+                        {showOcrKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="detail-field">
+                    <label className="detail-label" htmlFor="ai-ocr-url">
+                      GLM-OCR 接口地址（默认官方 layout_parsing）
+                    </label>
+                    <input
+                      id="ai-ocr-url"
+                      type="url"
+                      className="field-control"
+                      placeholder={DEFAULT_GLM_OCR_ENDPOINT}
+                      value={draftConfig.ocrEndpoint || DEFAULT_GLM_OCR_ENDPOINT}
+                      onChange={(e) =>
+                        setDraftConfig({ ...draftConfig, ocrEndpoint: e.target.value })
+                      }
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="btn-tonal"
+                      onClick={handleTestOcr}
+                      disabled={testingOcr || !resolveGlmOcrCredentials(draftConfig).apiKey}
+                    >
+                      <ScanText size={14} />
+                      {testingOcr ? '测试中…' : '保存并测试 GLM-OCR'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="nav-divider" style={{ margin: '4px 0' }} />

@@ -3,8 +3,11 @@ import {
   Calendar,
   CalendarCog,
   ChevronDown,
+  Images,
   MapPin,
+  ScanText,
   Search,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -16,7 +19,12 @@ import {
   type TimetableSettings,
 } from '../types';
 import type { NewTaskInput } from '../hooks/useTasksApp';
-import { extractDocumentContent } from '../utils/documentExtractor';
+import {
+  extractDocumentContent,
+  readFileAsDataUrl,
+  renderPdfFileToImages,
+} from '../utils/documentExtractor';
+import type { StructuredTableSheet } from '../utils/tableStructure';
 import {
   SAMPLE_SOFTWARE_COLLEGE_EXAMS,
   examsToTaskInputs,
@@ -36,7 +44,8 @@ import {
 } from '../utils/imageVision';
 import { generateId } from '../utils/id';
 import { ImportActions, ImportSources } from './ImportControls';
-import { hasAiApiKey } from '../services/aiConfigStore';
+import { StructuredTablePreview } from './StructuredTablePreview';
+import { hasAiApiKey, hasGlmOcrReady } from '../services/aiConfigStore';
 import { normalizeToMondayYMD } from '../utils/timetable';
 import { FirstWeekModal } from './FirstWeekModal';
 
@@ -68,6 +77,11 @@ export function ImportExamModal({
 }: ImportExamModalProps) {
   const [rawText, setRawText] = useState('');
   const [aiStructuredText, setAiStructuredText] = useState<string | null>(null);
+  const [structuredTables, setStructuredTables] = useState<StructuredTableSheet[]>([]);
+  const [tableSourceBadge, setTableSourceBadge] = useState('');
+  const [sourcePdfFile, setSourcePdfFile] = useState<File | null>(null);
+  const [showRawText, setShowRawText] = useState(false);
+  const [ocrBusy, setOcrBusy] = useState(false);
   const [excelSheets, setExcelSheets] = useState<ExcelSheetData[] | null>(null);
   const [images, setImages] = useState<VisionImageItem[]>([]);
   const [filterKeyword, setFilterKeyword] = useState('');
@@ -109,6 +123,10 @@ export function ImportExamModal({
       (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(f.name),
     );
     if (allImages) {
+      setSourcePdfFile(null);
+      setStructuredTables([]);
+      setTableSourceBadge('');
+      setShowRawText(false);
       setMessage({ type: 'info', text: `正在无损载入 ${fileList.length} 张考试原图...` });
       try {
         const loaded: VisionImageItem[] = [];
@@ -158,10 +176,17 @@ export function ImportExamModal({
     setImages([]);
     setExcelSheets(null);
     setAiStructuredText(null);
+    setStructuredTables([]);
+    setTableSourceBadge('');
+    setSourcePdfFile(null);
+    setShowRawText(false);
     setMessage({ type: 'info', text: `正在读取 ${file.name}...` });
 
     try {
       const doc = await extractDocumentContent(file);
+      if (doc.isPdf && doc.sourceFile) {
+        setSourcePdfFile(doc.sourceFile);
+      }
       if (doc.kind === 'image' && (doc.imageDataUrls?.length || doc.imageDataUrl)) {
         const urls = doc.imageDataUrls?.length ? doc.imageDataUrls : [doc.imageDataUrl!];
         const pdfImgs: VisionImageItem[] = [];
@@ -182,7 +207,7 @@ export function ImportExamModal({
         setMessage({
           type: 'info',
           text: doc.isScannedPdf
-            ? `已将扫描版 PDF 转为 ${pdfImgs.length} 张高清无损原图，请用 AI 识别。`
+            ? `已将扫描版 PDF 转为 ${pdfImgs.length} 张高清无损原图，可点「GLM-OCR 精准还原」或「AI 识别」。`
             : '已载入无损原图，请用 AI 识别。',
         });
         return;
@@ -190,6 +215,13 @@ export function ImportExamModal({
 
       setRawText(doc.text);
       setAiStructuredText(doc.aiStructuredText || null);
+      if (doc.structuredTables && doc.structuredTables.length > 0) {
+        setStructuredTables(doc.structuredTables);
+        setTableSourceBadge(doc.formatLabel);
+        setShowRawText(false);
+      } else {
+        setShowRawText(true);
+      }
       if (doc.excelSheets && isStructuredExamWorkbook(doc.excelSheets)) {
         setExcelSheets(doc.excelSheets);
         const structRes = parseStructuredExamWorkbook(doc.excelSheets, settings, {
@@ -281,6 +313,112 @@ export function ImportExamModal({
     }
   };
 
+  const handleRenderPdfImages = async () => {
+    if (!sourcePdfFile) return;
+    setBusy(true);
+    setMessage({ type: 'info', text: '正在将 PDF 页面渲染为无损高清原图...' });
+    try {
+      const urls = await renderPdfFileToImages(sourcePdfFile, 6);
+      if (urls.length === 0) {
+        setMessage({ type: 'error', text: '未能渲染 PDF 页面，请检查文件是否损坏。' });
+        return;
+      }
+      const rendered: VisionImageItem[] = [];
+      for (let i = 0; i < urls.length; i++) {
+        const { width, height } = await measureImageDataUrl(urls[i]);
+        rendered.push({
+          id: generateId(),
+          fileName: `${sourcePdfFile.name} 第${i + 1}页`,
+          dataUrl: urls[i],
+          width,
+          height,
+          byteSize: estimateDataUrlBytes(urls[i]),
+          mimeType: 'image/png',
+        });
+      }
+      setImages(rendered);
+      setMessage({
+        type: 'success',
+        text: `已将 PDF 转为 ${rendered.length} 张高清无损页图，现在点「AI 识别」会直接看高清图解析！`,
+      });
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text: `PDF 转图失败：${err instanceof Error ? err.message : '请重试'}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGlmOcrParse = async () => {
+    if (!hasGlmOcrReady(aiConfig)) {
+      setMessage({
+        type: 'info',
+        text: '请先在「AI 助手 → 设置」底部开启智谱 GLM-OCR 并填入 API Key（支持直接精准还原 PDF 和复杂表格图片）。',
+      });
+      onOpenAiSettings();
+      return;
+    }
+    if (!sourcePdfFile && images.length === 0) {
+      setMessage({ type: 'error', text: '请先上传 PDF 或考试安排图片。' });
+      return;
+    }
+    setOcrBusy(true);
+    setMessage({
+      type: 'info',
+      text: sourcePdfFile
+        ? '正在调用智谱 GLM-OCR 直接解析原 PDF 版面与合并表格...'
+        : `正在调用智谱 GLM-OCR 高精度还原 ${images.length} 张图片的表格结构...`,
+    });
+    try {
+      const { parseFileWithGlmOcr, parseBatchWithGlmOcr } = await import('../services/glmOcrService');
+      const res = sourcePdfFile
+        ? await parseFileWithGlmOcr(aiConfig, {
+            fileDataUrl: await readFileAsDataUrl(sourcePdfFile),
+          })
+        : await parseBatchWithGlmOcr(
+            aiConfig,
+            images.map((item) => item.dataUrl),
+          );
+
+      setRawText(res.plainText);
+      setAiStructuredText(res.aiStructuredText);
+      if (res.tables.length > 0) {
+        setStructuredTables(res.tables);
+        setTableSourceBadge(`GLM-OCR 高精度还原（${res.pageCount} 页）`);
+        setShowRawText(false);
+      } else {
+        setShowRawText(true);
+      }
+
+      const localRes = parseExamsLocally(res.plainText, settings, {
+        filterKeyword,
+        onlyMatchMyCourses,
+        myCourses: courses,
+      });
+      if (localRes.exams.length > 0) {
+        setExams(localRes.exams);
+        setMessage({
+          type: 'success',
+          text: `GLM-OCR 已精准还原 ${res.tables.length} 张表格并提取 ${localRes.exams.length} 场考试！也可点「AI 识别」做智能班级筛选。`,
+        });
+      } else {
+        setMessage({
+          type: 'success',
+          text: `GLM-OCR 已精准还原文档版面${res.tables.length > 0 ? `（共 ${res.tables.length} 张结构化表格）` : ''}，请点击「AI 识别」智能提取考试！`,
+        });
+      }
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'GLM-OCR 解析失败',
+      });
+    } finally {
+      setOcrBusy(false);
+    }
+  };
+
   const handleAiExtract = async () => {
     if (!hasAiApiKey(aiConfig)) {
       setMessage({
@@ -289,24 +427,58 @@ export function ImportExamModal({
       });
       return;
     }
-    if (!rawText.trim() && !aiStructuredText?.trim() && images.length === 0) {
+    if (!rawText.trim() && !aiStructuredText?.trim() && images.length === 0 && !sourcePdfFile) {
       setMessage({ type: 'error', text: '请先上传考试安排表（PDF/Excel/Word/原图）或粘贴文本' });
       return;
     }
 
     setBusy(true);
-    setMessage({
-      type: 'info',
-      text: `正在调用 ${aiConfig.model} 高精度分析考试安排表，识别每门考试所在周次、日期与考场...`,
-    });
+    let effectiveRawText = rawText;
+    let effectiveStructuredText = aiStructuredText || undefined;
+    let effectiveImageUrls = images.map((item) => item.dataUrl);
+    let usedGlmOcr = tableSourceBadge.includes('GLM-OCR');
 
     try {
+      // Auto-preprocess PDF / Images with GLM-OCR when enabled and not yet OCR'd
+      if (hasGlmOcrReady(aiConfig) && !usedGlmOcr && (sourcePdfFile || effectiveImageUrls.length > 0)) {
+        setMessage({
+          type: 'info',
+          text: '正在先用智谱 GLM-OCR 精准还原版面与表格，再交由 AI 提取考试...',
+        });
+        try {
+          const { parseFileWithGlmOcr, parseBatchWithGlmOcr } = await import('../services/glmOcrService');
+          const ocrRes = sourcePdfFile
+            ? await parseFileWithGlmOcr(aiConfig, {
+                fileDataUrl: await readFileAsDataUrl(sourcePdfFile),
+              })
+            : await parseBatchWithGlmOcr(aiConfig, effectiveImageUrls);
+          effectiveRawText = ocrRes.plainText;
+          effectiveStructuredText = ocrRes.aiStructuredText;
+          setRawText(ocrRes.plainText);
+          setAiStructuredText(ocrRes.aiStructuredText);
+          if (ocrRes.tables.length > 0) {
+            setStructuredTables(ocrRes.tables);
+            setTableSourceBadge(`GLM-OCR 高精度还原（${ocrRes.pageCount} 页）`);
+            setShowRawText(false);
+          }
+          // After GLM-OCR accurately restored the structured tables, text-only models (e.g. DeepSeek) can extract directly!
+          effectiveImageUrls = [];
+          usedGlmOcr = true;
+        } catch {
+          // Fall back cleanly to direct vision / text extraction if GLM-OCR fails
+        }
+      }
+
+      setMessage({
+        type: 'info',
+        text: `正在调用 ${aiConfig.model}${usedGlmOcr ? '（GLM-OCR 表格增强）' : ''} 高精度分析考试安排表...`,
+      });
+
       const { parseExamsWithAi } = await import('../services/aiService');
-      const imageUrls = images.map((item) => item.dataUrl);
       const res = await parseExamsWithAi(aiConfig, {
-        text: rawText || undefined,
-        structuredText: aiStructuredText || undefined,
-        imageDataUrls: imageUrls.length > 0 ? imageUrls : undefined,
+        text: effectiveRawText || undefined,
+        structuredText: effectiveStructuredText,
+        imageDataUrls: effectiveImageUrls.length > 0 ? effectiveImageUrls : undefined,
         filterKeyword,
         onlyMatchMyCourses,
         myCourses: courses,
@@ -317,7 +489,11 @@ export function ImportExamModal({
         setMessage({
           type: 'success',
           text: `AI 成功识别出 ${res.exams.length} 场考试并已换算为具体日期！${
-            res.wasPrefiltered ? '（原文较长，已按关键词智能筛选关键行后分析）' : ''
+            usedGlmOcr
+              ? '（已由 GLM-OCR 精准还原表格）'
+              : res.wasPrefiltered
+                ? '（原文较长，已按关键词智能筛选关键行后分析）'
+                : ''
           }`,
         });
       } else {
@@ -391,6 +567,10 @@ export function ImportExamModal({
     setExams([]);
     setRawText('');
     setAiStructuredText(null);
+    setStructuredTables([]);
+    setTableSourceBadge('');
+    setSourcePdfFile(null);
+    setShowRawText(false);
     setImages([]);
     setMessage(null);
     onClose();
@@ -423,6 +603,10 @@ export function ImportExamModal({
               onClick={() => {
                 setImages([]);
                 setAiStructuredText(null);
+                setStructuredTables([]);
+                setTableSourceBadge('');
+                setSourcePdfFile(null);
+                setShowRawText(true);
                 setExcelSheets(null);
                 setRawText(SAMPLE_SOFTWARE_COLLEGE_EXAMS);
                 const res = parseExamsLocally(SAMPLE_SOFTWARE_COLLEGE_EXAMS, settings, {
@@ -521,20 +705,77 @@ export function ImportExamModal({
             </div>
           )}
 
-          <textarea
-            className="detail-notes-input"
-            rows={3}
-            aria-label="考试通知"
-            placeholder="或粘贴考试通知"
-            value={rawText}
-            onChange={(e) => {
-              setRawText(e.target.value);
-              setAiStructuredText(null);
-              setExcelSheets(null);
-              setExams([]);
-              setMessage(null);
-            }}
-          />
+          {(images.length > 0 || sourcePdfFile || aiStructuredText) && (
+            <div className="import-precision-bar">
+              <span className="meta-pill today">
+                <ShieldCheck size={12} />
+                {tableSourceBadge.includes('GLM-OCR')
+                  ? 'GLM-OCR 已还原表格'
+                  : structuredTables.length > 0
+                    ? '已还原结构化表格 · 防串列'
+                    : images.length > 0
+                      ? '原图无损直传 · 高清识图'
+                      : '结构化解析'}
+              </span>
+              {(sourcePdfFile || images.length > 0) && (
+                <button
+                  type="button"
+                  className="ocr-action-btn"
+                  disabled={busy || ocrBusy}
+                  onClick={() => void handleGlmOcrParse()}
+                  title={
+                    hasGlmOcrReady(aiConfig)
+                      ? '直接将原 PDF 或原图送入智谱 GLM-OCR 还原复杂合并表格'
+                      : '点击配置智谱 GLM-OCR，彻底解决复杂 PDF 与图片错行'
+                  }
+                >
+                  <ScanText size={13} />
+                  {ocrBusy ? 'GLM-OCR 解析中…' : hasGlmOcrReady(aiConfig) ? 'GLM-OCR 精准还原' : '启用 GLM-OCR'}
+                </button>
+              )}
+              {sourcePdfFile && images.length === 0 && (
+                <button
+                  type="button"
+                  className="ocr-action-btn secondary"
+                  disabled={busy || ocrBusy}
+                  onClick={() => void handleRenderPdfImages()}
+                  title="把文字版 PDF 渲染为高清无损 PNG 页面，交由视觉模型直接看图识别"
+                >
+                  <Images size={13} />
+                  转高清页图
+                </button>
+              )}
+            </div>
+          )}
+
+          {structuredTables.length > 0 && (
+            <StructuredTablePreview
+              tables={structuredTables}
+              sourceBadge={tableSourceBadge || '结构化表格'}
+              showRawText={showRawText}
+              onToggleRawText={() => setShowRawText((v) => !v)}
+            />
+          )}
+
+          {(structuredTables.length === 0 || showRawText) && (
+            <textarea
+              className="detail-notes-input"
+              rows={3}
+              aria-label="考试通知"
+              placeholder="或粘贴考试通知"
+              value={rawText}
+              onChange={(e) => {
+                setRawText(e.target.value);
+                setAiStructuredText(null);
+                setStructuredTables([]);
+                setTableSourceBadge('');
+                setSourcePdfFile(null);
+                setExcelSheets(null);
+                setExams([]);
+                setMessage(null);
+              }}
+            />
+          )}
 
           {/* Smart Filter Row for Whole-College Exam Sheets */}
           <div className="exam-filter-row">

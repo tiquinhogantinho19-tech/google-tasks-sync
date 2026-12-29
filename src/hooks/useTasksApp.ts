@@ -496,7 +496,10 @@ export function useTasksApp() {
           nextAi.apiKey !== curAi.apiKey ||
           nextAi.model !== curAi.model ||
           nextAi.autoAnalyzeOnOpen !== curAi.autoAnalyzeOnOpen ||
-          nextAi.browserNotifyEnabled !== curAi.browserNotifyEnabled;
+          nextAi.browserNotifyEnabled !== curAi.browserNotifyEnabled ||
+          Boolean(nextAi.ocrEnabled) !== Boolean(curAi.ocrEnabled) ||
+          (nextAi.ocrApiKey || '') !== (curAi.ocrApiKey || '') ||
+          (nextAi.ocrEndpoint || '') !== (curAi.ocrEndpoint || '');
         if (changed) {
           setAiConfig(nextAi);
           aiConfigRef.current = nextAi;

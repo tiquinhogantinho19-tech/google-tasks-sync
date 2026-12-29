@@ -126,6 +126,12 @@ export interface AiConfig {
   model: string;
   autoAnalyzeOnOpen: boolean;
   browserNotifyEnabled: boolean;
+  /** 可选：启用智谱 GLM-OCR（layout_parsing）高精度文档/图片表格解析 */
+  ocrEnabled?: boolean;
+  /** 可选：智谱 BigModel API Key；若主服务商已是智谱且此处留空，自动复用 apiKey */
+  ocrApiKey?: string;
+  /** 可选：自定义 GLM-OCR layout_parsing 接口地址 */
+  ocrEndpoint?: string;
 }
 
 export interface AiPlanStep {

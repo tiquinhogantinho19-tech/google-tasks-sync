@@ -61,6 +61,7 @@ import {
   normalizeAiActions,
 } from '../utils/aiActions';
 import type { ExtractedDocument } from '../utils/documentExtractor';
+import { readFileAsDataUrl } from '../utils/documentExtractor';
 import {
   detectImageQualityWarning,
   formatImageByteSize,
@@ -75,6 +76,7 @@ import {
   clearLegacyUnscopedAiConfig,
   createDefaultAiConfig,
   hasAiApiKey,
+  hasGlmOcrReady,
   loadAiConfig,
   loadCachedAiPlan,
   saveAiConfig,
@@ -2796,6 +2798,98 @@ export async function askAiAssistantWithAttachments(
       (m) => Boolean(m && isUltraTallImage(m.width, m.height)),
     );
 
+    // If user enabled智谱 GLM-OCR, run layout_parsing first so EVEN pure-text models (like DeepSeek)
+    // can accurately parse screenshots, ultra-tall lists, and scanned PDFs without vision errors!
+    if (hasGlmOcrReady(config)) {
+      try {
+        const { parseBatchWithGlmOcr } = await import('./glmOcrService');
+        const ocrRes = await parseBatchWithGlmOcr(config, allChatImageUrls);
+        if (ocrRes.aiStructuredText.trim()) {
+          if (wantsExam) {
+            const examRes = await parseExamsWithAi(config, {
+              text: ocrRes.plainText,
+              structuredText: ocrRes.aiStructuredText,
+              filterKeyword: q,
+              onlyMatchMyCourses: /匹配我课表|我的课表/.test(q),
+              myCourses: data.courses,
+              settings: data.timetableSettings,
+            });
+            if (examRes.exams.length > 0) {
+              const items: AiBatchExamItem[] = examRes.exams.map((e) => ({
+                id: e.id,
+                courseName: e.courseName,
+                weekNumber: e.weekNumber,
+                dayOfWeek: e.dayOfWeek,
+                startDate: e.startDate ?? null,
+                examDate: e.examDate,
+                startTime: e.startTime,
+                endTime: e.endTime,
+                location: e.location,
+                targetClass: e.targetClass,
+                notes: e.notes,
+                sourceSheet: e.sourceSheet,
+                selected: true,
+              }));
+              return {
+                content: `已通过 **GLM-OCR** 精准还原表格，并由 **${config.model}** 提取出 **${items.length} 场考试**，核对下方卡片即可一键导入：`,
+                source: 'ai',
+                actions: [
+                  {
+                    id: generateId(),
+                    kind: 'batch_import_exams',
+                    label: `GLM-OCR + AI 考试（共 ${items.length} 场）`,
+                    exams: items,
+                    addReviewDaysBefore: 3,
+                    starExams: true,
+                    status: 'pending',
+                  },
+                ],
+              };
+            }
+          }
+
+          if (
+            explicitCourseImportIntent ||
+            hasUltraTallScroll ||
+            (hasExplicitQuestion && /课表|课程表|排课|全部课/.test(userTypedQuestion))
+          ) {
+            const ttRes = await parseTimetableWithAi(config, {
+              text: ocrRes.plainText,
+              structuredText: ocrRes.aiStructuredText,
+            });
+            if (ttRes.courses.length > 0) {
+              const { items, replaceAll } = draftsToBatchCourseItems(ttRes.courses, data.courses, wantsReplace);
+              return {
+                content: `已通过 **GLM-OCR** 精准还原版面与表格，并由 **${config.model}** 提取出 **${items.length} 条排课**，核对下方卡片即可一键导入课表：`,
+                source: 'ai',
+                actions: [
+                  {
+                    id: generateId(),
+                    kind: 'batch_import_courses',
+                    label: `GLM-OCR 课表（共 ${items.length} 条排课）`,
+                    courses: items,
+                    detectedPeriods: ttRes.detectedPeriods.length > 0 ? ttRes.detectedPeriods : undefined,
+                    replaceAll,
+                    status: 'pending',
+                  },
+                ],
+              };
+            }
+          }
+
+          // General chat Q&A / task extraction using GLM-OCR restored Markdown/table text
+          const ocrPrompt = `${userTypedQuestion || '请根据下方 GLM-OCR 精准还原的图片/文档内容，提取里面的考试、限时任务或课表，并生成一键导入卡片。'}\n\n【GLM-OCR 高精度还原内容】\n${ocrRes.aiStructuredText.slice(0, 28000)}`;
+          const res = await askAiAssistant(config, data, history, ocrPrompt);
+          return {
+            ...res,
+            content: `${res.content}\n\n（已由智谱 GLM-OCR 精准还原图片版面与表格）`,
+          };
+        }
+      } catch {
+        // Fall through to native vision path cleanly if GLM-OCR fails
+      }
+    }
+
     // Direct timetable screenshot import when user asks to import timetable OR uploads an ultra-tall schedule scroll screenshot without exam intent
     if (
       explicitCourseImportIntent ||
@@ -2940,9 +3034,29 @@ B) 每周课程表截图 -> kind = "batch_import_courses"（务必使用此格�
   // =========================================================================
   // Route 4: Generic Non-Image Document / PDF / Word
   // =========================================================================
+  let effectiveCombinedText = combinedText;
+  let usedPdfGlmOcr = false;
+  if (hasGlmOcrReady(config)) {
+    const pdfAtt = genericOrImage.find((a) => a.doc.isPdf && a.doc.sourceFile);
+    if (pdfAtt?.doc.sourceFile) {
+      try {
+        const { parseFileWithGlmOcr } = await import('./glmOcrService');
+        const pdfDataUrl = await readFileAsDataUrl(pdfAtt.doc.sourceFile);
+        const ocrRes = await parseFileWithGlmOcr(config, { fileDataUrl: pdfDataUrl });
+        if (ocrRes.aiStructuredText.trim()) {
+          effectiveCombinedText = `=== 文件：${pdfAtt.fileName}（GLM-OCR 高精度还原）===\n${ocrRes.aiStructuredText}`;
+          usedPdfGlmOcr = true;
+        }
+      } catch {
+        // Fall back to local PDF extraction
+      }
+    }
+  }
+
   if (wantsExam) {
     const res = await parseExamsWithAi(config, {
-      text: combinedText || undefined,
+      text: effectiveCombinedText || undefined,
+      structuredText: usedPdfGlmOcr ? effectiveCombinedText : undefined,
       filterKeyword: q,
       onlyMatchMyCourses: /匹配我课表|我的课表/.test(q),
       myCourses: data.courses,
@@ -2973,7 +3087,7 @@ B) 每周课程表截图 -> kind = "batch_import_courses"（务必使用此格�
     }));
 
     return {
-      content: `AI 已从 **${genericOrImage[0]?.fileName || '上传文件'}** 中识别出 **${items.length} 场考试**，并结合你的开学第 1 周换算好了日期。核对下方卡片后点一下就能全部导入到「考试安排」和月历：`,
+      content: `AI 已从 **${genericOrImage[0]?.fileName || '上传文件'}** 中识别出 **${items.length} 场考试**${usedPdfGlmOcr ? '（已由 GLM-OCR 精准还原 PDF 表格）' : ''}，并结合你的开学第 1 周换算好了日期。核对下方卡片后点一下就能全部导入到「考试安排」和月历：`,
       source: 'ai',
       actions: [
         {
@@ -2990,7 +3104,7 @@ B) 每周课程表截图 -> kind = "batch_import_courses"（务必使用此格�
   }
 
   // General document Q&A + action extraction via chat
-  const snippet = prefilterGenericScheduleText(combinedText, q);
+  const snippet = prefilterGenericScheduleText(effectiveCombinedText, q);
   const userMessageWithDoc = snippet
     ? `${q}\n\n【用户随消息上传的文件内容】\n${snippet}`
     : q;

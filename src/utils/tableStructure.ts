@@ -175,11 +175,88 @@ export function buildCellMatrixFromExcel(
   return { name: sheetName, rows: grid };
 }
 
+export interface PdfTableSpan {
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  text: string;
+}
+
 /**
- * 浏览器端从 HTML 文本解析所有顶层 <table>，完整还原 rowspan / colspan 与单元格内部换行
+ * 在浏览器 DOMParser 不可用（如 Node 测试环境）时，提供基础 HTML <table> 解析兜底；
+ * 浏览器端优先使用完整 DOMParser 解析。
+ */
+function parseHtmlTablesFallbackNode(html: string): StructuredTableSheet[] {
+  const sheets: StructuredTableSheet[] = [];
+  const tableRe = /<table\b[^>]*>([\s\S]*?)<\/table>/gi;
+  let tm: RegExpExecArray | null;
+  while ((tm = tableRe.exec(html)) !== null) {
+    const body = tm[1];
+    const occupied = new Map<string, boolean>();
+    const grid: TableCellNode[][] = [];
+    const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+    let r = 0;
+    let trm: RegExpExecArray | null;
+    while ((trm = trRe.exec(body)) !== null) {
+      if (!grid[r]) grid[r] = [];
+      let c = 0;
+      const cellRe = /<(td|th)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+      let cm: RegExpExecArray | null;
+      while ((cm = cellRe.exec(trm[1])) !== null) {
+        while (occupied.has(`${r}:${c}`)) c++;
+        const attrs = cm[2] || '';
+        const rsM = attrs.match(/rowspan\s*=\s*["']?(\d+)/i);
+        const csM = attrs.match(/colspan\s*=\s*["']?(\d+)/i);
+        const rowSpan = Math.max(1, Math.min(20, Number(rsM?.[1]) || 1));
+        const colSpan = Math.max(1, Math.min(20, Number(csM?.[1]) || 1));
+        const rawInner = cm[3]
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<\/(?:p|div|li)>/gi, '\n')
+          .replace(/<[^>]+>/g, '')
+          .replace(/&nbsp;/gi, ' ')
+          .replace(/&amp;/gi, '&')
+          .replace(/&lt;/gi, '<')
+          .replace(/&gt;/gi, '>');
+        const text = normalizeCellMultilineText(rawInner);
+        grid[r][c] = { text, row: r, col: c, rowSpan, colSpan, covered: false };
+        for (let dr = 0; dr < rowSpan; dr++) {
+          for (let dc = 0; dc < colSpan; dc++) {
+            const rr = r + dr;
+            const cc = c + dc;
+            occupied.set(`${rr}:${cc}`, true);
+            if (dr === 0 && dc === 0) continue;
+            if (!grid[rr]) grid[rr] = [];
+            grid[rr][cc] = { text: '', row: rr, col: cc, rowSpan: 1, colSpan: 1, covered: true };
+          }
+        }
+        c += colSpan;
+      }
+      r++;
+    }
+    const maxCols = grid.reduce((m, row) => Math.max(m, row.length), 0);
+    if (maxCols === 0) continue;
+    for (let rr = 0; rr < grid.length; rr++) {
+      for (let cc = 0; cc < maxCols; cc++) {
+        if (!grid[rr][cc]) {
+          grid[rr][cc] = { text: '', row: rr, col: cc, rowSpan: 1, colSpan: 1, covered: false };
+        }
+      }
+    }
+    if (grid.some((row) => row.some((cell) => cell.text.length > 0))) {
+      sheets.push({ rows: grid });
+    }
+  }
+  return sheets;
+}
+
+/**
+ * 从 HTML 文本解析所有顶层 <table>，完整还原 rowspan / colspan 与单元格内部换行
  */
 export function extractHtmlTablesToMatrices(html: string): StructuredTableSheet[] {
-  if (typeof DOMParser === 'undefined') return [];
+  if (typeof DOMParser === 'undefined') {
+    return parseHtmlTablesFallbackNode(html);
+  }
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const tables = Array.from(doc.querySelectorAll('table')).filter(
     (tbl) => !tbl.parentElement?.closest('table'),
@@ -527,4 +604,352 @@ export function formatStructuredTablesForAi(sheets: StructuredTableSheet[]): {
     text: parts.join('\n\n').trim(),
     isWeeklyCoordinate: hasWeekly,
   };
+}
+
+/**
+ * 将 Markdown 管道表格（| col1 | col2 |）解析为结构化表格矩阵（供 GLM-OCR 与预览组件复用）
+ */
+export function parseMarkdownPipeTablesToMatrices(
+  markdown: string,
+  namePrefix = '识别表格',
+): StructuredTableSheet[] {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  const sheets: StructuredTableSheet[] = [];
+  let i = 0;
+
+  const splitPipeLine = (line: string): string[] => {
+    const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+    return trimmed.split('|').map((c) => c.trim());
+  };
+
+  const isSeparatorLine = (line: string): boolean => {
+    const cols = splitPipeLine(line);
+    return cols.length >= 2 && cols.every((c) => /^:?-{2,}:?$/.test(c.replace(/\s+/g, '')));
+  };
+
+  while (i < lines.length - 1) {
+    const cur = lines[i].trim();
+    const next = lines[i + 1].trim();
+    if (cur.includes('|') && next.includes('|') && isSeparatorLine(next)) {
+      const headerCols = splitPipeLine(cur);
+      const rawRows: string[][] = [headerCols];
+      i += 2;
+      while (i < lines.length) {
+        const rowLine = lines[i].trim();
+        if (!rowLine || !rowLine.includes('|')) break;
+        if (!isSeparatorLine(rowLine)) {
+          rawRows.push(splitPipeLine(rowLine));
+        }
+        i += 1;
+      }
+      if (rawRows.length >= 2) {
+        const colCount = Math.max(...rawRows.map((r) => r.length));
+        const grid: TableCellNode[][] = rawRows.map((row, rIdx) =>
+          Array.from({ length: colCount }, (_, cIdx) => {
+            const rawCell = (row[cIdx] ?? '').replace(/<br\s*\/?>/gi, '\n');
+            const text = rawCell === '-' ? '' : normalizeCellMultilineText(rawCell);
+            return {
+              text,
+              row: rIdx,
+              col: cIdx,
+              rowSpan: 1,
+              colSpan: 1,
+              covered: false,
+            };
+          }),
+        );
+        sheets.push({
+          name: sheets.length === 0 ? namePrefix : `${namePrefix} ${sheets.length + 1}`,
+          rows: grid,
+        });
+      }
+      continue;
+    }
+    i += 1;
+  }
+
+  return sheets;
+}
+
+function normalizePdfClockSpacing(text: string): string {
+  return text
+    .replace(/(\d{1,2})\s*[:：]\s*(\d{2})/g, '$1:$2')
+    .replace(/(\d{1,2}:\d{2})\s*[-~～至到—–]\s*(\d{1,2}:\d{2})/g, '$1-$2');
+}
+
+function joinCellContinuation(prev: string, next: string): string {
+  if (!prev) return next;
+  if (!next) return prev;
+  // CJK wrapped header/word without space (e.g. "教师名" + "称" -> "教师名称")
+  if (/[\u4e00-\u9fa5]$/.test(prev) && /^[\u4e00-\u9fa5]/.test(next) && next.length <= 4) {
+    return `${prev}${next}`;
+  }
+  return `${prev}\n${next}`;
+}
+
+/**
+ * 通用 PDF 表格列坐标重建器：
+ * 面向考试安排表、选课/排课汇总表等非 7 列周课表的文字版 PDF：
+ * 1. 自动识别表头列（序号、课程名称、教学班组成、教师名称、考试时间、考场等）并合并折行表头（如「教师名」+「称」）；
+ * 2. 按表头列边界把全文档字块精确归列；
+ * 3. 自动把同一条记录内因单元格换行产生多行的内容合并回同一行单元格，并修复 PDF 时钟空格（8: 20 -> 8:20）。
+ */
+export function reconstructGenericPdfTable(
+  allSpans: PdfTableSpan[],
+  pageHeights: number[],
+): StructuredTableSheet | null {
+  if (allSpans.length < 12) return null;
+
+  const HEADER_KEYWORD_RE =
+    /序号|编号|课程|科目|教学班|选课人数|人数|教师|任课|主讲|结束时间|专业|班级|年级|学院|考试时间|考试日期|考场|考试地点|地点|教室|考试形式|形式|方式|备注|学分|周次|星期|节次|时间/;
+
+  // Group spans by visual line per page
+  const byPage = new Map<number, Array<{ y: number; items: PdfTableSpan[] }>>();
+  for (const sp of allSpans) {
+    const list = byPage.get(sp.page) || [];
+    const existing = list.find((l) => Math.abs(l.y - sp.y) <= 4.5);
+    if (existing) existing.items.push(sp);
+    else list.push({ y: sp.y, items: [sp] });
+    byPage.set(sp.page, list);
+  }
+
+  for (const lines of byPage.values()) {
+    lines.sort((a, b) => a.y - b.y);
+    for (const line of lines) {
+      line.items.sort((a, b) => a.x - b.x);
+      // Merge tightly adjacent spans on the same line (e.g. "高等" + "数学")
+      const merged: PdfTableSpan[] = [];
+      for (const sp of line.items) {
+        const last = merged[merged.length - 1];
+        if (last && sp.x - (last.x + last.w) <= 8) {
+          const spacer =
+            sp.x - (last.x + last.w) > 2 && /[A-Za-z0-9]$/.test(last.text) && /^[A-Za-z0-9]/.test(sp.text)
+              ? ' '
+              : '';
+          last.text = last.text + spacer + sp.text;
+          last.w = Math.max(last.w, sp.x + sp.w - last.x);
+        } else {
+          merged.push({ ...sp });
+        }
+      }
+      line.items = merged;
+    }
+  }
+
+  // Locate primary header row on page 1 (or earliest page with header)
+  let headerPage = 1;
+  let headerLineIdx = -1;
+  let headerItems: PdfTableSpan[] = [];
+  let bestScore = 0;
+
+  const sortedPages = Array.from(byPage.keys()).sort((a, b) => a - b);
+  for (const p of sortedPages.slice(0, 2)) {
+    const lines = byPage.get(p) || [];
+    for (let i = 0; i < Math.min(lines.length, 14); i++) {
+      const items = lines[i].items;
+      if (items.length < 4) continue;
+      const kwHits = items.filter((it) => HEADER_KEYWORD_RE.test(it.text)).length;
+      const score = kwHits * 3 + items.length;
+      if (kwHits >= 3 && score > bestScore) {
+        bestScore = score;
+        headerPage = p;
+        headerLineIdx = i;
+        headerItems = items.map((it) => ({ ...it }));
+      }
+    }
+    if (headerLineIdx >= 0) break;
+  }
+
+  if (headerLineIdx < 0 || headerItems.length < 4) return null;
+
+  const headerPageLines = byPage.get(headerPage) || [];
+  let headerBottomY = headerPageLines[headerLineIdx].y;
+
+  // Compute initial column boundaries from header items
+  const buildBoundaries = (cols: PdfTableSpan[]): number[] => {
+    const b: number[] = [-Infinity];
+    for (let i = 0; i < cols.length - 1; i++) {
+      const rightA = cols[i].x + Math.max(cols[i].w, 12);
+      const leftB = cols[i + 1].x;
+      if (leftB >= rightA - 4) {
+        b.push((rightA + leftB) / 2);
+      } else {
+        b.push((cols[i].x + cols[i].w / 2 + cols[i + 1].x + cols[i + 1].w / 2) / 2);
+      }
+    }
+    b.push(Infinity);
+    return b;
+  };
+
+  let boundaries = buildBoundaries(headerItems);
+  const findColIdx = (sp: PdfTableSpan): number => {
+    const anchor = sp.x + Math.min(sp.w, 14) * 0.25;
+    for (let c = 0; c < boundaries.length - 1; c++) {
+      if (anchor >= boundaries[c] && anchor < boundaries[c + 1]) return c;
+    }
+    return boundaries.length - 2;
+  };
+
+  // Stitch wrapped 2nd header line (e.g. "教师名" + "称" -> "教师名称")
+  const nextHeaderCandidate = headerPageLines[headerLineIdx + 1];
+  if (
+    nextHeaderCandidate &&
+    nextHeaderCandidate.y - headerBottomY <= 20 &&
+    !nextHeaderCandidate.items.some((it) => /^\d{1,3}$/.test(it.text.trim()) && findColIdx(it) === 0) &&
+    nextHeaderCandidate.items.every((it) => it.text.trim().length <= 8 && !/\d{1,2}[:：]\d{2}/.test(it.text))
+  ) {
+    for (const frag of nextHeaderCandidate.items) {
+      const ci = findColIdx(frag);
+      const target = headerItems[ci];
+      if (target) {
+        target.text = `${target.text}${frag.text.trim()}`;
+        const newRight = Math.max(target.x + target.w, frag.x + frag.w);
+        target.x = Math.min(target.x, frag.x);
+        target.w = newRight - target.x;
+      }
+    }
+    headerBottomY = nextHeaderCandidate.y;
+    headerLineIdx += 1;
+    boundaries = buildBoundaries(headerItems);
+  }
+
+  const colCount = headerItems.length;
+  const headers = headerItems.map((it) => it.text.replace(/\s+/g, '').trim());
+  const hasIndexCol = /^(?:序号|编号|no\.?)$/i.test(headers[0]);
+  const courseColIdx = headers.findIndex((h) => /课程|科目/.test(h));
+  const timeColIdx = headers.findIndex((h) => /考试时间|考试日期|时间|日期/.test(h));
+
+  // Collect visual rows across all pages
+  const rawVisualRows: Array<{ page: number; y: number; cells: string[] }> = [];
+  for (const p of sortedPages) {
+    if (p < headerPage) continue;
+    const lines = byPage.get(p) || [];
+    const pageH = pageHeights[p - 1] || 842;
+    const startIdx = p === headerPage ? headerLineIdx + 1 : 0;
+
+    for (let li = startIdx; li < lines.length; li++) {
+      const line = lines[li];
+      const joinedLine = line.items.map((it) => it.text).join(' ').trim();
+      if (!joinedLine) continue;
+      // Skip page footers (e.g. "第 2 页 共 6 页", "- 2 -")
+      if (line.y > pageH * 0.92 && /^(?:第\s*\d+\s*页|-\s*\d+\s*-|\d+\s*\/\s*\d+)$/.test(joinedLine)) {
+        continue;
+      }
+      // Skip repeated table header rows on subsequent pages
+      const repeatedKwHits = line.items.filter((it) => HEADER_KEYWORD_RE.test(it.text)).length;
+      if (p > headerPage && repeatedKwHits >= 3 && line.items.length >= Math.max(4, colCount - 2)) {
+        continue;
+      }
+
+      const cells = Array.from({ length: colCount }, () => '');
+      for (const sp of line.items) {
+        const ci = findColIdx(sp);
+        const piece = normalizePdfClockSpacing(sp.text.trim());
+        if (!piece) continue;
+        cells[ci] = cells[ci] ? `${cells[ci]} ${piece}` : piece;
+      }
+      if (cells.some(Boolean)) {
+        rawVisualRows.push({ page: p, y: line.y, cells });
+      }
+    }
+  }
+
+  if (rawVisualRows.length < 2) return null;
+
+  // Estimate normal line gap for non-indexed tables
+  const gaps: number[] = [];
+  for (let i = 1; i < rawVisualRows.length; i++) {
+    if (rawVisualRows[i].page === rawVisualRows[i - 1].page) {
+      const dy = rawVisualRows[i].y - rawVisualRows[i - 1].y;
+      if (dy > 2 && dy < 80) gaps.push(dy);
+    }
+  }
+  gaps.sort((a, b) => a - b);
+  const medianGap = gaps.length > 0 ? gaps[Math.floor(gaps.length / 2)] : 14;
+
+  // Merge multi-line wrapped rows into logical records
+  const logicalRows: string[][] = [];
+  let prevVisual: { page: number; y: number } | null = null;
+
+  for (const vr of rawVisualRows) {
+    const filledCols = vr.cells.filter(Boolean).length;
+    const isNewRow = (() => {
+      if (logicalRows.length === 0) return true;
+      if (hasIndexCol) {
+        return /^\d{1,4}$/.test(vr.cells[0].trim());
+      }
+      const hasCourse = courseColIdx >= 0 && vr.cells[courseColIdx].trim().length > 0;
+      const hasTime = timeColIdx >= 0 && vr.cells[timeColIdx].trim().length > 0;
+      const bigGap =
+        prevVisual !== null &&
+        prevVisual.page === vr.page &&
+        vr.y - prevVisual.y > medianGap * 1.45;
+      return (hasCourse && (hasTime || filledCols >= 3)) || (bigGap && filledCols >= 2);
+    })();
+
+    if (isNewRow) {
+      logicalRows.push([...vr.cells]);
+    } else {
+      const cur = logicalRows[logicalRows.length - 1];
+      for (let c = 0; c < colCount; c++) {
+        if (vr.cells[c]) {
+          cur[c] = joinCellContinuation(cur[c], vr.cells[c]);
+        }
+      }
+    }
+    prevVisual = { page: vr.page, y: vr.y };
+  }
+
+  if (logicalRows.length < 2) return null;
+
+  const allMatrixRows = [headers, ...logicalRows];
+  const grid: TableCellNode[][] = allMatrixRows.map((row, rIdx) =>
+    row.map((val, cIdx) => ({
+      text: normalizeCellMultilineText(val),
+      row: rIdx,
+      col: cIdx,
+      rowSpan: 1,
+      colSpan: 1,
+      covered: false,
+    })),
+  );
+
+  return {
+    name: 'PDF 表格还原',
+    rows: grid,
+  };
+}
+
+/**
+ * 将结构化表格矩阵转为按行对齐的 TSV 文本（便于本地规则解析器复用，展开纵向合并的关键列）
+ */
+export function structuredSheetToTsvText(sheet: StructuredTableSheet): string {
+  const { rows } = sheet;
+  if (rows.length === 0) return '';
+  const colCount = rows[0].length;
+  const activeVerticalText = Array.from({ length: colCount }, () => '');
+  const activeVerticalUntil = Array.from({ length: colCount }, () => -1);
+
+  const outLines: string[] = [];
+  for (let r = 0; r < rows.length; r++) {
+    const cols: string[] = [];
+    let hasAny = false;
+    for (let c = 0; c < colCount; c++) {
+      const cell = rows[r]?.[c];
+      let val = '';
+      if (cell && !cell.covered) {
+        val = cell.text.replace(/\n+/g, ' ').trim();
+        if (cell.rowSpan > 1 && val) {
+          activeVerticalText[c] = val;
+          activeVerticalUntil[c] = r + cell.rowSpan - 1;
+        }
+      } else if (cell?.covered && r <= activeVerticalUntil[c]) {
+        val = activeVerticalText[c];
+      }
+      if (val) hasAny = true;
+      cols.push(val);
+    }
+    if (hasAny) outLines.push(cols.join('\t'));
+  }
+  return outLines.join('\n');
 }

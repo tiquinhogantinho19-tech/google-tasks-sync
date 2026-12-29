@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   buildCellMatrixFromExcel,
   formatStructuredTablesForAi,
+  reconstructGenericPdfTable,
+  structuredSheetToTsvText,
 } from '../src/utils/tableStructure.ts';
 import {
   computeTimetableTilePlan,
@@ -11,6 +13,12 @@ import {
   formatImageByteSize,
   isUltraTallImage,
 } from '../src/utils/imageVision.ts';
+import {
+  createDefaultAiConfig,
+  hasGlmOcrReady,
+  resolveGlmOcrCredentials,
+} from '../src/services/aiConfigStore.ts';
+import { parseGlmOcrStructuredOutput } from '../src/services/glmOcrService.ts';
 
 test('稀疏周课表 Excel 完整展开合并单元格并保留同格换行与星期节次坐标，绝不串列', () => {
   const rawRows = [
@@ -121,4 +129,89 @@ test('超级长截屏（如 1080×14400 分享课表）按单屏安全尺寸自�
   // 150×2000 压缩糊长图应立刻触发画质预警，1080×14400 清晰原图不报警
   assert.match(detectImageQualityWarning(150, 2000, 69813) || '', /宽度仅 150px/);
   assert.equal(detectImageQualityWarning(1080, 14400, 2_400_000), null);
+});
+
+test('通用 PDF 考试表格列坐标重建：自动缝合折行表头（教师名+称）、合并多行记录并修正时间空格', () => {
+  const spans = [
+    // 第 1 行表头
+    { page: 1, x: 20, y: 80, w: 24, text: '序号' },
+    { page: 1, x: 70, y: 80, w: 60, text: '课程名称' },
+    { page: 1, x: 200, y: 80, w: 50, text: '教学班组成' },
+    { page: 1, x: 310, y: 80, w: 38, text: '教师名' },
+    { page: 1, x: 400, y: 80, w: 60, text: '专业组成' },
+    { page: 1, x: 520, y: 80, w: 60, text: '考试时间' },
+    // 表头第 2 行折行碎片（"称"）
+    { page: 1, x: 318, y: 92, w: 12, text: '称' },
+    // 记录 1（跨两行折行）
+    { page: 1, x: 22, y: 120, w: 10, text: '1' },
+    { page: 1, x: 70, y: 120, w: 96, text: '高等数学（基础模块）' },
+    { page: 1, x: 200, y: 120, w: 60, text: '26级软工1班' },
+    { page: 1, x: 312, y: 120, w: 30, text: '张老师' },
+    { page: 1, x: 400, y: 120, w: 60, text: '软件工程' },
+    { page: 1, x: 520, y: 120, w: 95, text: '1月11日8: 20-10: 00' },
+    { page: 1, x: 200, y: 134, w: 60, text: '26级软工2班' },
+    // 记录 2
+    { page: 1, x: 22, y: 160, w: 10, text: '2' },
+    { page: 1, x: 70, y: 160, w: 80, text: '大学英语（一）' },
+    { page: 1, x: 200, y: 160, w: 60, text: '26级全体' },
+    { page: 1, x: 312, y: 160, w: 30, text: '李老师' },
+    { page: 1, x: 400, y: 160, w: 60, text: '全校公共' },
+    { page: 1, x: 520, y: 160, w: 95, text: '1月12日14: 00-16: 00' },
+  ];
+
+  const sheet = reconstructGenericPdfTable(spans, [842]);
+  assert.ok(sheet);
+  assert.equal(sheet.rows.length, 3); // 1 header + 2 logical records
+  assert.equal(sheet.rows[0][3].text, '教师名称');
+  assert.equal(sheet.rows[1][1].text, '高等数学（基础模块）');
+  assert.match(sheet.rows[1][2].text, /26级软工1班[\s\S]*26级软工2班/);
+  assert.equal(sheet.rows[1][5].text, '1月11日8:20-10:00');
+  assert.equal(sheet.rows[2][5].text, '1月12日14:00-16:00');
+
+  const tsv = structuredSheetToTsvText(sheet);
+  assert.match(tsv, /教师名称/);
+  assert.match(tsv, /1月11日8:20-10:00/);
+});
+
+test('GLM-OCR 输出解析（HTML 合并表格与 Markdown 管道表）及智谱 Key 自动复用逻辑', () => {
+  const glmHtml = `## 2026-2027 期末考试安排
+<table>
+  <tr><th>序号</th><th>课程名称</th><th>考试时间</th><th>考场</th></tr>
+  <tr><td>1</td><td>高等数学</td><td rowspan="2">2027-01-11 08:20-10:00</td><td>教1-101</td></tr>
+  <tr><td>2</td><td>线性代数</td><td>教1-202</td></tr>
+</table>`;
+
+  const parsed = parseGlmOcrStructuredOutput(glmHtml, 2);
+  assert.equal(parsed.tables.length, 1);
+  assert.equal(parsed.tables[0].rows.length, 3);
+  assert.equal(parsed.tables[0].rows[1][2].rowSpan, 2);
+  assert.match(parsed.aiStructuredText, /高等数学/);
+  assert.match(parsed.aiStructuredText, /\(跨2行\)/);
+  // TSV 自动展开纵向合并的考试时间列，让本地规则也能识别第 2 行的时间
+  const tsvLines = parsed.plainText.split('\n');
+  assert.match(tsvLines[2], /线性代数\t2027-01-11 08:20-10:00\t教1-202/);
+
+  // 智谱主服务商开启 GLM-OCR 且独立 Key 留空时，自动复用主 Key
+  const zhipuCfg = {
+    ...createDefaultAiConfig(),
+    providerId: 'zhipu',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    apiKey: 'zhipu-main-key',
+    ocrEnabled: true,
+    ocrApiKey: '',
+  };
+  assert.equal(hasGlmOcrReady(zhipuCfg), true);
+  assert.equal(resolveGlmOcrCredentials(zhipuCfg).apiKey, 'zhipu-main-key');
+
+  // DeepSeek 主服务商开启 GLM-OCR 但未填智谱 Key 时，不误用 DeepSeek Key
+  const dsCfg = {
+    ...createDefaultAiConfig(),
+    providerId: 'deepseek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiKey: 'deepseek-key',
+    ocrEnabled: true,
+    ocrApiKey: '',
+  };
+  assert.equal(hasGlmOcrReady(dsCfg), false);
+  assert.equal(hasGlmOcrReady({ ...dsCfg, ocrApiKey: 'zhipu-ocr-key' }), true);
 });
