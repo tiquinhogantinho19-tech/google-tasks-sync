@@ -8,6 +8,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -22,7 +23,9 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
+import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -447,6 +450,23 @@ public class PortalBrowserActivity extends AppCompatActivity {
                 }
                 if (hintTv != null) {
                     hintTv.setText("该链接尝试跳转原 App，若无法登录可返回用原图导课");
+                }
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request != null && request.isForMainFrame() && hintTv != null) {
+                    hintTv.setText("页面无法访问：若在校外请返回改选 WebVPN 或统一身份认证");
+                }
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                // Keep strict TLS verification — never bypass invalid/expired certificates.
+                handler.cancel();
+                if (hintTv != null) {
+                    hintTv.setText("该网站安全证书异常，请返回切换其他入口或改用截图导入");
                 }
             }
 

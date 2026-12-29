@@ -27,7 +27,7 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
   const [composing, setComposing] = useState(false);
   const [schools, setSchools] = useState<School[] | undefined>(index);
   const [failed, setFailed] = useState(false);
-  const [entrance, setEntrance] = useState<SchoolEntrance>('home');
+  const [entrance, setEntrance] = useState<SchoolEntrance | null>(null);
   const [active, setActive] = useState(-1);
   const [dismissed, setDismissed] = useState(false);
   const [attempted, setAttempted] = useState(false);
@@ -58,7 +58,11 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
   const loading = discovery.status === 'loading';
   const incomplete = discovery.status === 'incomplete';
   const destinations = match ? entrances.map(key => ({ key, dest: schoolDestination(match, key, discovery.links) })) : [];
-  const selected = destinations.find(row => row.key === entrance && row.dest) ?? destinations[0];
+  const preferredOrder: SchoolEntrance[] = ['academic', 'vpn', 'identity', 'home'];
+  const defaultSelected = preferredOrder
+    .map(key => destinations.find(row => row.key === key && row.dest))
+    .find((row): row is NonNullable<typeof row> => Boolean(row)) ?? destinations[0];
+  const selected = (entrance ? destinations.find(row => row.key === entrance && row.dest) : null) ?? defaultSelected;
   const target = selected?.dest;
   const missing = destinations.some(row => !row.dest);
   const note = discovery.message ?? (missing
@@ -71,7 +75,7 @@ export function SchoolPortalPicker({ value, onChange, onOpen, onImportFile, embe
     setActive(-1);
     setDismissed(false);
     setAttempted(false);
-    setEntrance('home');
+    setEntrance(null);
     onChange(next);
   }
 

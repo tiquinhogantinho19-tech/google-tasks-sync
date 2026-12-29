@@ -12,6 +12,16 @@ type Lookup = {
 // Short-lived public links only. Do not persist queries, documents or school selections.
 const recent = new Map<string, { links: SchoolLinks; expires: number }>();
 
+function keepOnlyMissing(school: School, links: SchoolLinks): SchoolLinks {
+  const presets = school.shortcuts;
+  if (!presets) return links;
+  const filtered: SchoolLinks = {};
+  if (links.academic && !presets.academic) filtered.academic = links.academic;
+  if (links.identity && !presets.identity) filtered.identity = links.identity;
+  if (links.vpn && !presets.vpn) filtered.vpn = links.vpn;
+  return filtered;
+}
+
 export function useSchoolLinks(school: School | null) {
   const [lookup, setLookup] = useState<Lookup>();
   const [retry, setRetry] = useState(0);
@@ -21,15 +31,20 @@ export function useSchoolLinks(school: School | null) {
       setLookup(undefined);
       return;
     }
+    // Skip runtime homepage scraping when all three portals are already verified built-in presets.
+    if (school.shortcuts?.academic && school.shortcuts?.identity && school.shortcuts?.vpn) {
+      setLookup({ school, links: {}, status: 'done' });
+      return;
+    }
     const cached = recent.get(school.host);
     if (cached && cached.expires > Date.now()) {
-      setLookup({ school, links: cached.links, status: 'done' });
+      setLookup({ school, links: keepOnlyMissing(school, cached.links), status: 'done' });
       return;
     }
     const controller = new AbortController();
     const { signal } = controller;
     const update = (links: SchoolLinks, status: Lookup['status']) => {
-      if (!signal.aborted) setLookup({ school, links, status });
+      if (!signal.aborted) setLookup({ school, links: keepOnlyMissing(school, links), status });
     };
     update({}, 'loading');
     const timer = window.setTimeout(async () => {

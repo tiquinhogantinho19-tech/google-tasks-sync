@@ -135,6 +135,29 @@ test('识别官网原有域名、图片和 GBK 内容，保留内置兜底并优
   assert.equal(schoolDestination(preset, 'vpn', links), null);
 });
 
+test('拒绝指南文章、校外访问提示页与信息中心公告页被误判为直达登录入口', async () => {
+  const seen = [];
+  const pages = {
+    [home]: `
+      <a href="https://nic.example.edu.cn/18/5d/c4905a137309/page.htm">VPN登录</a>
+      <a href="https://deny.example.edu.cn/info/1022/1234.htm">校外访问</a>
+      <a href="https://jwc.example.edu.cn/">教务管理系统</a>
+      <a href="https://jw.example.edu.cn/main.htm">纪委监察网</a>`,
+    'https://jwc.example.edu.cn/': `
+      <a href="https://jwglxt.example.edu.cn/jwglxt/">本科教务管理系统</a>`,
+  };
+  const result = await discoverSchoolLinks(school, signal(), fixture(pages, seen));
+  assert.equal(result.links.vpn, undefined);
+  assert.equal(result.links.academic, 'https://jwglxt.example.edu.cn/jwglxt/');
+  const withSubpath = { ...school, shortcuts: { academic: 'jwxt.example.edu.cn/jwglxt/', identity: 'cas.example.edu.cn/cas/login' } };
+  assert.equal(schoolDestination(withSubpath, 'academic')?.url, 'https://jwxt.example.edu.cn/jwglxt/');
+  assert.equal(schoolDestination(withSubpath, 'academic')?.host, 'jwxt.example.edu.cn');
+  assert.equal(schoolDestination(withSubpath, 'identity')?.url, 'https://cas.example.edu.cn/cas/login');
+  for (const bad of ['jwxt.example.edu.cn/../secret', 'jwxt.example.edu.cn//bad', 'jwxt.example.edu.cn/a;jsessionid=1', 'jwxt.example.edu.cn/%2e%2e/x']) {
+    assert.equal(schoolDestination({ ...school, shortcuts: { academic: bad } }, 'academic'), null, bad);
+  }
+});
+
 test('保存的官网网页使用外站基准地址时，仅保留明确指向本校的链接', () => {
   const links = linksFromSavedHomepage(school, `
     <base href="https://outside.test/">

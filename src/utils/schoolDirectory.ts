@@ -108,13 +108,25 @@ export function resolveSchoolLink(school: School, raw: string, base: string): UR
   }
 }
 
+export function parsePresetShortcut(entry: string | undefined, domain: string): { host: string; pathname: string } | null {
+  if (!entry || entry.length > 320 || entry.includes('://') || entry.includes('@') || /[?#\\;\s%]/.test(entry)) {
+    return null;
+  }
+  const slash = entry.indexOf('/');
+  const host = slash === -1 ? entry : entry.slice(0, slash);
+  const pathname = slash === -1 ? '/' : entry.slice(slash);
+  if (!isHost(host) || (host !== domain && !host.endsWith('.' + domain))) return null;
+  if (!/^\/[a-zA-Z0-9._/~-]{0,120}$/.test(pathname) || pathname.includes('..') || pathname.includes('//')) return null;
+  return { host, pathname };
+}
+
 export function schoolDestination(school: School, entrance: SchoolEntrance, links: SchoolLinks = {}) {
   const home = 'https://' + school.host + '/';
   if (entrance === 'home') return { url: home, host: school.host, source: 'home' as const };
   const found = links[entrance];
   const url = found && resolveSchoolLink(school, found, home);
   if (url) return { url: url.href, host: url.host, source: 'official' as const };
-  const host = school.shortcuts?.[entrance];
-  if (!host || !isHost(host) || (host !== school.domain && !host.endsWith('.' + school.domain))) return null;
-  return { url: 'https://' + host + '/', host, source: 'preset' as const };
+  const parsed = parsePresetShortcut(school.shortcuts?.[entrance], school.domain);
+  if (!parsed) return null;
+  return { url: 'https://' + parsed.host + parsed.pathname, host: parsed.host, source: 'preset' as const };
 }

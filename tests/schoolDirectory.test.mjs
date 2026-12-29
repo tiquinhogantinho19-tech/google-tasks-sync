@@ -76,25 +76,45 @@ test('离线目录可按校名检索，域名唯一，所有维护的快捷入�
   for (const [domain, entries] of Object.entries(shortcuts)) {
     const school = byDomain.get(domain);
     assert.ok(school, domain);
-    for (const [key, host] of Object.entries(entries)) {
+    for (const [key, entry] of Object.entries(entries)) {
       if (key === 'aliases') continue;
       assert.ok(Object.hasOwn(schoolEntrances, key));
-      assert.equal(schoolDestination(school, key).url, 'https://' + host + '/');
+      const expected = entry.includes('/') ? 'https://' + entry : 'https://' + entry + '/';
+      assert.equal(schoolDestination(school, key)?.url, expected, `${domain} ${key}`);
+      const host = entry.split('/')[0];
+      assert.doesNotMatch(host, /^(?:deny|nic|xxzx|wlc|netcenter|jwc|jjw|jiwei|news|network)\./i, `${domain} ${key}: ${entry}`);
+      assert.doesNotMatch(entry, /\/(?:info\/\d+|c\d+a\d+\/page\.htm|news-show-)/i, `${domain} ${key}: ${entry}`);
+      if (key === 'vpn') {
+        assert.doesNotMatch(host, /^(?:authserver|cas|portal|ehall)\./i, `${domain} vpn role mismatch: ${entry}`);
+      }
     }
   }
 
-  // Verify broad nationwide coverage for academic portals and WebVPNs
+  // Verify broad nationwide strict-HTTPS verified coverage
   const withAcademic = Object.values(shortcuts).filter(e => Boolean(e.academic)).length;
+  const withIdentity = Object.values(shortcuts).filter(e => Boolean(e.identity)).length;
   const withVpn = Object.values(shortcuts).filter(e => Boolean(e.vpn)).length;
-  assert.ok(withAcademic >= 1400, `academic count too low: ${withAcademic}`);
-  assert.ok(withVpn >= 1300, `vpn count too low: ${withVpn}`);
+  assert.ok(withAcademic >= 800, `academic count too low: ${withAcademic}`);
+  assert.ok(withIdentity >= 1200, `identity count too low: ${withIdentity}`);
+  assert.ok(withVpn >= 800, `vpn count too low: ${withVpn}`);
 
-  // Verify migrated domain (东华理工大学 ecit -> ecut) works by full name, short alias, and legacy acronym
+  // Verify migrated domain (东华理工大学 ecit -> ecut) works cleanly without 纪委/说明页 pollution
   const ecut = findSchools(directory, '东华理工大学').match;
   assert.ok(ecut);
   assert.equal(ecut.domain, 'ecut.edu.cn');
   assert.equal(findSchools(directory, '东华理工').match, ecut);
   assert.equal(findSchools(directory, 'ecit').match, ecut);
-  assert.equal(schoolDestination(ecut, 'academic')?.host, 'jw.ecut.edu.cn');
+  assert.equal(schoolDestination(ecut, 'academic'), null);
+  assert.equal(schoolDestination(ecut, 'identity')?.host, 'ehall.ecut.edu.cn');
   assert.equal(schoolDestination(ecut, 'vpn')?.host, 'webvpn.ecut.edu.cn');
+
+  // Verify 江西理工大学 replaced deny.jxust.edu.cn with live aTrust gateway jvpn.jxust.edu.cn
+  const jxust = findSchools(directory, '江西理工大学').match;
+  assert.ok(jxust);
+  assert.equal(schoolDestination(jxust, 'vpn')?.url, 'https://jvpn.jxust.edu.cn/');
+
+  // Verify subpath-rescued portals open directly at their login path
+  const njau = findSchools(directory, '南京农业大学').match;
+  assert.ok(njau);
+  assert.equal(schoolDestination(njau, 'identity')?.url, 'https://authserver.njau.edu.cn/authserver/login');
 });
