@@ -273,29 +273,34 @@ export function computeTimetableTilePlan(width: number, height: number): TileCro
 
 function exportSafeCanvasDataUrl(canvas: HTMLCanvasElement): string | null {
   if (canvas.width <= 0 || canvas.height <= 0) return null;
-  let pngUrl = '';
   try {
-    pngUrl = canvas.toDataURL('image/png');
-  } catch {
-    pngUrl = '';
-  }
-
-  const validPng = pngUrl.startsWith('data:image/png;base64,') && pngUrl.length > 256;
-  if (validPng && estimateDataUrlBytes(pngUrl) <= MAX_PNG_SLICE_BYTES) {
-    return pngUrl;
-  }
-
-  // If PNG is huge (>2.6MB) or failed to serialize, encode at 100% pixel resolution JPEG 0.96
-  try {
-    const jpgUrl = canvas.toDataURL('image/jpeg', 0.96);
-    if (jpgUrl.startsWith('data:image/jpeg;base64,') && jpgUrl.length > 256) {
-      return jpgUrl;
+    let pngUrl = '';
+    try {
+      pngUrl = canvas.toDataURL('image/png');
+    } catch {
+      pngUrl = '';
     }
-  } catch {
-    // ignore
-  }
 
-  return validPng ? pngUrl : null;
+    const validPng = pngUrl.startsWith('data:image/png;base64,') && pngUrl.length > 256;
+    if (validPng && estimateDataUrlBytes(pngUrl) <= MAX_PNG_SLICE_BYTES) {
+      return pngUrl;
+    }
+
+    // If PNG is huge (>2.6MB) or failed to serialize, encode at 100% pixel resolution JPEG 0.96
+    try {
+      const jpgUrl = canvas.toDataURL('image/jpeg', 0.96);
+      if (jpgUrl.startsWith('data:image/jpeg;base64,') && jpgUrl.length > 256) {
+        return jpgUrl;
+      }
+    } catch {
+      // ignore
+    }
+
+    return validPng ? pngUrl : null;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 /**
@@ -573,22 +578,27 @@ export async function compactImageDataUrlForRelay(
     if (natW <= 0 || natH <= 0) return dataUrl;
     const scale = Math.min(1, maxDim / Math.max(natW, natH));
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(natW * scale));
-    canvas.height = Math.max(1, Math.round(natH * scale));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return dataUrl;
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    try {
+      canvas.width = Math.max(1, Math.round(natW * scale));
+      canvas.height = Math.max(1, Math.round(natH * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return dataUrl;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-    for (const q of [0.9, 0.82, 0.74]) {
-      const jpg = canvas.toDataURL('image/jpeg', q);
-      if (jpg.startsWith('data:image/jpeg;base64,') && estimateDataUrlBytes(jpg) <= maxBytes) {
-        return jpg;
+      for (const q of [0.9, 0.82, 0.74]) {
+        const jpg = canvas.toDataURL('image/jpeg', q);
+        if (jpg.startsWith('data:image/jpeg;base64,') && estimateDataUrlBytes(jpg) <= maxBytes) {
+          return jpg;
+        }
       }
+      const fallback = canvas.toDataURL('image/jpeg', 0.7);
+      return fallback.startsWith('data:image/jpeg;base64,') ? fallback : dataUrl;
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
     }
-    const fallback = canvas.toDataURL('image/jpeg', 0.7);
-    return fallback.startsWith('data:image/jpeg;base64,') ? fallback : dataUrl;
   } catch {
     return dataUrl;
   }

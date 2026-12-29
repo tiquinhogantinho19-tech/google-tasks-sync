@@ -4,6 +4,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Download,
   FileSpreadsheet,
   Minus,
   MoreVertical,
@@ -22,6 +23,7 @@ import {
 } from '../types';
 import type { CourseInput } from '../hooks/useTasksApp';
 import { getTodayYMD } from '../utils/date';
+import { useCurrentDate } from '../hooks/useCurrentDate';
 import {
   DEFAULT_PERIODS,
   SCHEDULE_PRESETS,
@@ -52,6 +54,7 @@ interface TimetableViewProps {
   onOpenImport: () => void;
   onOpenSmartQuery: () => void;
   onOpenDedupe: () => void;
+  onExportIcs: () => void;
 }
 
 type CourseGroup = { courses: CourseItem[]; startPeriod: number; endPeriod: number };
@@ -124,8 +127,9 @@ export function TimetableView({
   onOpenImport,
   onOpenSmartQuery,
   onOpenDedupe,
+  onExportIcs,
 }: TimetableViewProps) {
-  const todayYmd = getTodayYMD();
+  const todayYmd = useCurrentDate();
   const realCurrentWeek = Math.max(
     1,
     Math.min(settings.totalWeeks, getSemesterWeekForDate(todayYmd, settings)),
@@ -209,6 +213,66 @@ export function TimetableView({
 
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const swipeStartRef = useRef<{ x: number; y: number; scrollLeft: number } | null>(null);
+
+  const handleSwipeStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    swipeStartRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      scrollLeft: e.currentTarget.scrollLeft,
+    };
+  };
+
+  const handleDaySwipeEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+    if (dx < 0) {
+      if (mobileDay < 7) {
+        playSoftSwitchTick();
+        setMobileDay((d) => d + 1);
+      } else if (viewWeek < settings.totalWeeks) {
+        playSoftSwitchTick();
+        setViewWeek((w) => w + 1);
+        setMobileDay(1);
+      }
+    } else if (mobileDay > 1) {
+      playSoftSwitchTick();
+      setMobileDay((d) => d - 1);
+    } else if (viewWeek > 1) {
+      playSoftSwitchTick();
+      setViewWeek((w) => w - 1);
+      setMobileDay(7);
+    }
+  };
+
+  const handleWeekSwipeEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start || e.changedTouches.length !== 1) return;
+    // Ignore horizontal pan if the wide grid itself scrolled horizontally
+    if (Math.abs(e.currentTarget.scrollLeft - start.scrollLeft) > 8) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.7) return;
+    if (dx < 0 && viewWeek < settings.totalWeeks) {
+      playSoftSwitchTick();
+      setViewWeek((w) => w + 1);
+    } else if (dx > 0 && viewWeek > 1) {
+      playSoftSwitchTick();
+      setViewWeek((w) => w - 1);
+    }
+  };
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -399,6 +463,18 @@ export function TimetableView({
                   <FileSpreadsheet size={15} />
                   <span className="g-menu-text">学院总课表</span>
                 </button>
+                <button
+                  type="button"
+                  className="g-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onExportIcs();
+                  }}
+                >
+                  <Download size={15} />
+                  <span className="g-menu-text">导出到系统日历 (.ics)</span>
+                </button>
                 {duplicateGroups.length > 0 && (
                   <button
                     type="button"
@@ -514,7 +590,11 @@ export function TimetableView({
       )}
 
       {mobileViewMode === 'day' && (
-        <div className="tt-mobile-list">
+        <div
+          className="tt-mobile-list"
+          onTouchStart={handleSwipeStart}
+          onTouchEnd={handleDaySwipeEnd}
+        >
           <div className="tt-selected-date">
             {Number(weekDates[mobileDay - 1].slice(5, 7))}月{Number(weekDates[mobileDay - 1].slice(8))}日
             {' · '}{WEEKDAY_NAMES_MON[mobileDay - 1]}
@@ -534,7 +614,11 @@ export function TimetableView({
       )}
 
       {/* Desktop & Mobile Full-Week Grid */}
-      <div className={`tt-grid-scroll ${mobileViewMode === 'day' ? 'hide-on-mobile' : ''}`}>
+      <div
+        className={`tt-grid-scroll ${mobileViewMode === 'day' ? 'hide-on-mobile' : ''}`}
+        onTouchStart={handleSwipeStart}
+        onTouchEnd={handleWeekSwipeEnd}
+      >
         <div className="tt-grid-head">
           <div className="tt-time-col-head">
             <span className="tt-head-desktop-label">节次/时间</span>
@@ -710,6 +794,7 @@ export function TimetableView({
       {courseModal.open && (
         <CourseEditModal
           editing={courseModal.editing}
+          existingCourses={courses}
           viewWeek={viewWeek}
           periods={visiblePeriods}
           defaultDay={courseModal.defaultDay || 1}

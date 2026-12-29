@@ -1,10 +1,18 @@
 // Lightweight PWA Service Worker: network-first for navigation, stale-while-revalidate for static assets.
 // Compatible with both root domains (Cloudflare Pages) and subpaths (GitHub Pages /<repo>/).
 // Never intercepts Supabase API or WebSocket traffic.
-const CACHE_NAME = 'google-tasks-sync-v3';
+const CACHE_NAME = 'google-tasks-sync-__APP_VERSION__';
+const MAX_CACHE_ENTRIES = 80;
 
 function scopeUrl(rel) {
   return new URL(rel, self.registration.scope).href;
+}
+
+async function trimCache(cache) {
+  const keys = await cache.keys();
+  if (keys.length <= MAX_CACHE_ENTRIES) return;
+  const overflow = keys.length - MAX_CACHE_ENTRIES;
+  await Promise.allSettled(keys.slice(0, overflow).map((k) => cache.delete(k)));
 }
 
 self.addEventListener('install', (event) => {
@@ -63,7 +71,12 @@ self.addEventListener('fetch', (event) => {
       const networkFetch = fetch(req).then((res) => {
         if (res && res.status === 200 && res.type === 'basic') {
           const clone = res.clone();
-          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)));
+          event.waitUntil(
+            caches.open(CACHE_NAME).then(async (cache) => {
+              await cache.put(req, clone);
+              await trimCache(cache);
+            }),
+          );
         }
         return res;
       });

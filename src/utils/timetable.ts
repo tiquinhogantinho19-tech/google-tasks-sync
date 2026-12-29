@@ -487,6 +487,42 @@ export function formatCourseSlotLabel(course: CourseItem): string {
   return `${wd} ${period}`;
 }
 
+export interface CourseTimeConflict {
+  course: CourseItem;
+  overlapWeeks: number[];
+}
+
+/**
+ * Checks if a candidate course overlaps with any existing course on the same weekday,
+ * overlapping period range, and at least one shared active week.
+ */
+export function findCourseTimeConflicts(
+  candidate: Pick<CourseItem, 'dayOfWeek' | 'startPeriod' | 'endPeriod' | 'startWeek' | 'endWeek' | 'weekType' | 'weeks'>,
+  existingCourses: CourseItem[],
+  excludeCourseId?: string,
+): CourseTimeConflict[] {
+  const candStart = Math.min(candidate.startPeriod, candidate.endPeriod);
+  const candEnd = Math.max(candidate.startPeriod, candidate.endPeriod);
+  const candWeeks = new Set(getCourseActiveWeeks(candidate));
+  if (candWeeks.size === 0) return [];
+
+  const conflicts: CourseTimeConflict[] = [];
+  for (const existing of existingCourses) {
+    if (excludeCourseId && existing.id === excludeCourseId) continue;
+    if (existing.dayOfWeek !== candidate.dayOfWeek) continue;
+    const exStart = Math.min(existing.startPeriod, existing.endPeriod);
+    const exEnd = Math.max(existing.startPeriod, existing.endPeriod);
+    if (candEnd < exStart || candStart > exEnd) continue;
+
+    const exWeeks = getCourseActiveWeeks(existing);
+    const overlapWeeks = exWeeks.filter((w) => candWeeks.has(w));
+    if (overlapWeeks.length > 0) {
+      conflicts.push({ course: existing, overlapWeeks });
+    }
+  }
+  return conflicts;
+}
+
 export function pickCourseColor(name: string, fallbackIndex = 0): string {
   let hash = 0;
   for (let i = 0; i < name.length; i++) {

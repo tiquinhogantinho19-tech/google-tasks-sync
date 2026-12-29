@@ -132,6 +132,8 @@ export interface AiConfig {
   ocrApiKey?: string;
   /** 可选：自定义 GLM-OCR layout_parsing 接口地址 */
   ocrEndpoint?: string;
+  /** 可选：是否将 API 密钥同步至云端账号（默认 true；关闭时密钥仅存本机） */
+  syncKeysToCloud?: boolean;
 }
 
 export interface AiPlanStep {

@@ -19,7 +19,12 @@ import {
   isTaskActiveOnDate,
   isTimeWindowTask,
 } from '../utils/date';
-import { getCoursesForDateSorted, type ResolvedCourseSession } from '../utils/timetable';
+import {
+  formatCourseWeeksLabel,
+  getCoursesForDateSorted,
+  getCourseTimeRange,
+} from '../utils/timetable';
+import { useMinuteTick } from '../hooks/useMinuteTick';
 import { CourseLine } from './CourseLine';
 import { TaskFilters } from './TaskFilters';
 import { UpcomingAgenda, type AgendaDay } from './UpcomingAgenda';
@@ -38,8 +43,6 @@ interface TaskListViewProps {
   selectedTaskId: string | null;
   searchQuery: string;
   sortMode: SortMode;
-  remainingCourses: ResolvedCourseSession[];
-  minuteTick?: number;
   onChangeSortMode: (mode: SortMode) => void;
   onSelectTask: (id: string) => void;
   onQuickAdd: (date: string | null, tag: string) => void;
@@ -64,8 +67,6 @@ export function TaskListView({
   selectedTaskId,
   searchQuery,
   sortMode,
-  remainingCourses,
-  minuteTick = 0,
   onChangeSortMode,
   onSelectTask,
   onQuickAdd,
@@ -94,6 +95,11 @@ export function TaskListView({
     return map;
   }, [subtasks]);
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const isTodayView =
+    !normalizedQuery && activeView.kind === 'smart' && activeView.id === 'today';
+  const minuteTick = useMinuteTick(isTodayView);
+
   const currentList = activeView.kind === 'list' ? listMap.get(activeView.id) || null : null;
   const { today, tomorrow, nextWeekEnd } = useMemo(() => {
     const t = getTodayYMD();
@@ -104,8 +110,25 @@ export function TaskListView({
     };
   }, [minuteTick]);
 
-  // Filter tasks by search query OR active view
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const remainingCourses = useMemo(() => {
+    if (!isTodayView) return [];
+    const now = new Date();
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    return getCoursesForDateSorted(today, courses, timetableSettings).filter(
+      (session) => session.endMinutes > nowMinutes,
+    );
+  }, [isTodayView, today, courses, timetableSettings, minuteTick]);
+
+  const matchedCourses = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return courses
+      .filter((c) => {
+        const hay = `${c.name} ${c.location} ${c.teacher} ${c.notes} ${formatCourseWeeksLabel(c)}`.toLowerCase();
+        return hay.includes(normalizedQuery);
+      })
+      .sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.startPeriod - b.startPeriod)
+      .slice(0, 12);
+  }, [courses, normalizedQuery]);
 
   const viewTasks = useMemo(() => {
     if (normalizedQuery) {
@@ -139,9 +162,6 @@ export function TaskListView({
     if (!selectedTag) return viewTasks;
     return viewTasks.filter((t) => (t.tags || []).includes(selectedTag));
   }, [viewTasks, selectedTag]);
-
-  const isTodayView =
-    !normalizedQuery && activeView.kind === 'smart' && activeView.id === 'today';
 
   // Future 7-day unified preview (Tasks + Courses grouped cleanly by day)
   const upcomingWeekDays = useMemo(() => {
@@ -341,7 +361,7 @@ export function TaskListView({
           {currentList && !normalizedQuery && <span className="list-dot" style={{ background: currentList.color }} />}
           <h1>{name}</h1>
           {isTodayView && <time dateTime={today}>{formatHeaderToday()}</time>}
-          {!!normalizedQuery && <span>{filteredTasks.length} 项</span>}
+          {!!normalizedQuery && <span>{filteredTasks.length + matchedCourses.length} 项</span>}
         </div>
         <div className="view-actions">
           {currentList && !normalizedQuery && onEditCurrentList && (
@@ -371,6 +391,22 @@ export function TaskListView({
       <div className="task-scroll">
         <div className={upcomingWeekDays.length ? 'task-container with-agenda' : 'task-container'}>
           <div className="day-content">
+            {matchedCourses.length > 0 && (
+              <section className="today-courses" aria-label="匹配的课程">
+                <div className="section-heading"><h2>课程 ({matchedCourses.length})</h2></div>
+                {matchedCourses.map((course) => {
+                  const range = getCourseTimeRange(course, timetableSettings);
+                  return (
+                    <CourseLine
+                      key={course.id}
+                      session={{ course, startTime: range.start, endTime: range.end }}
+                      showPeriod
+                      onOpen={() => onPreviewCourse(course)}
+                    />
+                  );
+                })}
+              </section>
+            )}
             {showCourses && (
               <section className="today-courses" aria-label="今日课程">
                 <div className="section-heading"><h2>课程</h2></div>
@@ -381,12 +417,12 @@ export function TaskListView({
               </section>
             )}
             {!activeTasks.length && (
-              showCourses || upcomingWeekDays.length > 0 || completedTasks.length > 0 ? (
-                <p className="quiet-empty">{selectedTag ? '没有匹配的待办' : '暂无待办'}</p>
+              showCourses || matchedCourses.length > 0 || upcomingWeekDays.length > 0 || completedTasks.length > 0 ? (
+                matchedCourses.length > 0 ? null : <p className="quiet-empty">{selectedTag ? '没有匹配的待办' : '暂无待办'}</p>
               ) : (
                 <div className="empty-state">
                   <div className="empty-icon">{normalizedQuery ? <Search size={24} /> : <CheckCircle2 size={26} />}</div>
-                  <h2 className="empty-title">{normalizedQuery || selectedTag ? '没有匹配的任务' : '暂无待办'}</h2>
+                  <h2 className="empty-title">{normalizedQuery || selectedTag ? '没有匹配的内容' : '暂无待办'}</h2>
                 </div>
               )
             )}

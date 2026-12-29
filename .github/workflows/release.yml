@@ -49,8 +49,10 @@ jobs:
       - run: npm ci
       - name: Test school directory, portal and sync settings
         run: node --experimental-strip-types --test tests/*.test.mjs
-      - name: Type-check and build
-        run: npm run build
+      - name: Strict Type-check and build
+        run: |
+          npx tsc --noEmit --noUnusedLocals --noUnusedParameters
+          npm run build
       - name: Verify public configuration was bundled
         run: node --experimental-strip-types scripts/check-release-build.mjs --built
       - uses: actions/upload-artifact@v4
@@ -187,13 +189,13 @@ jobs:
         run: |
           # The hosted runner can use the upstream Google and Maven Central repositories directly.
           sed -i '/maven.aliyun.com/d' build.gradle
-          gradle --no-daemon --console=plain :app:assembleRelease
+          gradle --no-daemon --console=plain :app:testDebugUnitTest :app:assembleRelease
         working-directory: mobile/android
       - name: Assemble debug APK without a release keystore
         if: steps.signing.outputs.signed != 'true'
         run: |
           sed -i '/maven.aliyun.com/d' build.gradle
-          gradle --no-daemon --console=plain -PisolatedPreview=cloud :app:assembleDebug
+          gradle --no-daemon --console=plain :app:testDebugUnitTest -PisolatedPreview=cloud :app:assembleDebug
         working-directory: mobile/android
       - name: Clean temporary Android signing files
         if: always()

@@ -16,9 +16,9 @@ import {
   formatFullDateCN,
   parseDateYMD,
   getTaskSpanDates,
-  getTodayYMD,
   isTimeWindowTask,
 } from '../utils/date';
+import { useCurrentDate } from '../hooks/useCurrentDate';
 import {
   getCoursesForDateSorted,
   getSemesterWeekForDate,
@@ -64,7 +64,7 @@ export function CalendarView({
   onOpenImportExams,
   onUpdateTimetableSettings,
 }: CalendarViewProps) {
-  const todayYmd = getTodayYMD();
+  const todayYmd = useCurrentDate();
   const [selectedYmd, setSelectedYmd] = useState(todayYmd);
   const selectedDate = parseDateYMD(selectedYmd);
   const viewYear = selectedDate.getFullYear();
@@ -124,11 +124,11 @@ export function CalendarView({
   }, [tasks]);
 
   const cells = useMemo(() => {
-    const grid = buildMonthGrid(viewYear, viewMonth);
+    const grid = buildMonthGrid(viewYear, viewMonth, todayYmd);
     // Drop trailing weeks that would only repeat dates from next month.
     while (grid.length > 28 && !grid[grid.length - 7].inCurrentMonth) grid.splice(-7);
     return grid;
-  }, [viewYear, viewMonth]);
+  }, [viewYear, viewMonth, todayYmd]);
 
   const coursesByDate = useMemo(() => {
     const map = new Map<string, ReturnType<typeof getCoursesForDateSorted>>();

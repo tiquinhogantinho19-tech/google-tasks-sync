@@ -42,6 +42,7 @@ import {
   readFileAsDataUrl,
   renderPdfFileToImages,
 } from '../utils/documentExtractor';
+import { saveExportFile } from '../utils/fileExport';
 import {
   detectImageQualityWarning,
   estimateDataUrlBytes,
@@ -1234,22 +1235,30 @@ export function ImportTimetableModal({
   };
 
   const downloadCsvTemplate = () => {
-    const blob = new Blob(['\uFEFF' + SAMPLE_CSV_TEMPLATE], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = '课表导入模板.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    saveExportFile({
+      fileName: '课表导入模板.csv',
+      content: '\uFEFF' + SAMPLE_CSV_TEMPLATE,
+      mimeType: 'text/csv;charset=utf-8',
+      onNativeResult: (res) => {
+        if (res?.ok) setMessage({ type: 'success', text: '已保存课表 CSV 模板到手机存储' });
+        else if (!res?.cancelled) setMessage({ type: 'error', text: res?.error || '保存模板失败' });
+      },
+    });
   };
 
   const downloadShareQrPng = () => {
     if (!shareQr?.qrDataUrl) return;
-    const a = document.createElement('a');
-    a.href = shareQr.qrDataUrl;
     const tag = (settings.semesterName || '课表').replace(/[\\/:*?"<>|\s]+/g, '-');
-    a.download = `日程清单-${tag}-二维码.png`;
-    a.click();
+    saveExportFile({
+      fileName: `日程清单-${tag}-二维码.png`,
+      content: shareQr.qrDataUrl,
+      mimeType: 'image/png',
+      isBase64: true,
+      onNativeResult: (res) => {
+        if (res?.ok) setMessage({ type: 'success', text: '已保存课表二维码图片到手机存储' });
+        else if (!res?.cancelled) setMessage({ type: 'error', text: res?.error || '保存图片失败' });
+      },
+    });
   };
 
   const copyShareCode = async () => {

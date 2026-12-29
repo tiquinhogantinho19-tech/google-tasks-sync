@@ -21,18 +21,20 @@ export function ListModal({
 }: ListModalProps) {
   const [name, setName] = useState('');
   const [color, setColor] = useState<string>(LIST_COLORS[0].value);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setName(editingList?.name || '');
     setColor(editingList?.color || LIST_COLORS[0].value);
+    setConfirmingDelete(false);
   }, [open, editingList]);
 
   if (!open) return null;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || confirmingDelete) return;
     onSave(name.trim(), color);
     onClose();
   };
@@ -83,32 +85,50 @@ export function ListModal({
         </div>
 
         <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
-          {editingList && canDelete && onDelete ? (
-            <button
-              type="button"
-              className="btn-text btn-danger-text"
-              onClick={() => {
-                if (window.confirm(`确定要删除列表「${editingList.name}」及其中的所有任务吗？`)) {
-                  onDelete(editingList.id);
-                  onClose();
-                }
-              }}
-            >
-              <Trash2 size={14} />
-              删除列表
-            </button>
+          {confirmingDelete && editingList && onDelete ? (
+            <div className="course-delete-actions" style={{ width: '100%' }}>
+              <span className="list-delete-hint">将同时删除该列表下的任务</span>
+              <div style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
+                <button type="button" className="btn-text" onClick={() => setConfirmingDelete(false)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn-text btn-danger-text"
+                  onClick={() => {
+                    onDelete(editingList.id);
+                    onClose();
+                  }}
+                >
+                  确认删除
+                </button>
+              </div>
+            </div>
           ) : (
-            <span />
-          )}
+            <>
+              {editingList && canDelete && onDelete ? (
+                <button
+                  type="button"
+                  className="btn-text btn-danger-text"
+                  onClick={() => setConfirmingDelete(true)}
+                >
+                  <Trash2 size={14} />
+                  删除列表
+                </button>
+              ) : (
+                <span />
+              )}
 
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn-text" onClick={onClose}>
-              取消
-            </button>
-            <button type="submit" className="btn-primary" disabled={!name.trim()}>
-              保存
-            </button>
-          </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" className="btn-text" onClick={onClose}>
+                  取消
+                </button>
+                <button type="submit" className="btn-primary" disabled={!name.trim()}>
+                  保存
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </form>
     </div>

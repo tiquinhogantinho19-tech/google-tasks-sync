@@ -12,6 +12,8 @@ import type {
 } from '../types';
 import { generateId, nowIso } from '../utils/id';
 import { createDefaultTimetableSettings } from '../utils/timetable';
+import { dedupeSnapshotForMerge } from '../utils/backupDedupe';
+import type { OfflineSyncOp } from './offlineSyncQueue';
 
 const BATCH_CHUNK_SIZE = 200;
 const SAFE_REPLACE_COURSE_QUOTA_CEILING = 290;
@@ -497,15 +499,67 @@ export async function upsertCloudAiConfig(
   if (error) throw new Error(error.message);
 }
 
+export async function executeOfflineSyncOp(
+  client: SupabaseClient,
+  userId: string,
+  op: OfflineSyncOp,
+): Promise<void> {
+  switch (op.type) {
+    case 'upsert_list':
+      return upsertCloudList(client, userId, op.list);
+    case 'delete_list':
+      return deleteCloudList(client, userId, op.listId);
+    case 'upsert_task':
+      return upsertCloudTask(client, userId, op.task);
+    case 'upsert_tasks':
+      return upsertCloudTasksBatch(client, userId, op.tasks);
+    case 'delete_task':
+      return deleteCloudTask(client, userId, op.taskId);
+    case 'delete_tasks':
+      return deleteCloudTasksBatch(client, userId, op.taskIds);
+    case 'upsert_subtask':
+      return upsertCloudSubtask(client, userId, op.subtask);
+    case 'upsert_subtasks':
+      return upsertCloudSubtasksBatch(client, userId, op.subtasks);
+    case 'delete_subtask':
+      return deleteCloudSubtask(client, userId, op.subtaskId);
+    case 'delete_subtasks':
+      return deleteCloudSubtasksBatch(client, userId, op.subtaskIds);
+    case 'upsert_course':
+      return upsertCloudCourse(client, userId, op.course);
+    case 'replace_courses':
+      return replaceOrAppendCloudCourses(client, userId, op.courses, op.replaceAll);
+    case 'delete_course':
+      return deleteCloudCourse(client, userId, op.courseId);
+    case 'delete_courses':
+      return deleteCloudCoursesBatch(client, userId, op.courseIds);
+    case 'upsert_timetable_settings':
+      return upsertCloudTimetableSettings(client, userId, op.settings);
+    case 'upsert_ai_config':
+      return upsertCloudAiConfig(client, userId, op.timetableSettings, op.aiConfig);
+  }
+}
+
+export interface CloudMigrateSummary {
+  addedTasks: number;
+  skippedTasks: number;
+  addedCourses: number;
+  skippedCourses: number;
+}
+
 /**
- * 将本地数据（列表 + 任务 + 子任务 + 课表 + 学期配置）合并上传到云端
+ * 将本地/备份数据（列表 + 任务 + 子任务 + 课表 + 学期配置）去重后合并上传到云端
  */
 export async function migrateSnapshotToCloud(
   client: SupabaseClient,
   userId: string,
-  source: AppDataSnapshot,
+  rawSource: AppDataSnapshot,
   existingCloud: AppDataSnapshot,
-): Promise<void> {
+): Promise<CloudMigrateSummary> {
+  const { snapshot: source, skippedTasks, skippedCourses } = dedupeSnapshotForMerge(
+    rawSource,
+    existingCloud,
+  );
   const listIdMap = new Map<string, string>();
   const newLists: TaskList[] = [];
 
@@ -566,6 +620,7 @@ export async function migrateSnapshotToCloud(
     if (error) throw new Error(error.message);
   }
 
+  let addedCourses = 0;
   if (source.courses && source.courses.length > 0) {
     const newCourses: CourseItem[] = source.courses.map((c) => ({
       ...c,
@@ -579,12 +634,20 @@ export async function migrateSnapshotToCloud(
         console.warn('Skip courses migration:', error.message);
         break;
       }
+      addedCourses += chunk.length;
     }
   }
 
-  if (source.timetableSettings) {
+  if (source.timetableSettings && existingCloud.courses.length === 0) {
     await upsertCloudTimetableSettings(client, userId, source.timetableSettings).catch(() => {});
   }
+
+  return {
+    addedTasks: newTasks.length,
+    skippedTasks,
+    addedCourses,
+    skippedCourses,
+  };
 }
 
 export function subscribeCloudRealtime(

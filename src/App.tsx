@@ -12,6 +12,7 @@ import {
 } from './components/AiTransitionOverlay';
 import { MobileNav } from './components/MobileNav';
 import { QuickAddSheet } from './components/QuickAddSheet';
+import { UpcomingReminderBar } from './components/UpcomingReminderBar';
 import { evaluateTaskTimeGuard, formatFullDateCN, getTodayYMD, type TaskTimeGuardResult } from './utils/date';
 import { DEFAULT_PERIODS, getSemesterWeekForDate } from './utils/timetable';
 import { hasAiApiKey } from './services/aiConfigStore';
@@ -456,6 +457,14 @@ export function App() {
         />
 
         <main className="main-paper">
+          <UpcomingReminderBar
+            enabled={app.reminderEnabled}
+            courses={app.data.courses}
+            tasks={app.data.tasks}
+            timetableSettings={app.data.timetableSettings}
+            onOpenTimetable={() => selectView({ kind: 'smart', id: 'timetable' })}
+            onSelectTask={app.setSelectedTaskId}
+          />
           {isTimetableView ? (
             <Suspense fallback={null}>
               <TimetableView
@@ -469,6 +478,7 @@ export function App() {
                 onOpenImport={() => setImportModalOpen(true)}
                 onOpenSmartQuery={() => setSmartQueryOpen(true)}
                 onOpenDedupe={() => setDedupeModalOpen(true)}
+                onExportIcs={app.exportCalendarIcs}
               />
             </Suspense>
           ) : isCalendarView ? (
@@ -503,8 +513,6 @@ export function App() {
               selectedTaskId={app.selectedTaskId}
               searchQuery={app.searchQuery}
               sortMode={app.sortMode}
-              remainingCourses={app.remainingTodayCourses}
-              minuteTick={app.minuteTick}
               onQuickAdd={openTaskSheet}
               onChangeSortMode={app.setSortMode}
               onSelectTask={app.setSelectedTaskId}
@@ -631,11 +639,11 @@ export function App() {
             open={aiDrawerVisible}
             transitionPhase={aiPhase}
             initialTab={aiDrawerTab}
+            chatScopeId={app.user?.id || null}
             data={app.data}
             aiConfig={app.aiConfig}
             cloudUserEmail={app.user?.email || null}
             onUpdateAiConfig={app.updateAiConfig}
-            onRefreshNextPlan={app.refreshAiNextPlan}
             onExecuteCreateTask={app.applyAiCreateTaskAction}
             onExecuteCreateTasksBatch={app.applyAiCreateTasksBatch}
             onExecuteAction={app.executeAiAction}
@@ -654,12 +662,15 @@ export function App() {
             onToggleTheme={app.toggleTheme}
             uiSoundEnabled={app.uiSoundEnabled}
             onToggleUiSound={app.toggleUiSound}
+            reminderEnabled={app.reminderEnabled}
+            onToggleReminder={app.toggleReminderEnabled}
             onClose={() => setSyncModalOpen(false)}
             supabaseConfig={app.supabaseConfig}
             user={app.user}
             syncState={app.syncState}
             syncError={app.syncError}
             lastSyncedAt={app.lastSyncedAt}
+            pendingOfflineCount={app.pendingOfflineCount}
             onSaveConfig={app.saveCloudConfig}
             onResetConfig={app.resetCloudConfig}
             onSignIn={app.signInCloud}
@@ -668,6 +679,7 @@ export function App() {
             onManualSync={() => app.refreshCloudData(false)}
             onMigrateLocal={app.migrateLocalToCloud}
             onExportJson={app.exportBackupJson}
+            onExportIcs={app.exportCalendarIcs}
             onImportJson={app.importBackupJson}
             mobileDockMode={app.mobileDockMode}
             onChangeMobileDockMode={app.setMobileDockMode}
@@ -723,6 +735,7 @@ export function App() {
             return (
               <CourseEditModal
                 editing={liveCourse}
+                existingCourses={app.data.courses}
                 viewWeek={contextWeek}
                 periods={periods}
                 defaultDay={liveCourse.dayOfWeek}

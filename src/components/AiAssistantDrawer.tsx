@@ -8,9 +8,7 @@ import {
   CalendarCog,
   Check,
   CheckCircle2,
-  CloudDownload,
-  Eye,
-  EyeOff,
+  Copy,
   FileSpreadsheet,
   Folder,
   GraduationCap,
@@ -21,7 +19,6 @@ import {
   Paperclip,
   Pencil,
   RefreshCw,
-  ScanText,
   Send,
   Settings,
   Sparkles,
@@ -43,77 +40,75 @@ import {
   AI_PROVIDER_PRESETS,
   askAiAssistantWithAttachments,
   buildChatFileAttachment,
-  fetchAvailableAiModels,
   formatAiRequestError,
   hasAiApiKey,
   isAbortLikeError,
-  testAiConnection,
   type ChatFileAttachment,
 } from '../services/aiService';
-import {
-  DEFAULT_GLM_OCR_ENDPOINT,
-  isLikelyTextOnlyModel,
-  resolveGlmOcrCredentials,
-} from '../services/aiConfigStore';
-import { formatCloudAccountDisplay } from '../utils/supabaseConfig';
+import { isLikelyTextOnlyModel } from '../services/aiConfigStore';
 import { extractDocumentContent } from '../utils/documentExtractor';
 import { detectImageQualityWarning } from '../utils/imageVision';
 import {
   checkCreateTaskConflicts,
   checkRescheduleConflicts,
 } from '../utils/aiActions';
+import {
+  clearAiChatHistory,
+  loadAiChatHistory,
+  saveAiChatHistory,
+} from '../utils/aiChatHistory';
 import { generateId, nowIso } from '../utils/id';
 import type { AiTransitionPhase } from './AiTransitionOverlay';
+import { AiConfigPanel } from './AiConfigPanel';
+import { AiMessageContent } from './AiMessageContent';
 import { GeminiStarIcon } from './GeminiStarIcon';
 
 interface AiAssistantDrawerProps {
   open: boolean;
   transitionPhase?: AiTransitionPhase;
   initialTab?: 'chat' | 'config';
+  chatScopeId?: string | null;
   data: AppDataSnapshot;
   aiConfig: AiConfig;
   cloudUserEmail?: string | null;
   onUpdateAiConfig: (next: AiConfig) => Promise<{ synced: boolean; error?: string }>;
-  onRefreshNextPlan: () => Promise<void>;
   onExecuteCreateTask: (action: AiCreateTaskAction) => boolean;
   onExecuteCreateTasksBatch: (actions: AiCreateTaskAction[]) => boolean;
   onExecuteAction: (action: AiAssistantAction) => boolean;
   onClose: () => void;
 }
 
-function renderSimpleBold(text: string): React.ReactNode {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
-  return parts.map((part, i) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <strong key={i}>{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      return (
-        <code key={i} className="ai-inline-code">
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    return <span key={i}>{part}</span>;
-  });
-}
+const AI_QUICK_ACTIONS: Array<{
+  label: string;
+  icon: typeof BookOpen;
+  prompt: string;
+  draft?: boolean;
+}> = [
+  { label: '下一节课', icon: BookOpen, prompt: '下一节课在什么时候？在哪个教室？' },
+  { label: '明日课表', icon: CalendarClock, prompt: '明天有哪些课？分别在什么时间和教室？' },
+  { label: '近期考试', icon: GraduationCap, prompt: '最近有哪些考试？分别在什么时间和考场？' },
+  { label: '未来 7 天', icon: Sparkles, prompt: '我未来 7 天有哪些待办或限时任务？' },
+  { label: '添加任务', icon: ListPlus, draft: true, prompt: '明天晚上 8 点整理课堂笔记' },
+  { label: '调整课程', icon: RefreshCw, draft: true, prompt: '把明天的第3-4节调到下周四上午1-2节' },
+];
 
 export function AiAssistantDrawer({
   open,
   transitionPhase = 'open',
   initialTab = 'chat',
+  chatScopeId = null,
   data,
   aiConfig,
   cloudUserEmail,
   onUpdateAiConfig,
-  onRefreshNextPlan,
   onExecuteCreateTask,
   onExecuteCreateTasksBatch,
   onExecuteAction,
   onClose,
 }: AiAssistantDrawerProps) {
   const [tab, setTab] = useState<'chat' | 'config'>(initialTab);
-  const [messages, setMessages] = useState<AiChatMessage[]>([]);
+  const [messages, setMessages] = useState<AiChatMessage[]>(() => loadAiChatHistory(chatScopeId));
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [question, setQuestion] = useState('');
   const [sending, setSending] = useState(false);
   const [streamingText, setStreamingText] = useState('');
@@ -125,17 +120,7 @@ export function AiAssistantDrawer({
 
   // Config form local copy
   const [draftConfig, setDraftConfig] = useState<AiConfig>(aiConfig);
-  const [showKey, setShowKey] = useState(false);
-  const [showOcrKey, setShowOcrKey] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [testingOcr, setTestingOcr] = useState(false);
-  const [fetchingModels, setFetchingModels] = useState(false);
-  const [manualModel, setManualModel] = useState(false);
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
-  const [configFeedback, setConfigFeedback] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLInputElement>(null);
@@ -172,11 +157,12 @@ export function AiAssistantDrawer({
   };
 
   useEffect(() => {
+    saveAiChatHistory(messages, chatScopeId);
+  }, [messages, chatScopeId]);
+
+  useEffect(() => {
     if (open) {
       setTab(initialTab);
-      setShowKey(false);
-      setManualModel(false);
-      setConfigFeedback(null);
     } else {
       cancelActiveRequest(false);
     }
@@ -206,24 +192,6 @@ export function AiAssistantDrawer({
       el.scrollTo({ top: el.scrollHeight, behavior: streamingText ? 'auto' : 'smooth' });
     }
   }, [messages, sending, streamingText, tab]);
-
-  const currentPreset = useMemo(
-    () => AI_PROVIDER_PRESETS.find((p) => p.id === draftConfig.providerId) || AI_PROVIDER_PRESETS[0],
-    [draftConfig.providerId],
-  );
-
-  // Show a separate ID field only for custom models.
-  const selectableModels = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const m of currentPreset.models) {
-      map.set(m.id, m.label);
-    }
-    for (const id of remoteModels) {
-      if (!map.has(id)) map.set(id, id);
-    }
-    return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
-  }, [currentPreset, remoteModels]);
-  const customModel = manualModel || !selectableModels.some((model) => model.id === draftConfig.model);
 
   const activePresetForChat = useMemo(
     () => AI_PROVIDER_PRESETS.find((p) => p.id === aiConfig.providerId) || AI_PROVIDER_PRESETS[0],
@@ -427,110 +395,15 @@ export function AiAssistantDrawer({
     }
   };
 
-  const applyPreset = (presetId: string) => {
-    const preset = AI_PROVIDER_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    setRemoteModels([]);
-    setManualModel(false);
-    setDraftConfig((prev) => ({
-      ...prev,
-      providerId: preset.id,
-      baseUrl: preset.baseUrl || prev.baseUrl,
-      model: preset.defaultModel || prev.model,
-    }));
-  };
-
-  const handleFetchModels = async () => {
-    setFetchingModels(true);
-    setConfigFeedback(null);
+  const handleCopyMessage = async (msgId: string, content: string) => {
     try {
-      const list = await fetchAvailableAiModels(draftConfig);
-      setRemoteModels(list);
-      if (!draftConfig.model.trim() && list.length > 0) {
-        setDraftConfig((prev) => ({ ...prev, model: list[0] }));
-      }
-      setConfigFeedback({
-        type: 'success',
-        text: `找到 ${list.length} 个可用模型。`,
-      });
-    } catch (err) {
-      setConfigFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : '拉取模型列表失败',
-      });
-    } finally {
-      setFetchingModels(false);
-    }
-  };
-
-  const handleSaveConfig = async () => {
-    const res = await onUpdateAiConfig(draftConfig);
-    if (cloudUserEmail) {
-      if (res.synced) {
-        setConfigFeedback({
-          type: 'success',
-          text: `已同步至 ${cloudUserEmail}。`,
-        });
-      } else {
-        setConfigFeedback({
-          type: 'error',
-          text: `已保存在本机，但云端同步失败：${res.error || '请检查网络连接后重新点击保存'}`,
-        });
-      }
-    } else {
-      setConfigFeedback({
-        type: 'success',
-        text: 'AI 设置已保存到本机。',
-      });
-    }
-  };
-
-  const handleTest = async () => {
-    const saveRes = await onUpdateAiConfig(draftConfig);
-    setTesting(true);
-    setConfigFeedback(null);
-    try {
-      const res = await testAiConnection(draftConfig);
-      const syncHint = cloudUserEmail
-        ? saveRes.synced
-          ? `（已同步至云端账号 ${cloudUserEmail}）`
-          : `（本机已保存，云端同步失败：${saveRes.error || '网络异常'}）`
-        : '（未登录云端账号，仅本机保存）';
-      setConfigFeedback({ type: 'success', text: `连接测试通过！模型回复：${res}${syncHint}` });
-      await onRefreshNextPlan();
-    } catch (err) {
-      setConfigFeedback({
-        type: 'error',
-        text: formatAiRequestError(err),
-      });
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  const handleTestOcr = async () => {
-    const saveRes = await onUpdateAiConfig(draftConfig);
-    setTestingOcr(true);
-    setConfigFeedback(null);
-    try {
-      const { testGlmOcrConnection } = await import('../services/glmOcrService');
-      const res = await testGlmOcrConnection(draftConfig);
-      const syncHint = cloudUserEmail
-        ? saveRes.synced
-          ? `（已同步至 ${cloudUserEmail}）`
-          : '（本机已保存，云端同步失败）'
-        : '';
-      setConfigFeedback({
-        type: 'success',
-        text: `GLM-OCR 连接测试通过！识别样本：${res}${syncHint}`,
-      });
-    } catch (err) {
-      setConfigFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'GLM-OCR 测试失败，请核对智谱 API Key',
-      });
-    } finally {
-      setTestingOcr(false);
+      await navigator.clipboard.writeText(content);
+      setCopiedMsgId(msgId);
+      window.setTimeout(() => {
+        setCopiedMsgId((cur) => (cur === msgId ? null : cur));
+      }, 1800);
+    } catch {
+      // ignore clipboard errors on restricted contexts
     }
   };
 
@@ -701,6 +574,7 @@ export function AiAssistantDrawer({
                 onClick={() => {
                   cancelActiveRequest(false);
                   setMessages([]);
+                  clearAiChatHistory(chatScopeId);
                 }}
                 title="新对话"
                 aria-label="清空对话"
@@ -741,14 +615,7 @@ export function AiAssistantDrawer({
                   <GeminiStarIcon size={36} variant="gemini" />
                   <h2>今天想安排什么？</h2>
                   <div className="ai-suggestions">
-                    {[
-                      { label: '下一节课', icon: BookOpen, prompt: '下一节课在什么时候？在哪个教室？' },
-                      { label: '明日课表', icon: CalendarClock, prompt: '明天有哪些课？分别在什么时间和教室？' },
-                      { label: '近期考试', icon: GraduationCap, prompt: '最近有哪些考试？分别在什么时间和考场？' },
-                      { label: '未来 7 天', icon: Sparkles, prompt: '我未来 7 天有哪些待办或限时任务？' },
-                      { label: '添加任务', icon: ListPlus, draft: true, prompt: '明天晚上 8 点整理课堂笔记' },
-                      { label: '调整课程', icon: RefreshCw, draft: true, prompt: '把明天的第3-4节调到下周四上午1-2节' },
-                    ].map(({ label, icon: Icon, prompt, draft }) => (
+                    {AI_QUICK_ACTIONS.map(({ label, icon: Icon, prompt, draft }) => (
                       <button
                         key={label}
                         type="button"
@@ -778,7 +645,13 @@ export function AiAssistantDrawer({
                         ))}
                       </div>
                     )}
-                    <div className="ai-bubble-text">{renderSimpleBold(m.content)}</div>
+                    <div className="ai-bubble-text">
+                      {m.role === 'assistant' ? (
+                        <AiMessageContent text={m.content} />
+                      ) : (
+                        m.content
+                      )}
+                    </div>
 
                     {m.role === 'assistant' && m.actions && m.actions.length > 0 && (() => {
                       const pendingActions = m.actions.filter(
@@ -1820,11 +1693,23 @@ export function AiAssistantDrawer({
 
                     {m.role === 'assistant' && m.source && (
                       <div className="ai-bubble-foot">
-                        {m.source === 'ai'
-                          ? `AI · ${aiConfig.model}`
-                          : m.source === 'error'
-                            ? '请求未完成'
-                            : '本地即时读取课表与任务'}
+                        <span>
+                          {m.source === 'ai'
+                            ? `AI · ${aiConfig.model}`
+                            : m.source === 'error'
+                              ? '请求未完成'
+                              : '本地即时读取课表与任务'}
+                        </span>
+                        <button
+                          type="button"
+                          className="ai-copy-btn"
+                          onClick={() => void handleCopyMessage(m.id, m.content)}
+                          aria-label="复制回复"
+                          title="复制回复"
+                        >
+                          {copiedMsgId === m.id ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copiedMsgId === m.id ? '已复制' : '复制'}</span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -1832,7 +1717,9 @@ export function AiAssistantDrawer({
                 {sending && (
                   <div className="ai-bubble assistant">
                     {streamingText ? (
-                      <div className="ai-bubble-text">{renderSimpleBold(streamingText)}</div>
+                      <div className="ai-bubble-text">
+                        <AiMessageContent text={streamingText} />
+                      </div>
                     ) : (
                       <div className="ai-bubble-text" style={{ color: 'var(--text-muted)' }}>
                         {streamingReasoning ? '模型推理中…' : '思考中…'}
@@ -1911,6 +1798,23 @@ export function AiAssistantDrawer({
                 </>
               );
             })()}
+
+            {messages.length > 0 && (
+              <div className="ai-quick-strip" role="toolbar" aria-label="快捷指令">
+                {AI_QUICK_ACTIONS.map(({ label, icon: Icon, prompt, draft }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    className="ai-quick-chip"
+                    disabled={sending || readingFiles}
+                    onClick={() => draft || attachments.length ? fillPromptDraft(prompt) : sendQuestion(prompt)}
+                  >
+                    <Icon size={13} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
 
             <form
               className="ai-chat-input-bar"
@@ -2015,223 +1919,14 @@ export function AiAssistantDrawer({
             </form>
           </>
         ) : (
-          <div className="detail-body ai-config">
-            {configFeedback && (
-              <div role="status" className={`info-banner ${configFeedback.type}`}>{configFeedback.text}</div>
-            )}
-            <div className="detail-field">
-              <label className="detail-label" htmlFor="ai-provider">服务商</label>
-              <select id="ai-provider" className="field-control" value={currentPreset.id}
-                onChange={(e) => applyPreset(e.target.value)}>
-                {AI_PROVIDER_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </div>
-
-            <div className="detail-field">
-              <label className="detail-label" htmlFor="ai-url">接口地址</label>
-              <input
-                id="ai-url"
-                type="url"
-                className="field-control"
-                placeholder="https://api.deepseek.com/v1"
-                value={draftConfig.baseUrl}
-                onChange={(e) => setDraftConfig({ ...draftConfig, baseUrl: e.target.value })}
-              />
-            </div>
-
-            <div className="detail-field">
-              <div className="detail-label" style={{ justifyContent: 'space-between' }}>
-                <label htmlFor="ai-key">API Key</label>
-                {cloudUserEmail && (
-                  <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 400 }}>
-                    同步 · {formatCloudAccountDisplay(cloudUserEmail)}
-                  </span>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <input
-                  id="ai-key"
-                  type={showKey ? 'text' : 'password'}
-                  className="field-control"
-                  placeholder="sk-..."
-                  value={draftConfig.apiKey}
-                  onChange={(e) => setDraftConfig({ ...draftConfig, apiKey: e.target.value })}
-                />
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => setShowKey((s) => !s)}
-                  aria-label={showKey ? '隐藏密钥' : '显示密钥'}
-                >
-                  {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-            </div>
-
-            <div className="detail-field">
-              <div className="detail-label" style={{ justifyContent: 'space-between' }}>
-                <label htmlFor={selectableModels.length ? 'ai-model-select' : 'ai-model'}>模型</label>
-                <button
-                  type="button"
-                  className="btn-text"
-                  style={{ height: 24, padding: '0 8px', fontSize: 11.5, color: 'var(--primary)' }}
-                  onClick={handleFetchModels}
-                  disabled={fetchingModels}
-                >
-                  <CloudDownload size={13} />
-                  {fetchingModels ? '获取中…' : '获取模型'}
-                </button>
-              </div>
-
-              {selectableModels.length > 0 && (
-                <select
-                  id="ai-model-select"
-                  className="field-control"
-                  value={customModel ? '' : draftConfig.model}
-                  onChange={(e) => {
-                    const model = e.target.value;
-                    setManualModel(!model);
-                    if (model) setDraftConfig({ ...draftConfig, model });
-                  }}
-                >
-                  {selectableModels.map((m) => (
-                    <option key={m.id} value={m.id}>{m.label}</option>
-                  ))}
-                  <option value="">自定义模型</option>
-                </select>
-              )}
-              {customModel && (
-                <input
-                  id="ai-model"
-                  type="text"
-                  className="field-control"
-                  aria-label="模型 ID"
-                  placeholder="输入模型 ID"
-                  value={draftConfig.model}
-                  onChange={(e) => {
-                    setManualModel(true);
-                    setDraftConfig({ ...draftConfig, model: e.target.value });
-                  }}
-                />
-              )}
-            </div>
-
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" className="btn-primary" onClick={handleSaveConfig}>
-                <Check size={14} />
-                保存
-              </button>
-              <button type="button" className="btn-tonal" onClick={handleTest} disabled={testing}>
-                <RefreshCw size={14} className={testing ? 'spin' : ''} />
-                {testing ? '测试中…' : '测试连接'}
-              </button>
-            </div>
-
-            <div className="nav-divider" style={{ margin: '4px 0' }} />
-
-            <div className="ai-ocr-section">
-              <button
-                type="button"
-                className="preference-row"
-                role="switch"
-                aria-checked={Boolean(draftConfig.ocrEnabled)}
-                onClick={() => {
-                  const next: AiConfig = {
-                    ...draftConfig,
-                    ocrEnabled: !draftConfig.ocrEnabled,
-                    ocrEndpoint: draftConfig.ocrEndpoint || DEFAULT_GLM_OCR_ENDPOINT,
-                  };
-                  setDraftConfig(next);
-                  onUpdateAiConfig(next);
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                  <ScanText size={16} color="var(--primary)" />
-                  GLM-OCR 解析
-                </span>
-                <span className="setting-switch" />
-              </button>
-
-              {draftConfig.ocrEnabled && (
-                <div className="ai-ocr-fields">
-                  <div className="detail-field">
-                    <label className="detail-label" htmlFor="ai-ocr-key">
-                      智谱 API Key
-                    </label>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <input
-                        id="ai-ocr-key"
-                        type={showOcrKey ? 'text' : 'password'}
-                        className="field-control"
-                        placeholder={
-                          draftConfig.providerId === 'zhipu' || /bigmodel\.cn/i.test(draftConfig.baseUrl)
-                            ? '留空复用上方智谱密钥'
-                            : '填写智谱 API Key'
-                        }
-                        value={draftConfig.ocrApiKey || ''}
-                        onChange={(e) =>
-                          setDraftConfig({ ...draftConfig, ocrApiKey: e.target.value })
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        onClick={() => setShowOcrKey((s) => !s)}
-                        aria-label={showOcrKey ? '隐藏 OCR 密钥' : '显示 OCR 密钥'}
-                      >
-                        {showOcrKey ? <EyeOff size={16} /> : <Eye size={16} />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="detail-field">
-                    <label className="detail-label" htmlFor="ai-ocr-url">
-                      OCR 接口地址
-                    </label>
-                    <input
-                      id="ai-ocr-url"
-                      type="url"
-                      className="field-control"
-                      placeholder={DEFAULT_GLM_OCR_ENDPOINT}
-                      value={draftConfig.ocrEndpoint || DEFAULT_GLM_OCR_ENDPOINT}
-                      onChange={(e) =>
-                        setDraftConfig({ ...draftConfig, ocrEndpoint: e.target.value })
-                      }
-                    />
-                  </div>
-
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <button
-                      type="button"
-                      className="btn-tonal"
-                      onClick={handleTestOcr}
-                      disabled={testingOcr || !resolveGlmOcrCredentials(draftConfig).apiKey}
-                    >
-                      <ScanText size={14} />
-                      {testingOcr ? '测试中…' : '测试 OCR'}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="nav-divider" style={{ margin: '4px 0' }} />
-
-            <button
-              type="button"
-              className="preference-row"
-              role="switch"
-              aria-checked={draftConfig.autoAnalyzeOnOpen}
-              onClick={() => {
-                const next = { ...draftConfig, autoAnalyzeOnOpen: !draftConfig.autoAnalyzeOnOpen };
-                setDraftConfig(next);
-                onUpdateAiConfig(next);
-              }}
-            >
-              <span>启动时自动分析</span>
-              <span className="setting-switch" />
-            </button>
-          </div>
+          <AiConfigPanel
+            draftConfig={draftConfig}
+            setDraftConfig={setDraftConfig}
+            remoteModels={remoteModels}
+            setRemoteModels={setRemoteModels}
+            cloudUserEmail={cloudUserEmail}
+            onUpdateAiConfig={onUpdateAiConfig}
+          />
         )}
       </aside>
     </div>

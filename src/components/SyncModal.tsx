@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Bell,
+  Calendar,
   Check,
   ChevronDown,
+  CloudUpload,
   Database,
   Copy,
   Download,
+  ExternalLink,
   LogOut,
   Palette,
   RefreshCw,
@@ -15,6 +19,8 @@ import {
 } from 'lucide-react';
 import type { AuthUserInfo, SupabaseConfig, SyncState } from '../types';
 import { buildShareableSetupUrl } from '../services/supabase';
+import { hasMigratableLocalData } from '../services/localStore';
+import { checkLatestAppRelease, type AppUpdateCheckResult } from '../utils/appUpdate';
 import { formatCloudAccountDisplay, validateSupabaseConfig } from '../utils/supabaseConfig';
 import type { MobileDockMode } from '../utils/dockMode';
 import type { AppIconId } from '../utils/appIcon';
@@ -28,12 +34,15 @@ interface SyncModalProps {
   onToggleTheme: () => void;
   uiSoundEnabled: boolean;
   onToggleUiSound: () => void;
+  reminderEnabled: boolean;
+  onToggleReminder: () => void;
   onClose: () => void;
   supabaseConfig: SupabaseConfig | null;
   user: AuthUserInfo | null;
   syncState: SyncState;
   syncError: string | null;
   lastSyncedAt: Date | null;
+  pendingOfflineCount?: number;
   onSaveConfig: (url: string, anonKey: string) => void;
   onResetConfig: () => void;
   onSignIn: (email: string, password: string) => Promise<string | null>;
@@ -42,6 +51,7 @@ interface SyncModalProps {
   onManualSync: () => Promise<void>;
   onMigrateLocal: () => Promise<string | null>;
   onExportJson: () => void;
+  onExportIcs: () => void;
   onImportJson: (file: File) => Promise<string | null>;
   mobileDockMode: MobileDockMode;
   onChangeMobileDockMode: (mode: MobileDockMode) => void;
@@ -55,19 +65,24 @@ export function SyncModal({
   onToggleTheme,
   uiSoundEnabled,
   onToggleUiSound,
+  reminderEnabled,
+  onToggleReminder,
   onClose,
   supabaseConfig,
   user,
   syncState,
   syncError,
   lastSyncedAt,
+  pendingOfflineCount = 0,
   onSaveConfig,
   onResetConfig,
   onSignIn,
   onSignUp,
   onSignOut,
   onManualSync,
+  onMigrateLocal,
   onExportJson,
+  onExportIcs,
   onImportJson,
   mobileDockMode,
   onChangeMobileDockMode,
@@ -82,6 +97,9 @@ export function SyncModal({
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateCheckResult | null>(null);
+  const [migrating, setMigrating] = useState(false);
   const [configError, setConfigError] = useState<{ field: 'url' | 'key'; error: string } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -92,6 +110,7 @@ export function SyncModal({
       setKeyInput('');
       setConfigError(null);
       setFeedback(null);
+      setUpdateInfo(null);
     } else {
       setUrlInput(supabaseConfig?.url || '');
       setKeyInput(supabaseConfig?.anonKey || '');
@@ -165,18 +184,58 @@ export function SyncModal({
     }
   };
 
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setFeedback(null);
+    try {
+      const info = await checkLatestAppRelease(APP_VERSION);
+      setUpdateInfo(info);
+      if (!info.hasUpdate) {
+        setFeedback({ type: 'success', text: `当前 v${info.currentVersion} 已是最新版本` });
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : '检查更新失败',
+      });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sync-settings-title" onClick={onClose}>
       <div className="modal-card sync-settings" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h3 id="sync-settings-title" className="modal-title">账号与设置</h3>
-          <span className="version-tag-pill">v{APP_VERSION}</span>
+          <button
+            type="button"
+            className="version-tag-pill version-check-btn"
+            onClick={() => void handleCheckUpdate()}
+            disabled={checkingUpdate}
+            title="点击检查是否有新版本"
+          >
+            {checkingUpdate ? '检查中…' : `v${APP_VERSION}`}
+          </button>
           <button type="button" className="icon-btn icon-btn-sm" onClick={onClose} aria-label="关闭">
             <X size={18} />
           </button>
         </div>
 
         <div className="modal-body">
+          {updateInfo?.hasUpdate && (
+            <div className="info-banner success update-banner" role="status">
+              <span>发现新版本 v{updateInfo.latestVersion}</span>
+              <a
+                href={updateInfo.releaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="update-banner-link"
+              >
+                前往下载 <ExternalLink size={12} />
+              </a>
+            </div>
+          )}
           {feedback && (
             <div className={`info-banner ${feedback.type}`} role={feedback.type === 'error' ? 'alert' : 'status'}>{feedback.text}</div>
           )}
@@ -190,8 +249,16 @@ export function SyncModal({
             <>
               <div className="account-summary">
                 <strong>{formatCloudAccountDisplay(user.email)}</strong>
-                <span>{syncState === 'synced' ? '已同步' : syncState === 'offline' ? '离线' : syncState === 'error' ? '同步异常' : '同步中'}
-                  {lastSyncedAt && ` · ${lastSyncedAt.toLocaleTimeString('zh-CN')}`}
+                <span>
+                  {syncState === 'synced'
+                    ? '已同步'
+                    : syncState === 'offline'
+                      ? '离线'
+                      : syncState === 'error'
+                        ? '同步异常'
+                        : '同步中'}
+                  {pendingOfflineCount > 0 && ` · 待同步 ${pendingOfflineCount} 项`}
+                  {pendingOfflineCount === 0 && lastSyncedAt && ` · ${lastSyncedAt.toLocaleTimeString('zh-CN')}`}
                 </span>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -375,6 +442,24 @@ export function SyncModal({
             <button type="button" className="preference-row" role="switch" aria-checked={uiSoundEnabled} onClick={onToggleUiSound}>
               <Volume2 size={17} />交互音效<span className="setting-switch" />
             </button>
+            <button
+              type="button"
+              className="preference-row"
+              role="switch"
+              aria-checked={reminderEnabled}
+              onClick={() => {
+                if (
+                  !reminderEnabled &&
+                  typeof Notification !== 'undefined' &&
+                  Notification.permission === 'default'
+                ) {
+                  Notification.requestPermission().catch(() => {});
+                }
+                onToggleReminder();
+              }}
+            >
+              <Bell size={17} />课前与考试提醒<span className="setting-switch" />
+            </button>
           </div>
 
           <details className="settings-section">
@@ -393,6 +478,10 @@ export function SyncModal({
                 <Download size={14} />
                 导出备份
               </button>
+              <button type="button" className="chip-btn" style={{ height: 34 }} onClick={onExportIcs}>
+                <Calendar size={14} />
+                导出日历 (.ics)
+              </button>
               <button
                 type="button"
                 className="chip-btn"
@@ -402,6 +491,25 @@ export function SyncModal({
                 <Upload size={14} />
                 导入备份
               </button>
+              {supabaseConfig && user && hasMigratableLocalData() && (
+                <button
+                  type="button"
+                  className="chip-btn"
+                  style={{ height: 34 }}
+                  disabled={migrating}
+                  onClick={async () => {
+                    setMigrating(true);
+                    setFeedback(null);
+                    const err = await onMigrateLocal();
+                    setMigrating(false);
+                    if (err) setFeedback({ type: 'error', text: err });
+                    else setFeedback({ type: 'success', text: '本机数据已合并到云端。' });
+                  }}
+                >
+                  <CloudUpload size={14} />
+                  {migrating ? '合并中…' : '合并本机数据'}
+                </button>
+              )}
               <input
                 ref={fileInputRef}
                 type="file"

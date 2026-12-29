@@ -383,8 +383,8 @@ test('AI 助手 · 快捷查询本地秒出、流式出字、停止生成与清�
       return route.abort().catch(() => {});
     }
     const sse = [
-      'data: {"choices":[{"delta":{"content":"流式回复："}}]}',
-      'data: {"choices":[{"delta":{"content":"今天安排很轻松。"}}]}',
+      'data: {"choices":[{"delta":{"content":"## 今日小结\\n- **状态**："}}]}',
+      'data: {"choices":[{"delta":{"content":"今天安排很轻松\\n- 建议看下 `离散数学`"}}]}',
       'data: [DONE]',
       '',
     ].join('\n\n');
@@ -398,16 +398,34 @@ test('AI 助手 · 快捷查询本地秒出、流式出字、停止生成与清�
     });
   });
 
+  const viewportContent = await p.locator('meta[name="viewport"]').getAttribute('content');
+  assert.match(viewportContent || '', /maximum-scale=1\.0/);
+  assert.match(viewportContent || '', /user-scalable=no/);
+
   await p.locator('.mobile-nav-wrap').getByText('AI', { exact: true }).click();
   await p.getByRole('button', { name: '下一节课' }).click();
   await p.locator('.ai-bubble.assistant').getByText(/本地即时读取课表与任务/).waitFor();
   assert.equal(chatRequests, 0);
 
-  // Streaming normal Q&A
+  // Quick-action shortcuts stay accessible in a compact bottom strip even after chatting
+  await p.locator('.ai-quick-strip').waitFor();
+  await p.locator('.ai-quick-strip').getByRole('button', { name: '明日课表' }).click();
+  assert.equal(await p.locator('.ai-bubble.assistant').count(), 2);
+  assert.equal(chatRequests, 0);
+
+  // Streaming normal Q&A renders rich Markdown + Copy button and persists across reload
   await p.getByLabel('消息').fill('帮我总结一下今天怎么样');
   await p.getByRole('button', { name: '发送' }).click();
-  await p.locator('.ai-bubble.assistant').getByText('流式回复：今天安排很轻松。').waitFor();
+  await p.locator('.ai-bubble.assistant .ai-md-heading').getByText('今日小结').waitFor();
+  await p.locator('.ai-bubble.assistant .ai-md-list li').first().waitFor();
+  await p.locator('.ai-bubble.assistant .ai-inline-code').getByText('离散数学').waitFor();
+  assert.ok((await p.locator('.ai-copy-btn').count()) >= 1);
   assert.equal(chatRequests, 1);
+
+  // Reloading keeps persisted chat history
+  await p.reload();
+  await p.locator('.mobile-nav-wrap').getByText('AI', { exact: true }).click();
+  await p.locator('.ai-bubble.assistant .ai-md-heading').getByText('今日小结').waitFor();
 
   // Slow hanging request -> clicking Stop or Clear cancels cleanly (no stuck thinking bubble!)
   await p.getByLabel('消息').fill('测试一个慢请求');
@@ -417,6 +435,74 @@ test('AI 助手 · 快捷查询本地秒出、流式出字、停止生成与清�
   await p.getByText('今天想安排什么？').waitFor();
   assert.equal(await p.locator('.ai-bubble.assistant').count(), 0);
   assert.equal(await p.getByRole('button', { name: '下一节课' }).isDisabled(), false);
+});
+
+test('全局搜索覆盖课表课程，且设置页支持手动检查更新与提醒开关', async t => {
+  const p = await workspace(t, 360, 'light');
+  await p.route('https://api.github.com/repos/**/releases/latest', route =>
+    route.fulfill({
+      status: 200,
+      headers: {
+        'access-control-allow-origin': '*',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        tag_name: 'v9.9.9',
+        html_url: 'https://github.com/tiquinhogantinho19-tech/google-tasks-sync/releases/tag/v9.9.9',
+      }),
+    }),
+  );
+
+  // Search matches seeded timetable course
+  await p.getByRole('button', { name: '搜索' }).click();
+  await p.getByLabel('搜索任务').fill('数据结构');
+  await p.locator('section[aria-label="匹配的课程"] .course-line').first().waitFor();
+  await fits(p, '.task-scroll, section[aria-label="匹配的课程"]');
+  await p.getByRole('button', { name: '清除搜索' }).click();
+
+  // Open SyncModal -> check update pill + reminder switch
+  await p.locator('.avatar-btn').click();
+  await p.locator('.sync-settings').waitFor();
+  await p.locator('.version-check-btn').click();
+  await p.locator('.update-banner').getByText('发现新版本 v9.9.9').waitFor();
+  const reminderSwitch = p.getByRole('switch', { name: '课前与考试提醒' });
+  assert.equal(await reminderSwitch.getAttribute('aria-checked'), 'true');
+  await reminderSwitch.click();
+  assert.equal(await reminderSwitch.getAttribute('aria-checked'), 'false');
+  await p.locator('.settings-section summary').filter({ hasText: '备份与恢复' }).click();
+  await p.getByRole('button', { name: '导出日历 (.ics)' }).waitFor();
+  await fits(p, '.sync-settings, .modal-body, .update-banner');
+  await p.keyboard.press('Escape');
+
+  // Inline list deletion confirmation (no blocking window.confirm) + undo restoration
+  let nativeDialogTriggered = false;
+  p.on('dialog', dialog => {
+    nativeDialogTriggered = true;
+    dialog.dismiss().catch(() => {});
+  });
+  await p.locator('.sidebar-toggle-btn').click();
+  await p.locator('.sidebar.mobile-open').waitFor();
+  await p.locator('.sidebar .list-edit-trigger').last().click();
+  await p.getByRole('button', { name: '删除列表' }).click();
+  await p.getByRole('button', { name: '确认删除' }).click();
+  assert.equal(nativeDialogTriggered, false);
+  await p.locator('.snackbar').getByRole('button', { name: '撤销' }).click();
+
+  // Close mobile sidebar before switching to timetable via bottom nav
+  if (await p.locator('.sidebar.mobile-open').isVisible()) {
+    await p.getByRole('button', { name: '关闭导航栏' }).click();
+  }
+
+  // Timetable menu has .ics export and CourseEditModal shows live conflict warning
+  await p.locator('.mobile-nav-wrap').getByText('课表', { exact: true }).click();
+  await p.getByRole('button', { name: '更多课表操作' }).click();
+  await p.getByRole('menuitem', { name: '导出到系统日历 (.ics)' }).waitFor();
+  await p.keyboard.press('Escape');
+  await p.getByRole('button', { name: '添加课程' }).click();
+  await p.locator('#c-sp').selectOption('5');
+  await p.locator('.course-conflict-hint').getByText(/数据结构与算法/).waitFor();
+  await fits(p, '.modal-card, .course-conflict-hint');
+  await p.keyboard.press('Escape');
 });
 
 test('悬浮 AI 不挡住滚动到底部的最后一项，切换屏宽会收起手机抽屉', async t => {

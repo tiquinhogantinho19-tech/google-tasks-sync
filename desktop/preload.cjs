@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('desktopApp', {
     cancel: (request) => ipcRenderer.send('school:cancel', request),
   },
   setAppIcon: (iconId) => ipcRenderer.send('app:set-icon', String(iconId || 'porcelain')),
+  setTheme: (theme) => ipcRenderer.send('app:set-theme', theme === 'dark' ? 'dark' : 'light'),
   openCampusPortal: (url, options) =>
     ipcRenderer.invoke(
       'portal:open-and-extract',

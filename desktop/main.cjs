@@ -9,6 +9,7 @@ const {
   session,
   ipcMain,
   nativeImage,
+  screen,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -637,15 +638,80 @@ function registerAppProtocol() {
   });
 }
 
+function getWindowStatePath() {
+  return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+function loadWindowState() {
+  const defaults = { width: 1280, height: 820, isMaximized: false, theme: 'light' };
+  try {
+    const filePath = getWindowStatePath();
+    if (!fs.existsSync(filePath)) return defaults;
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const width = Number.isFinite(raw.width) ? Math.max(900, Math.min(3840, Math.round(raw.width))) : defaults.width;
+    const height = Number.isFinite(raw.height) ? Math.max(620, Math.min(2160, Math.round(raw.height))) : defaults.height;
+    const theme = raw.theme === 'dark' ? 'dark' : 'light';
+    const isMaximized = Boolean(raw.isMaximized);
+
+    let x;
+    let y;
+    if (Number.isFinite(raw.x) && Number.isFinite(raw.y)) {
+      const rx = Math.round(raw.x);
+      const ry = Math.round(raw.y);
+      const visibleOnAnyDisplay = screen.getAllDisplays().some((d) => {
+        const wa = d.workArea;
+        return rx + width > wa.x + 80 && rx < wa.x + wa.width - 80 && ry + 40 > wa.y && ry < wa.y + wa.height - 80;
+      });
+      if (visibleOnAnyDisplay) {
+        x = rx;
+        y = ry;
+      }
+    }
+    return { width, height, x, y, isMaximized, theme };
+  } catch {
+    return defaults;
+  }
+}
+
+let savedWindowState = null;
+
+function persistWindowState(win, themeOverride) {
+  try {
+    const prev = savedWindowState || loadWindowState();
+    const next = {
+      ...prev,
+      ...(themeOverride ? { theme: themeOverride } : {}),
+    };
+    if (win && !win.isDestroyed()) {
+      const maximized = win.isMaximized();
+      next.isMaximized = maximized;
+      if (!maximized && !win.isMinimized()) {
+        const b = win.getBounds();
+        next.x = b.x;
+        next.y = b.y;
+        next.width = b.width;
+        next.height = b.height;
+      }
+    }
+    savedWindowState = next;
+    fs.writeFileSync(getWindowStatePath(), JSON.stringify(next), 'utf8');
+  } catch {
+    // Ignore disk write errors
+  }
+}
+
 function createWindow() {
   const iconPath = path.join(__dirname, 'build', 'icon.ico');
+  const ws = loadWindowState();
+  savedWindowState = ws;
   const win = new BrowserWindow({
-    width: 1280,
-    height: 820,
+    width: ws.width,
+    height: ws.height,
+    ...(typeof ws.x === 'number' && typeof ws.y === 'number' ? { x: ws.x, y: ws.y } : {}),
     minWidth: 900,
     minHeight: 620,
     title: '日程清单 · Tasks',
-    backgroundColor: '#F8FAFD',
+    backgroundColor: ws.theme === 'dark' ? '#131314' : '#F8FAFD',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
     show: false,
@@ -658,7 +724,25 @@ function createWindow() {
     },
   });
 
+  let saveTimer = null;
+  const scheduleSave = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => persistWindowState(win), 350);
+  };
+  win.on('resize', scheduleSave);
+  win.on('move', scheduleSave);
+  win.on('maximize', scheduleSave);
+  win.on('unmaximize', scheduleSave);
+  win.on('close', () => {
+    clearTimeout(saveTimer);
+    persistWindowState(win);
+  });
+
   Menu.setApplicationMenu(null);
+  win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
+  win.webContents.on('did-finish-load', () => {
+    win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
+  });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) {
@@ -698,6 +782,7 @@ function createWindow() {
   });
 
   win.once('ready-to-show', () => {
+    if (ws.isMaximized) win.maximize();
     win.show();
   });
 
@@ -716,13 +801,14 @@ app.on('second-instance', () => {
 
 app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const isMainApp = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents);
     if (permission === 'clipboard-read' || permission === 'clipboard-sanitized-write') {
+      callback(true);
+    } else if (permission === 'notifications' && isMainApp) {
       callback(true);
     } else if (
       permission === 'media' &&
-      mainWindow &&
-      !mainWindow.isDestroyed() &&
-      webContents === mainWindow.webContents &&
+      isMainApp &&
       (!details?.mediaTypes ||
         (details.mediaTypes.length > 0 && details.mediaTypes.every((t) => t === 'video')))
     ) {
@@ -750,6 +836,13 @@ app.whenReady().then(() => {
         mainWindow.setIcon(img);
       }
     }
+  });
+
+  ipcMain.on('app:set-theme', (event, rawTheme) => {
+    if (!isAppFrame(event)) return;
+    const mode = rawTheme === 'dark' ? 'dark' : 'light';
+    mainWindow.setBackgroundColor(mode === 'dark' ? '#131314' : '#F8FAFD');
+    persistWindowState(mainWindow, mode);
   });
 
   ipcMain.handle('school:read', (event, request) => {

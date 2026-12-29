@@ -6,19 +6,27 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.util.Base64;
+import android.view.Window;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.IntentCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,9 +43,20 @@ public class MainActivity extends BridgeActivity {
     private static final int MAX_SHARED_BATCH_BYTES = 24 * 1024 * 1024;
     private static final AtomicReference<String> pendingShareJson = new AtomicReference<>("");
 
+    private static final class PendingExportPayload {
+        final String content;
+        final boolean isBase64;
+        PendingExportPayload(String content, boolean isBase64) {
+            this.content = content;
+            this.isBase64 = isBase64;
+        }
+    }
+
     private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicReference<PendingExportPayload> pendingExportPayload = new AtomicReference<>(null);
     private long lastBackPressAt = 0L;
     private ActivityResultLauncher<Intent> portalBrowserLauncher;
+    private ActivityResultLauncher<Intent> backupSaveLauncher;
 
     private static final Map<String, String> ICON_ALIASES = new LinkedHashMap<>();
     static {
@@ -63,8 +82,54 @@ public class MainActivity extends BridgeActivity {
             }
         );
 
+        backupSaveLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                PendingExportPayload payload = pendingExportPayload.getAndSet(null);
+                if (result.getResultCode() != RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+                    deliverBackupResult("{\"ok\":false,\"cancelled\":true}");
+                    return;
+                }
+                Uri targetUri = result.getData().getData();
+                if (payload == null || payload.content == null || payload.content.isEmpty()) {
+                    deliverBackupResult("{\"ok\":false,\"error\":\"导出内容为空\"}");
+                    return;
+                }
+                final Context appCtx = getApplicationContext();
+                shareExecutor.execute(() -> {
+                    try (OutputStream os = appCtx.getContentResolver().openOutputStream(targetUri, "wt")) {
+                        if (os == null) {
+                            runOnUiThread(() -> deliverBackupResult("{\"ok\":false,\"error\":\"无法写入目标文件\"}"));
+                            return;
+                        }
+                        byte[] bytes;
+                        if (payload.isBase64) {
+                            String rawB64 = payload.content;
+                            int commaIdx = rawB64.indexOf(',');
+                            if (rawB64.startsWith("data:") && commaIdx >= 0) {
+                                rawB64 = rawB64.substring(commaIdx + 1);
+                            }
+                            bytes = Base64.decode(rawB64, Base64.DEFAULT);
+                        } else {
+                            bytes = payload.content.getBytes(StandardCharsets.UTF_8);
+                        }
+                        os.write(bytes);
+                        os.flush();
+                        runOnUiThread(() -> deliverBackupResult("{\"ok\":true}"));
+                    } catch (Exception e) {
+                        runOnUiThread(() -> deliverBackupResult("{\"ok\":false,\"error\":\"保存文件失败\"}"));
+                    }
+                });
+            }
+        );
+
         if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().addJavascriptInterface(new TasksAndroidBridge(), "TasksAndroidBridge");
+            WebView webView = getBridge().getWebView();
+            WebSettings ws = webView.getSettings();
+            ws.setSupportZoom(false);
+            ws.setBuiltInZoomControls(false);
+            ws.setDisplayZoomControls(false);
+            webView.addJavascriptInterface(new TasksAndroidBridge(), "TasksAndroidBridge");
         }
 
         handleIncomingShareIntent(getIntent());
@@ -269,6 +334,16 @@ public class MainActivity extends BridgeActivity {
         );
     }
 
+    private void deliverBackupResult(String json) {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        String safeJsArg = json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+        getBridge().getWebView().evaluateJavascript(
+            "if (typeof window.__onNativeBackupResult === 'function') window.__onNativeBackupResult("
+                + safeJsArg + ");",
+            null
+        );
+    }
+
     private class TasksAndroidBridge {
         @JavascriptInterface
         public String getAppIcon() {
@@ -322,6 +397,67 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception e) {
                 return false;
             }
+        }
+
+        @JavascriptInterface
+        public void setSystemBarTheme(boolean isDark) {
+            runOnUiThread(() -> {
+                try {
+                    Window window = getWindow();
+                    int statusColor = Color.parseColor(isDark ? "#131314" : "#F8FAFD");
+                    int navColor = Color.parseColor(isDark ? "#131314" : "#FFFFFF");
+                    window.setStatusBarColor(statusColor);
+                    window.setNavigationBarColor(navColor);
+                    WindowInsetsControllerCompat controller =
+                        WindowCompat.getInsetsController(window, window.getDecorView());
+                    if (controller != null) {
+                        controller.setAppearanceLightStatusBars(!isDark);
+                        controller.setAppearanceLightNavigationBars(!isDark);
+                    }
+                } catch (Exception ignored) {
+                    // Ignore on unsupported OEM shells
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean exportFile(String fileName, String content, String mimeType, boolean isBase64) {
+            if (content == null || content.isEmpty() || content.length() > 12 * 1024 * 1024) {
+                return false;
+            }
+            String safeName = (fileName == null || fileName.trim().isEmpty())
+                ? "tasks-export.txt"
+                : fileName.trim().replaceAll("[\\\\/:*?\"<>|]", "_");
+            String resolvedMime = (mimeType == null || mimeType.trim().isEmpty())
+                ? "application/octet-stream"
+                : mimeType.split(";")[0].trim();
+            pendingExportPayload.set(new PendingExportPayload(content, isBase64));
+            final String title = safeName;
+            final String finalMime = resolvedMime;
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType(finalMime);
+                    intent.putExtra(Intent.EXTRA_TITLE, title);
+                    backupSaveLauncher.launch(intent);
+                } catch (Exception e) {
+                    pendingExportPayload.set(null);
+                    deliverBackupResult("{\"ok\":false,\"error\":\"系统未提供文件保存器\"}");
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean exportBackupFile(String fileName, String jsonContent) {
+            String safeName = (fileName == null || fileName.trim().isEmpty())
+                ? "tasks-timetable-backup.json"
+                : fileName.trim();
+            if (!safeName.toLowerCase().endsWith(".json")) {
+                safeName = safeName + ".json";
+            }
+            return exportFile(safeName, jsonContent, "application/json", false);
         }
 
         @JavascriptInterface

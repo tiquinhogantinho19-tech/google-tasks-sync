@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Calendar,
   Check,
@@ -23,6 +24,7 @@ import {
 } from '../types';
 import type { CourseInput } from '../hooks/useTasksApp';
 import {
+  findCourseTimeConflicts,
   formatCourseWeeksLabel,
   formatWeeksCompact,
   getCourseActiveWeeks,
@@ -212,6 +214,7 @@ export function CoursePreviewModal({
 
 export interface CourseEditModalProps {
   editing: CourseItem | null;
+  existingCourses?: CourseItem[];
   viewWeek: number;
   periods: PeriodTime[];
   defaultDay: number;
@@ -224,6 +227,7 @@ export interface CourseEditModalProps {
 
 export function CourseEditModal({
   editing,
+  existingCourses = [],
   viewWeek,
   periods,
   defaultDay,
@@ -265,6 +269,24 @@ export function CourseEditModal({
   );
   const canRemoveOnlyCurrentWeek = Boolean(
     editing && onRemoveSingleWeek && activeWeeks.length > 1 && activeWeeks.includes(viewWeek),
+  );
+
+  const timeConflicts = useMemo(
+    () =>
+      findCourseTimeConflicts(
+        {
+          dayOfWeek,
+          startPeriod,
+          endPeriod: Math.max(startPeriod, endPeriod),
+          startWeek,
+          endWeek: Math.max(startWeek, endWeek),
+          weekType,
+          weeks: customWeeks && customWeeks.length > 0 ? customWeeks : undefined,
+        },
+        existingCourses,
+        editing?.id,
+      ),
+    [dayOfWeek, startPeriod, endPeriod, startWeek, endWeek, weekType, customWeeks, existingCourses, editing?.id],
   );
 
   const submit = (e: React.FormEvent) => {
@@ -481,6 +503,20 @@ export function CourseEditModal({
           {customWeeks && customWeeks.length > 0 && (
             <div className="fw-hint" style={{ marginTop: -6 }}>
               自定义周次 <strong>{formatWeeksCompact(customWeeks)}</strong>。修改周次将重置此设置。
+            </div>
+          )}
+
+          {timeConflicts.length > 0 && (
+            <div className="info-banner error course-conflict-hint" role="status">
+              <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>
+                时间重叠：
+                {timeConflicts
+                  .slice(0, 2)
+                  .map((c) => `《${c.course.name}》（${formatWeeksCompact(c.overlapWeeks)}）`)
+                  .join('、')}
+                {timeConflicts.length > 2 ? ` 等 ${timeConflicts.length} 门` : ''}
+              </span>
             </div>
           )}
 

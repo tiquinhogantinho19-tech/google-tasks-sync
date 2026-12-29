@@ -95,9 +95,13 @@ export function formatFullDateCN(ymd: string): string {
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${WEEKDAY_CN[d.getDay()]}`;
 }
 
-export function getNextRepeatDate(baseDueDate: string | null, rule: RepeatRule): string | null {
+export function getNextRepeatDate(
+  baseDueDate: string | null,
+  rule: RepeatRule,
+  todayOverride?: string,
+): string | null {
   if (rule === 'none') return null;
-  const today = getTodayYMD();
+  const today = todayOverride || getTodayYMD();
   const base = baseDueDate && baseDueDate >= today ? baseDueDate : today;
   const d = parseDateYMD(base);
 
@@ -120,6 +124,28 @@ export function getNextRepeatDate(baseDueDate: string | null, rule: RepeatRule):
   return formatDateYMD(d);
 }
 
+/**
+ * Advances both dueDate and (when present) startDate for a repeating time-window task,
+ * preserving the original start->due day span instead of leaving startDate stuck in the past.
+ */
+export function computeNextRepeatDates(
+  startDate: string | null | undefined,
+  dueDate: string | null,
+  rule: RepeatRule,
+  todayOverride?: string,
+): { startDate: string | null; dueDate: string } | null {
+  const nextDue = getNextRepeatDate(dueDate, rule, todayOverride);
+  if (!nextDue) return null;
+  if (!startDate) return { startDate: null, dueDate: nextDue };
+  if (!dueDate) return { startDate: nextDue, dueDate: nextDue };
+
+  const startMs = parseDateYMD(startDate).getTime();
+  const dueMs = parseDateYMD(dueDate).getTime();
+  const spanDays = Math.max(0, Math.round((dueMs - startMs) / 86_400_000));
+  const nextStart = addDaysYMD(nextDue, -spanDays);
+  return { startDate: nextStart, dueDate: nextDue };
+}
+
 export interface CalendarCell {
   ymd: string;
   dayNumber: number;
@@ -130,12 +156,12 @@ export interface CalendarCell {
 /**
  * 生成 6 周 × 7 天（周一至周日）标准月历网格
  */
-export function buildMonthGrid(year: number, monthIndex0: number): CalendarCell[] {
+export function buildMonthGrid(year: number, monthIndex0: number, todayOverride?: string): CalendarCell[] {
   const firstOfMonth = new Date(year, monthIndex0, 1);
   const jsDay = firstOfMonth.getDay(); // 0=Sun..6=Sat
   const offsetFromMonday = jsDay === 0 ? 6 : jsDay - 1;
   const startDate = new Date(year, monthIndex0, 1 - offsetFromMonday);
-  const today = getTodayYMD();
+  const today = todayOverride || getTodayYMD();
 
   const cells: CalendarCell[] = [];
   for (let i = 0; i < 42; i++) {

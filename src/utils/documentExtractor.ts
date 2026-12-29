@@ -101,36 +101,48 @@ export async function renderPdfFileToImages(file: File, maxPages = 6): Promise<s
       ? new URL(import.meta.env.BASE_URL || '/', window.location.href).href
       : '/';
 
-  const pdf = await pdfjs.getDocument({
+  const loadingTask = pdfjs.getDocument({
     data: new Uint8Array(buffer),
     cMapUrl: `${baseUrl}pdfjs/cmaps/`,
     cMapPacked: true,
     standardFontDataUrl: `${baseUrl}pdfjs/standard_fonts/`,
     useSystemFonts: true,
-  }).promise;
+  });
+  const pdf = await loadingTask.promise;
 
   const out: string[] = [];
-  const limit = Math.min(pdf.numPages, Math.max(1, maxPages));
-  for (let pageNum = 1; pageNum <= limit; pageNum++) {
-    try {
-      const renderPage = await pdf.getPage(pageNum);
-      const baseViewport = renderPage.getViewport({ scale: 1 });
-      const longestSide = Math.max(baseViewport.width, baseViewport.height, 1);
-      const fitScale = Math.min(2.5, 2400 / longestSide);
-      const viewport = renderPage.getViewport({ scale: fitScale });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(viewport.width));
-      canvas.height = Math.max(1, Math.round(viewport.height));
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await renderPage.render({ canvasContext: ctx, viewport, canvas }).promise;
-        out.push(canvas.toDataURL('image/png'));
+  try {
+    const limit = Math.min(pdf.numPages, Math.max(1, maxPages));
+    for (let pageNum = 1; pageNum <= limit; pageNum++) {
+      let canvas: HTMLCanvasElement | null = null;
+      try {
+        const renderPage = await pdf.getPage(pageNum);
+        const baseViewport = renderPage.getViewport({ scale: 1 });
+        const longestSide = Math.max(baseViewport.width, baseViewport.height, 1);
+        const fitScale = Math.min(2.5, 2400 / longestSide);
+        const viewport = renderPage.getViewport({ scale: fitScale });
+        canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await renderPage.render({ canvasContext: ctx, viewport, canvas }).promise;
+          out.push(canvas.toDataURL('image/png'));
+        }
+        renderPage.cleanup?.();
+      } catch {
+        // ignore individual page render error
+      } finally {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       }
-    } catch {
-      // ignore individual page render error
     }
+  } finally {
+    await loadingTask.destroy().catch(() => {});
   }
   return out;
 }
@@ -420,129 +432,141 @@ async function extractPdfFile(file: File): Promise<ExtractedDocument> {
   });
   const pdf = await loadingTask.promise;
 
-  const allSpans: PdfSpan[] = [];
-  const pageWidths: number[] = [];
-  const pageHeights: number[] = [];
-  const rowPageLines: string[] = [];
-  const maxPages = Math.min(pdf.numPages, 30);
+  try {
+    const allSpans: PdfSpan[] = [];
+    const pageWidths: number[] = [];
+    const pageHeights: number[] = [];
+    const rowPageLines: string[] = [];
+    const maxPages = Math.min(pdf.numPages, 30);
 
-  for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
-    const page = await pdf.getPage(pageNum);
-    const viewport = page.getViewport({ scale: 1 });
-    pageWidths.push(viewport.width);
-    pageHeights.push(viewport.height);
-    const content = await page.getTextContent();
+    for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      const viewport = page.getViewport({ scale: 1 });
+      pageWidths.push(viewport.width);
+      pageHeights.push(viewport.height);
+      const content = await page.getTextContent();
+      page.cleanup?.();
 
-    const pageSpans: PdfSpan[] = [];
-    for (const rawItem of content.items) {
-      if (!('str' in rawItem)) continue;
-      const str = rawItem.str.trim();
-      if (!str) continue;
+      const pageSpans: PdfSpan[] = [];
+      for (const rawItem of content.items) {
+        if (!('str' in rawItem)) continue;
+        const str = rawItem.str.trim();
+        if (!str) continue;
 
-      // Apply viewport.transform so rotated landscape PDFs (90°/270°) map into true screen (x, y)!
-      const tx = pdfjs.Util.transform(viewport.transform, rawItem.transform);
-      const visualX = Math.round(tx[4] * 10) / 10;
-      const visualY = Math.round(tx[5] * 10) / 10;
-      const visualW = Math.round(Math.abs('width' in rawItem ? Number(rawItem.width) || 0 : 0) * 10) / 10;
+        // Apply viewport.transform so rotated landscape PDFs (90°/270°) map into true screen (x, y)!
+        const tx = pdfjs.Util.transform(viewport.transform, rawItem.transform);
+        const visualX = Math.round(tx[4] * 10) / 10;
+        const visualY = Math.round(tx[5] * 10) / 10;
+        const visualW = Math.round(Math.abs('width' in rawItem ? Number(rawItem.width) || 0 : 0) * 10) / 10;
 
-      const sp: PdfSpan = {
-        page: pageNum,
-        x: visualX,
-        y: visualY,
-        w: visualW,
-        text: str,
-      };
-      pageSpans.push(sp);
-      allSpans.push(sp);
-    }
-
-    // Standard row-by-row TSV fallback (visual y ascending = top-to-bottom)
-    pageSpans.sort((a, b) => a.y - b.y || a.x - b.x);
-    const rows: Array<{ y: number; items: PdfSpan[] }> = [];
-    for (const sp of pageSpans) {
-      const existing = rows.find((r) => Math.abs(r.y - sp.y) <= 4.5);
-      if (existing) existing.items.push(sp);
-      else rows.push({ y: sp.y, items: [sp] });
-    }
-
-    if (maxPages > 1) rowPageLines.push(`=== 第 ${pageNum} 页 ===`);
-    for (const row of rows) {
-      row.items.sort((a, b) => a.x - b.x);
-      let line = '';
-      for (let i = 0; i < row.items.length; i++) {
-        if (i > 0) {
-          const prev = row.items[i - 1];
-          const gap = row.items[i].x - (prev.x + prev.w);
-          line += gap > 22 ? '\t' : ' ';
-        }
-        line += row.items[i].text;
+        const sp: PdfSpan = {
+          page: pageNum,
+          x: visualX,
+          y: visualY,
+          w: visualW,
+          text: str,
+        };
+        pageSpans.push(sp);
+        allSpans.push(sp);
       }
-      if (line.trim()) rowPageLines.push(line.trim());
-    }
-  }
 
-  const columnarText = tryBuildColumnarTimetableText(allSpans, pageWidths, pageHeights);
-  const genericPdfTable = !columnarText
-    ? reconstructGenericPdfTable(allSpans, pageHeights)
-    : null;
-  const structuredTables = genericPdfTable ? [genericPdfTable] : undefined;
-  const genericFormatted = genericPdfTable
-    ? formatStructuredTablesForAi([genericPdfTable]).text
-    : undefined;
-  const genericTsv = genericPdfTable ? structuredSheetToTsvText(genericPdfTable) : '';
-  const combinedText = (columnarText || genericTsv || rowPageLines.join('\n')).trim();
-  const cleanCharCount = combinedText.replace(/=== 第 \d+ 页 ===|\s+/g, '').length;
+      // Standard row-by-row TSV fallback (visual y ascending = top-to-bottom)
+      pageSpans.sort((a, b) => a.y - b.y || a.x - b.x);
+      const rows: Array<{ y: number; items: PdfSpan[] }> = [];
+      for (const sp of pageSpans) {
+        const existing = rows.find((r) => Math.abs(r.y - sp.y) <= 4.5);
+        if (existing) existing.items.push(sp);
+        else rows.push({ y: sp.y, items: [sp] });
+      }
 
-  let imageDataUrl: string | undefined;
-  const imageDataUrls: string[] = [];
-  let isScannedPdf = false;
-  if (cleanCharCount < 25 && pdf.numPages >= 1) {
-    isScannedPdf = true;
-    const maxRenderPages = Math.min(pdf.numPages, 6);
-    for (let pageNum = 1; pageNum <= maxRenderPages; pageNum++) {
-      try {
-        const renderPage = await pdf.getPage(pageNum);
-        const baseViewport = renderPage.getViewport({ scale: 1 });
-        // Scale proportionally to crisp high-res without cropping wide landscape pages
-        const longestSide = Math.max(baseViewport.width, baseViewport.height, 1);
-        const fitScale = Math.min(2.5, 2400 / longestSide);
-        const viewport = renderPage.getViewport({ scale: fitScale });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(viewport.width));
-        canvas.height = Math.max(1, Math.round(viewport.height));
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          await renderPage.render({ canvasContext: ctx, viewport, canvas }).promise;
-          imageDataUrls.push(canvas.toDataURL('image/png'));
+      if (maxPages > 1) rowPageLines.push(`=== 第 ${pageNum} 页 ===`);
+      for (const row of rows) {
+        row.items.sort((a, b) => a.x - b.x);
+        let line = '';
+        for (let i = 0; i < row.items.length; i++) {
+          if (i > 0) {
+            const prev = row.items[i - 1];
+            const gap = row.items[i].x - (prev.x + prev.w);
+            line += gap > 22 ? '\t' : ' ';
+          }
+          line += row.items[i].text;
         }
-      } catch {
-        // ignore individual page render failure
+        if (line.trim()) rowPageLines.push(line.trim());
       }
     }
-    imageDataUrl = imageDataUrls[0];
-  }
 
-  return {
-    kind: isScannedPdf && imageDataUrl ? 'image' : 'text',
-    text: combinedText,
-    aiStructuredText: (columnarText || genericFormatted)?.trim() || undefined,
-    structuredTables,
-    imageDataUrl,
-    imageDataUrls: imageDataUrls.length > 0 ? imageDataUrls : undefined,
-    sourceFile: file,
-    isPdf: true,
-    formatLabel: isScannedPdf
-      ? `扫描版 PDF (${imageDataUrls.length}/${pdf.numPages} 页 · 已转高清无损原图)`
-      : columnarText
-        ? `教务课表 PDF (${pdf.numPages} 页 · 已自动按星期分栏拼接)`
-        : genericPdfTable
-          ? `PDF 表格 (${pdf.numPages} 页 · 已按列坐标还原)`
-          : `PDF 文档 (${pdf.numPages} 页)`,
-    pageCount: pdf.numPages,
-    isScannedPdf,
-  };
+    const columnarText = tryBuildColumnarTimetableText(allSpans, pageWidths, pageHeights);
+    const genericPdfTable = !columnarText
+      ? reconstructGenericPdfTable(allSpans, pageHeights)
+      : null;
+    const structuredTables = genericPdfTable ? [genericPdfTable] : undefined;
+    const genericFormatted = genericPdfTable
+      ? formatStructuredTablesForAi([genericPdfTable]).text
+      : undefined;
+    const genericTsv = genericPdfTable ? structuredSheetToTsvText(genericPdfTable) : '';
+    const combinedText = (columnarText || genericTsv || rowPageLines.join('\n')).trim();
+    const cleanCharCount = combinedText.replace(/=== 第 \d+ 页 ===|\s+/g, '').length;
+
+    let imageDataUrl: string | undefined;
+    const imageDataUrls: string[] = [];
+    let isScannedPdf = false;
+    if (cleanCharCount < 25 && pdf.numPages >= 1) {
+      isScannedPdf = true;
+      const maxRenderPages = Math.min(pdf.numPages, 6);
+      for (let pageNum = 1; pageNum <= maxRenderPages; pageNum++) {
+        let canvas: HTMLCanvasElement | null = null;
+        try {
+          const renderPage = await pdf.getPage(pageNum);
+          const baseViewport = renderPage.getViewport({ scale: 1 });
+          // Scale proportionally to crisp high-res without cropping wide landscape pages
+          const longestSide = Math.max(baseViewport.width, baseViewport.height, 1);
+          const fitScale = Math.min(2.5, 2400 / longestSide);
+          const viewport = renderPage.getViewport({ scale: fitScale });
+          canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(viewport.width));
+          canvas.height = Math.max(1, Math.round(viewport.height));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            await renderPage.render({ canvasContext: ctx, viewport, canvas }).promise;
+            imageDataUrls.push(canvas.toDataURL('image/png'));
+          }
+          renderPage.cleanup?.();
+        } catch {
+          // ignore individual page render failure
+        } finally {
+          if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
+        }
+      }
+      imageDataUrl = imageDataUrls[0];
+    }
+
+    return {
+      kind: isScannedPdf && imageDataUrl ? 'image' : 'text',
+      text: combinedText,
+      aiStructuredText: (columnarText || genericFormatted)?.trim() || undefined,
+      structuredTables,
+      imageDataUrl,
+      imageDataUrls: imageDataUrls.length > 0 ? imageDataUrls : undefined,
+      sourceFile: file,
+      isPdf: true,
+      formatLabel: isScannedPdf
+        ? `扫描版 PDF (${imageDataUrls.length}/${pdf.numPages} 页 · 已转高清无损原图)`
+        : columnarText
+          ? `教务课表 PDF (${pdf.numPages} 页 · 已自动按星期分栏拼接)`
+          : genericPdfTable
+            ? `PDF 表格 (${pdf.numPages} 页 · 已按列坐标还原)`
+            : `PDF 文档 (${pdf.numPages} 页)`,
+      pageCount: pdf.numPages,
+      isScannedPdf,
+    };
+  } finally {
+    await loadingTask.destroy().catch(() => {});
+  }
 }
 
 async function extractExcelFile(file: File): Promise<ExtractedDocument> {

@@ -44,28 +44,26 @@ import {
   loadSupabaseConfig,
   saveLocalSupabaseConfig,
 } from '../services/supabase';
-import { normalizeCloudAccount } from '../utils/supabaseConfig';
+import { formatCloudAccountDisplay, normalizeCloudAccount } from '../utils/supabaseConfig';
 import {
-  deleteCloudCourse,
-  deleteCloudCoursesBatch,
-  deleteCloudList,
-  deleteCloudSubtask,
-  deleteCloudSubtasksBatch,
-  deleteCloudTask,
-  deleteCloudTasksBatch,
+  executeOfflineSyncOp,
   fetchAllCloudData,
   migrateSnapshotToCloud,
-  replaceOrAppendCloudCourses,
   subscribeCloudRealtime,
-  upsertCloudCourse,
-  upsertCloudList,
-  upsertCloudSubtask,
-  upsertCloudSubtasksBatch,
-  upsertCloudTask,
-  upsertCloudTasksBatch,
-  upsertCloudTimetableSettings,
-  upsertCloudAiConfig,
 } from '../services/syncEngine';
+import {
+  enqueueOfflineSyncOps,
+  flushOfflineSyncQueueEntries,
+  loadOfflineSyncQueue,
+  type OfflineSyncOp,
+} from '../services/offlineSyncQueue';
+import { useCurrentDate } from './useCurrentDate';
+import { buildScheduleIcs } from '../utils/icsExport';
+import { saveExportFile } from '../utils/fileExport';
+import {
+  loadReminderEnabled,
+  saveReminderEnabled,
+} from '../utils/reminders';
 import {
   isUiSoundEnabled,
   playSoftSwitchTick,
@@ -84,16 +82,15 @@ import {
 } from '../utils/appIcon';
 import {
   clearLegacyUnscopedAiConfig,
-  createDefaultAiConfig,
-  hasAiApiKey,
   loadAiConfig,
-  loadCachedAiPlan,
+  mergeRemoteAiConfig,
+  prepareAiConfigForCloudSync,
   saveAiConfig,
 } from '../services/aiConfigStore';
 import {
   addDaysYMD,
+  computeNextRepeatDates,
   formatRelativeDue,
-  getNextRepeatDate,
   getTodayYMD,
   isOverdue,
   isTaskActiveOnDate,
@@ -221,7 +218,17 @@ export function useTasksApp() {
   );
   const [customTags, setCustomTags] = useState<string[]>(() => loadSavedCustomTags());
   const [snackbar, setSnackbar] = useState<SnackbarMessage | null>(null);
-  const [minuteTick, setMinuteTick] = useState(() => Math.floor(Date.now() / 60000));
+  const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
+
+  // Upcoming class & exam reminder preference
+  const [reminderEnabled, setReminderEnabledState] = useState<boolean>(() => loadReminderEnabled());
+  const toggleReminderEnabled = useCallback(() => {
+    setReminderEnabledState((prev) => {
+      const next = !prev;
+      saveReminderEnabled(next);
+      return next;
+    });
+  }, []);
 
   // AI Assistant state
   const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig(null));
@@ -259,10 +266,15 @@ export function useTasksApp() {
   dataRef.current = data;
   const activeUserIdRef = useRef<string | null>(null);
   const pendingCloudWritesRef = useRef(0);
+  const flushingQueueRef = useRef<Promise<{ remainingCount: number; error: Error | null }> | null>(null);
+  const flushPendingCloudQueueRef = useRef<() => Promise<{ remainingCount: number; error: Error | null }>>(
+    async () => ({ remainingCount: 0, error: null }),
+  );
   const localMutationEpochRef = useRef(0);
   const cloudFetchSeqRef = useRef(0);
   const deferredRealtimeRefreshRef = useRef(false);
   const refreshCloudDataRef = useRef<(silent?: boolean) => Promise<void>>(async () => {});
+  const currentToday = useCurrentDate();
 
   useEffect(() => () => window.clearTimeout(snackbarTimerRef.current), []);
 
@@ -270,8 +282,31 @@ export function useTasksApp() {
   const isCloudActive = Boolean(client && user);
 
   useEffect(() => {
+    const isDark = theme === 'dark';
     document.documentElement.setAttribute('data-theme', theme);
     saveTheme(theme);
+
+    // Keep PWA/browser chrome and Android status/navigation bars matched to in-app theme toggle
+    const barColor = isDark ? '#131314' : '#F8FAFD';
+    document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((meta) => {
+      meta.setAttribute('content', barColor);
+    });
+    const androidBridge = (
+      window as unknown as {
+        TasksAndroidBridge?: { setSystemBarTheme?: (dark: boolean) => void };
+        desktopApp?: { setTheme?: (mode: 'light' | 'dark') => void };
+      }
+    );
+    try {
+      androidBridge.TasksAndroidBridge?.setSystemBarTheme?.(isDark);
+    } catch {
+      // ignore if native bridge unavailable
+    }
+    try {
+      androidBridge.desktopApp?.setTheme?.(theme);
+    } catch {
+      // ignore if desktop bridge unavailable
+    }
   }, [theme]);
 
   const toggleTheme = useCallback(() => {
@@ -310,36 +345,6 @@ export function useTasksApp() {
     [showSnackbar],
   );
 
-  // Keep time-sensitive badges (remaining today's courses, overdue status, local next-plan) live every minute
-  useEffect(() => {
-    const syncTick = () => setMinuteTick(Math.floor(Date.now() / 60000));
-    const timer = window.setInterval(syncTick, 30 * 1000);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') syncTick();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, []);
-
-  // Optional auto-analyze on open if user configured AI key & turned on autoAnalyzeOnOpen
-  const hasAutoAnalyzedRef = useRef(false);
-  useEffect(() => {
-    if (!hasAiApiKey(aiConfig) || !aiConfig.autoAnalyzeOnOpen || hasAutoAnalyzedRef.current) return;
-    const cached = loadCachedAiPlan();
-    const ageMs = cached ? Date.now() - new Date(cached.generatedAt).getTime() : Infinity;
-    if (cached?.source === 'ai' && ageMs < 15 * 60 * 1000) return;
-
-    hasAutoAnalyzedRef.current = true;
-    import('../services/aiService')
-      .then(({ generateAiNextPlan }) => generateAiNextPlan(aiConfig, dataRef.current))
-      .catch(() => {
-        // Non-blocking background refresh
-      });
-  }, [aiConfig]);
-
   const updateAiConfig = useCallback(
     async (next: AiConfig): Promise<{ synced: boolean; error?: string }> => {
       const uid = user?.id || null;
@@ -347,35 +352,41 @@ export function useTasksApp() {
       aiConfigRef.current = next;
       saveAiConfig(next, uid);
       if (client && user) {
-        try {
-          await upsertCloudAiConfig(client, user.id, dataRef.current.timetableSettings, next);
-          showSnackbar(`AI 配置已同步到云端账号（${user.email}）`);
-          return { synced: true };
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : '云端写入失败';
-          showSnackbar(`AI 配置已存本机，但云端同步失败：${msg}`);
-          return { synced: false, error: msg };
+        const cloudPayload = prepareAiConfigForCloudSync(next);
+        const displayId = formatCloudAccountDisplay(user.email);
+        const queued = enqueueOfflineSyncOps(user.id, [
+          {
+            type: 'upsert_ai_config',
+            timetableSettings: dataRef.current.timetableSettings,
+            aiConfig: cloudPayload,
+          },
+        ]);
+        setPendingOfflineCount(queued.length);
+
+        if (!navigator.onLine) {
+          setSyncState('offline');
+          showSnackbar('已存本机，联网后将自动同步 AI 配置');
+          return { synced: false };
         }
+
+        const res = await flushPendingCloudQueueRef.current();
+        if (!res.error && res.remainingCount === 0) {
+          setSyncState('synced');
+          showSnackbar(
+            next.syncKeysToCloud === false
+              ? `AI 偏好已同步至 ${displayId}（密钥仅存本机）`
+              : `AI 配置已同步至 ${displayId}`,
+          );
+          return { synced: true };
+        }
+        const msg = res.error?.message || '云端写入失败';
+        showSnackbar(`AI 配置已存本机并排队，联网后自动重试：${msg}`);
+        return { synced: false, error: msg };
       }
       return { synced: false };
     },
     [client, user, showSnackbar],
   );
-
-  const refreshAiNextPlan = useCallback(async () => {
-    try {
-      const { generateAiNextPlan } = await import('../services/aiService');
-      const plan = await generateAiNextPlan(aiConfig, dataRef.current);
-      if (plan.source === 'ai') {
-        showSnackbar('AI 已结合最新课表与待办更新建议');
-      } else {
-        showSnackbar('已按当前课表与待办刷新本地建议');
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI 分析失败';
-      showSnackbar(msg);
-    }
-  }, [aiConfig, showSnackbar]);
 
   // Auth listener when Supabase client is configured
   useEffect(() => {
@@ -451,13 +462,70 @@ export function useTasksApp() {
     };
   }, [client]);
 
+  const flushPendingCloudQueue = useCallback(async (): Promise<{
+    remainingCount: number;
+    error: Error | null;
+  }> => {
+    if (!client || !user) return { remainingCount: 0, error: null };
+    if (flushingQueueRef.current) return flushingQueueRef.current;
+
+    const initial = loadOfflineSyncQueue(user.id);
+    if (initial.length === 0) {
+      setPendingOfflineCount(0);
+      return { remainingCount: 0, error: null };
+    }
+    if (!navigator.onLine) {
+      setPendingOfflineCount(initial.length);
+      setSyncState('offline');
+      return { remainingCount: initial.length, error: new Error('当前处于离线状态') };
+    }
+
+    const runner = (async () => {
+      pendingCloudWritesRef.current += 1;
+      setSyncState('syncing');
+      try {
+        const res = await flushOfflineSyncQueueEntries(user.id, (op) =>
+          executeOfflineSyncOp(client, user.id, op),
+        );
+        setPendingOfflineCount(res.remainingCount);
+        if (res.error) {
+          setSyncState(navigator.onLine ? 'error' : 'offline');
+          setSyncError(res.error.message);
+          return { remainingCount: res.remainingCount, error: res.error };
+        }
+        setLastSyncedAt(new Date());
+        setSyncError(null);
+        return { remainingCount: 0, error: null };
+      } finally {
+        pendingCloudWritesRef.current = Math.max(0, pendingCloudWritesRef.current - 1);
+        flushingQueueRef.current = null;
+      }
+    })();
+
+    flushingQueueRef.current = runner;
+    return runner;
+  }, [client, user]);
+  flushPendingCloudQueueRef.current = flushPendingCloudQueue;
+
   const refreshCloudData = useCallback(
     async (silent = false) => {
       if (!client || !user) return;
+      const queuedBefore = loadOfflineSyncQueue(user.id);
+      setPendingOfflineCount(queuedBefore.length);
       if (!navigator.onLine) {
         setSyncState('offline');
         return;
       }
+
+      // CRITICAL: Always replay local offline mutations to Supabase BEFORE pulling remote data
+      // so offline edits are never silently overwritten upon reconnecting.
+      if (queuedBefore.length > 0) {
+        const flushRes = await flushPendingCloudQueue();
+        if (flushRes.remainingCount > 0 || flushRes.error) {
+          return;
+        }
+      }
+
       if (silent && pendingCloudWritesRef.current > 0) {
         deferredRealtimeRefreshRef.current = true;
         return;
@@ -477,20 +545,17 @@ export function useTasksApp() {
           }
           return;
         }
+        // Double-check no offline edits were queued while fetchAllCloudData was in flight
+        if (loadOfflineSyncQueue(user.id).length > 0) {
+          return;
+        }
 
         setData(remote);
         saveCloudCache(user.id, remote);
 
-        // Strictly sync THIS account's own AI config from Supabase (never copy another account's local key!)
-        const remoteAi = remote.aiConfig;
-        const nextAi: AiConfig =
-          remoteAi && typeof remoteAi === 'object'
-            ? {
-                ...createDefaultAiConfig(),
-                ...remoteAi,
-              }
-            : createDefaultAiConfig();
+        // Strictly sync THIS account's own AI config from Supabase (honoring local-only key preference)
         const curAi = aiConfigRef.current;
+        const nextAi = mergeRemoteAiConfig(remote.aiConfig, curAi);
         const changed =
           nextAi.providerId !== curAi.providerId ||
           nextAi.baseUrl !== curAi.baseUrl ||
@@ -500,7 +565,8 @@ export function useTasksApp() {
           nextAi.browserNotifyEnabled !== curAi.browserNotifyEnabled ||
           Boolean(nextAi.ocrEnabled) !== Boolean(curAi.ocrEnabled) ||
           (nextAi.ocrApiKey || '') !== (curAi.ocrApiKey || '') ||
-          (nextAi.ocrEndpoint || '') !== (curAi.ocrEndpoint || '');
+          (nextAi.ocrEndpoint || '') !== (curAi.ocrEndpoint || '') ||
+          (nextAi.syncKeysToCloud !== false) !== (curAi.syncKeysToCloud !== false);
         if (changed) {
           setAiConfig(nextAi);
           aiConfigRef.current = nextAi;
@@ -519,7 +585,7 @@ export function useTasksApp() {
         setSyncError(msg);
       }
     },
-    [client, user],
+    [client, user, flushPendingCloudQueue],
   );
   refreshCloudDataRef.current = refreshCloudData;
 
@@ -574,7 +640,10 @@ export function useTasksApp() {
   }, [isCloudActive]);
 
   const commitAndSync = useCallback(
-    (updater: (prev: AppDataSnapshot) => AppDataSnapshot, cloudTask?: () => Promise<void>) => {
+    (
+      updater: (prev: AppDataSnapshot) => AppDataSnapshot,
+      cloudOps?: OfflineSyncOp | OfflineSyncOp[],
+    ) => {
       localMutationEpochRef.current += 1;
       setData((prev) => {
         const next = updater(prev);
@@ -586,31 +655,29 @@ export function useTasksApp() {
         return next;
       });
 
-      if (isCloudActive && cloudTask) {
-        pendingCloudWritesRef.current += 1;
-        setSyncState('syncing');
-        cloudTask()
-          .then(() => {
-            pendingCloudWritesRef.current = Math.max(0, pendingCloudWritesRef.current - 1);
-            if (pendingCloudWritesRef.current === 0) {
-              setLastSyncedAt(new Date());
-              setSyncState('synced');
-              setSyncError(null);
-              if (deferredRealtimeRefreshRef.current) {
-                deferredRealtimeRefreshRef.current = false;
-                void refreshCloudDataRef.current(true);
-              }
+      if (isCloudActive && user && cloudOps) {
+        const ops = Array.isArray(cloudOps) ? cloudOps : [cloudOps];
+        if (ops.length === 0) return;
+        const queued = enqueueOfflineSyncOps(user.id, ops);
+        setPendingOfflineCount(queued.length);
+
+        if (!navigator.onLine) {
+          setSyncState('offline');
+          return;
+        }
+
+        void flushPendingCloudQueue().then((res) => {
+          if (res.remainingCount === 0 && !res.error) {
+            setSyncState('synced');
+            if (deferredRealtimeRefreshRef.current) {
+              deferredRealtimeRefreshRef.current = false;
+              void refreshCloudDataRef.current(true);
             }
-          })
-          .catch((err) => {
-            pendingCloudWritesRef.current = Math.max(0, pendingCloudWritesRef.current - 1);
-            const msg = err instanceof Error ? err.message : '同步失败';
-            setSyncState(navigator.onLine ? 'error' : 'offline');
-            setSyncError(msg);
-          });
+          }
+        });
       }
     },
-    [isCloudActive, user],
+    [isCloudActive, user, flushPendingCloudQueue],
   );
 
   const defaultListId = useMemo(() => {
@@ -657,12 +724,12 @@ export function useTasksApp() {
 
       commitAndSync(
         (prev) => ({ ...prev, tasks: [newTask, ...prev.tasks] }),
-        client && user ? () => upsertCloudTask(client, user.id, newTask) : undefined,
+        { type: 'upsert_task', task: newTask },
       );
 
       return newTask;
     },
-    [commitAndSync, client, user, defaultListId],
+    [commitAndSync, defaultListId],
   );
 
   const importExamTasksBatch = useCallback(
@@ -721,24 +788,23 @@ export function useTasksApp() {
 
       if (newTasks.length === 0) return;
 
+      const examOps: OfflineSyncOp[] = [];
+      if (createdList) examOps.push({ type: 'upsert_list', list: createdList });
+      examOps.push({ type: 'upsert_tasks', tasks: newTasks });
+
       commitAndSync(
         (prev) => ({
           ...prev,
           lists: createdList ? [...prev.lists, createdList] : prev.lists,
           tasks: [...newTasks, ...prev.tasks],
         }),
-        client && user
-          ? async () => {
-              if (createdList) await upsertCloudList(client, user.id, createdList);
-              await upsertCloudTasksBatch(client, user.id, newTasks);
-            }
-          : undefined,
+        examOps,
       );
 
       setActiveView({ kind: 'list', id: resolvedListId });
       showSnackbar(`已一键导入 ${newTasks.length} 条考试/复习日程`);
     },
-    [commitAndSync, client, user, defaultListId, showSnackbar],
+    [commitAndSync, defaultListId, showSnackbar],
   );
 
   const updateTask = useCallback(
@@ -763,10 +829,10 @@ export function useTasksApp() {
           ...prev,
           tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
         }),
-        client && user ? () => upsertCloudTask(client, user.id, updated) : undefined,
+        { type: 'upsert_task', task: updated },
       );
     },
-    [commitAndSync, client, user],
+    [commitAndSync],
   );
 
   const toggleTaskComplete = useCallback(
@@ -784,19 +850,40 @@ export function useTasksApp() {
       };
 
       let nextRecurringTask: TaskItem | null = null;
+      let nextRecurringSubtasks: Subtask[] = [];
       if (willComplete && existing.repeatRule !== 'none') {
-        const nextDate = getNextRepeatDate(existing.dueDate, existing.repeatRule);
-        if (nextDate) {
+        const nextDates = computeNextRepeatDates(existing.startDate, existing.dueDate, existing.repeatRule);
+        if (nextDates) {
+          const nextTaskId = generateId();
           nextRecurringTask = {
             ...existing,
-            id: generateId(),
-            dueDate: nextDate,
+            id: nextTaskId,
+            startDate: nextDates.startDate,
+            dueDate: nextDates.dueDate,
             isCompleted: false,
             completedAt: null,
             createdAt: now,
             updatedAt: now,
           };
+          const sourceSubs = dataRef.current.subtasks
+            .filter((s) => s.taskId === taskId)
+            .sort((a, b) => a.sortOrder - b.sortOrder);
+          nextRecurringSubtasks = sourceSubs.map((s, idx) => ({
+            id: generateId(),
+            taskId: nextTaskId,
+            title: s.title,
+            isCompleted: false,
+            sortOrder: idx,
+            createdAt: now,
+            updatedAt: now,
+          }));
         }
+      }
+
+      const toggleOps: OfflineSyncOp[] = [{ type: 'upsert_task', task: updatedTask }];
+      if (nextRecurringTask) toggleOps.push({ type: 'upsert_task', task: nextRecurringTask });
+      if (nextRecurringSubtasks.length > 0) {
+        toggleOps.push({ type: 'upsert_subtasks', subtasks: nextRecurringSubtasks });
       }
 
       commitAndSync(
@@ -805,15 +892,12 @@ export function useTasksApp() {
           tasks: nextRecurringTask
             ? [nextRecurringTask, ...prev.tasks.map((t) => (t.id === taskId ? updatedTask : t))]
             : prev.tasks.map((t) => (t.id === taskId ? updatedTask : t)),
+          subtasks:
+            nextRecurringSubtasks.length > 0
+              ? [...prev.subtasks, ...nextRecurringSubtasks]
+              : prev.subtasks,
         }),
-        client && user
-          ? async () => {
-              await upsertCloudTask(client, user.id, updatedTask);
-              if (nextRecurringTask) {
-                await upsertCloudTask(client, user.id, nextRecurringTask);
-              }
-            }
-          : undefined,
+        toggleOps,
       );
 
       if (willComplete) {
@@ -824,24 +908,25 @@ export function useTasksApp() {
           : `已完成「${existing.title}」`;
 
         showSnackbar(msg, '撤销', () => {
+          const restored = { ...undoPrev, updatedAt: nowIso() };
+          const undoOps: OfflineSyncOp[] = [{ type: 'upsert_task', task: restored }];
+          if (createdNextId) undoOps.push({ type: 'delete_task', taskId: createdNextId });
           commitAndSync(
             (prev) => ({
               ...prev,
               tasks: prev.tasks
                 .filter((t) => t.id !== createdNextId)
-                .map((t) => (t.id === taskId ? { ...undoPrev, updatedAt: nowIso() } : t)),
+                .map((t) => (t.id === taskId ? restored : t)),
+              subtasks: createdNextId
+                ? prev.subtasks.filter((s) => s.taskId !== createdNextId)
+                : prev.subtasks,
             }),
-            client && user
-              ? async () => {
-                  await upsertCloudTask(client, user.id, { ...undoPrev, updatedAt: nowIso() });
-                  if (createdNextId) await deleteCloudTask(client, user.id, createdNextId);
-                }
-              : undefined,
+            undoOps,
           );
         });
       }
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const toggleTaskStar = useCallback(
@@ -867,28 +952,25 @@ export function useTasksApp() {
           tasks: prev.tasks.filter((t) => t.id !== taskId),
           subtasks: prev.subtasks.filter((s) => s.taskId !== taskId),
         }),
-        client && user ? () => deleteCloudTask(client, user.id, taskId) : undefined,
+        { type: 'delete_task', taskId },
       );
 
       showSnackbar(`已删除「${existing.title}」`, '撤销', () => {
+        const undoDelOps: OfflineSyncOp[] = [{ type: 'upsert_task', task: existing }];
+        if (relatedSubtasks.length > 0) {
+          undoDelOps.push({ type: 'upsert_subtasks', subtasks: relatedSubtasks });
+        }
         commitAndSync(
           (prev) => ({
             ...prev,
             tasks: [existing, ...prev.tasks],
             subtasks: [...prev.subtasks, ...relatedSubtasks],
           }),
-          client && user
-            ? async () => {
-                await upsertCloudTask(client, user.id, existing);
-                if (relatedSubtasks.length > 0) {
-                  await upsertCloudSubtasksBatch(client, user.id, relatedSubtasks);
-                }
-              }
-            : undefined,
+          undoDelOps,
         );
       });
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const reorderTasks = useCallback(
@@ -910,10 +992,10 @@ export function useTasksApp() {
 
       commitAndSync(
         (prev) => ({ ...prev, tasks: updated }),
-        client && user ? () => upsertCloudTasksBatch(client, user.id, changed) : undefined,
+        changed.length > 0 ? { type: 'upsert_tasks', tasks: changed } : undefined,
       );
     },
-    [commitAndSync, client, user],
+    [commitAndSync],
   );
 
   const rescheduleOverdueToToday = useCallback(() => {
@@ -924,6 +1006,7 @@ export function useTasksApp() {
     );
     if (overdue.length === 0) return;
 
+    const prevOverdue = overdue.map((t) => ({ ...t }));
     const updatedTasks = overdue.map((t) => ({
       ...t,
       dueDate: today,
@@ -937,16 +1020,29 @@ export function useTasksApp() {
         ...prev,
         tasks: prev.tasks.map((t) => updatedMap.get(t.id) || t),
       }),
-      client && user ? () => upsertCloudTasksBatch(client, user.id, updatedTasks) : undefined,
+      { type: 'upsert_tasks', tasks: updatedTasks },
     );
 
-    showSnackbar(`已将 ${overdue.length} 项逾期日程顺延至今天`);
-  }, [commitAndSync, client, user, showSnackbar]);
+    showSnackbar(`已将 ${overdue.length} 项逾期日程顺延至今天`, '撤销', () => {
+      const restoreNow = nowIso();
+      const restored = prevOverdue.map((t) => ({ ...t, updatedAt: restoreNow }));
+      const restoreMap = new Map(restored.map((t) => [t.id, t]));
+      commitAndSync(
+        (prev) => ({
+          ...prev,
+          tasks: prev.tasks.map((t) => restoreMap.get(t.id) || t),
+        }),
+        { type: 'upsert_tasks', tasks: restored },
+      );
+    });
+  }, [commitAndSync, showSnackbar]);
 
   const clearCompletedTasks = useCallback(
     (taskIds: string[]) => {
       if (taskIds.length === 0) return;
       const idSet = new Set(taskIds);
+      const removedTasks = dataRef.current.tasks.filter((t) => idSet.has(t.id));
+      const removedSubtasks = dataRef.current.subtasks.filter((s) => idSet.has(s.taskId));
       setSelectedTaskId((cur) => (cur && idSet.has(cur) ? null : cur));
       commitAndSync(
         (prev) => ({
@@ -954,11 +1050,23 @@ export function useTasksApp() {
           tasks: prev.tasks.filter((t) => !idSet.has(t.id)),
           subtasks: prev.subtasks.filter((s) => !idSet.has(s.taskId)),
         }),
-        client && user ? () => deleteCloudTasksBatch(client, user.id, taskIds) : undefined,
+        { type: 'delete_tasks', taskIds },
       );
-      showSnackbar(`已清理 ${taskIds.length} 项已完成任务`);
+      showSnackbar(`已清理 ${taskIds.length} 项已完成任务`, '撤销', () => {
+        const undoOps: OfflineSyncOp[] = [];
+        if (removedTasks.length > 0) undoOps.push({ type: 'upsert_tasks', tasks: removedTasks });
+        if (removedSubtasks.length > 0) undoOps.push({ type: 'upsert_subtasks', subtasks: removedSubtasks });
+        commitAndSync(
+          (prev) => ({
+            ...prev,
+            tasks: [...removedTasks, ...prev.tasks],
+            subtasks: [...prev.subtasks, ...removedSubtasks],
+          }),
+          undoOps,
+        );
+      });
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   // =========================================================================
@@ -981,10 +1089,10 @@ export function useTasksApp() {
       };
       commitAndSync(
         (prev) => ({ ...prev, subtasks: [...prev.subtasks, sub] }),
-        client && user ? () => upsertCloudSubtask(client, user.id, sub) : undefined,
+        { type: 'upsert_subtask', subtask: sub },
       );
     },
-    [commitAndSync, client, user],
+    [commitAndSync],
   );
 
   const updateSubtask = useCallback(
@@ -997,10 +1105,10 @@ export function useTasksApp() {
           ...prev,
           subtasks: prev.subtasks.map((s) => (s.id === subtaskId ? updated : s)),
         }),
-        client && user ? () => upsertCloudSubtask(client, user.id, updated) : undefined,
+        { type: 'upsert_subtask', subtask: updated },
       );
     },
-    [commitAndSync, client, user],
+    [commitAndSync],
   );
 
   const deleteSubtask = useCallback(
@@ -1010,10 +1118,10 @@ export function useTasksApp() {
           ...prev,
           subtasks: prev.subtasks.filter((s) => s.id !== subtaskId),
         }),
-        client && user ? () => deleteCloudSubtask(client, user.id, subtaskId) : undefined,
+        { type: 'delete_subtask', subtaskId },
       );
     },
-    [commitAndSync, client, user],
+    [commitAndSync],
   );
 
   // =========================================================================
@@ -1035,13 +1143,13 @@ export function useTasksApp() {
       };
       commitAndSync(
         (prev) => ({ ...prev, lists: [...prev.lists, newList] }),
-        client && user ? () => upsertCloudList(client, user.id, newList) : undefined,
+        { type: 'upsert_list', list: newList },
       );
       setActiveView({ kind: 'list', id: newList.id });
       showSnackbar(`已创建列表「${cleaned}」`);
       return newList;
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const updateList = useCallback(
@@ -1059,10 +1167,10 @@ export function useTasksApp() {
           ...prev,
           lists: prev.lists.map((l) => (l.id === listId ? updated : l)),
         }),
-        client && user ? () => upsertCloudList(client, user.id, updated) : undefined,
+        { type: 'upsert_list', list: updated },
       );
     },
-    [commitAndSync, client, user],
+    [commitAndSync],
   );
 
   const deleteList = useCallback(
@@ -1074,9 +1182,9 @@ export function useTasksApp() {
       const target = dataRef.current.lists.find((l) => l.id === listId);
       if (!target) return;
 
-      const removedTaskIds = new Set(
-        dataRef.current.tasks.filter((t) => t.listId === listId).map((t) => t.id),
-      );
+      const removedTasks = dataRef.current.tasks.filter((t) => t.listId === listId);
+      const removedTaskIds = new Set(removedTasks.map((t) => t.id));
+      const removedSubtasks = dataRef.current.subtasks.filter((s) => removedTaskIds.has(s.taskId));
       setSelectedTaskId((cur) => (cur && removedTaskIds.has(cur) ? null : cur));
       if (activeView.kind === 'list' && activeView.id === listId) {
         setActiveView({ kind: 'smart', id: 'today' });
@@ -1097,12 +1205,25 @@ export function useTasksApp() {
           tasks: prev.tasks.filter((t) => t.listId !== listId),
           subtasks: prev.subtasks.filter((s) => !removedTaskIds.has(s.taskId)),
         }),
-        client && user ? () => deleteCloudList(client, user.id, listId) : undefined,
+        { type: 'delete_list', listId },
       );
 
-      showSnackbar(`已删除列表「${target.name}」`);
+      showSnackbar(`已删除列表「${target.name}」`, '撤销', () => {
+        const undoOps: OfflineSyncOp[] = [{ type: 'upsert_list', list: target }];
+        if (removedTasks.length > 0) undoOps.push({ type: 'upsert_tasks', tasks: removedTasks });
+        if (removedSubtasks.length > 0) undoOps.push({ type: 'upsert_subtasks', subtasks: removedSubtasks });
+        commitAndSync(
+          (prev) => ({
+            ...prev,
+            lists: [...prev.lists, target].sort((a, b) => a.sortOrder - b.sortOrder),
+            tasks: [...removedTasks, ...prev.tasks],
+            subtasks: [...prev.subtasks, ...removedSubtasks],
+          }),
+          undoOps,
+        );
+      });
     },
-    [commitAndSync, client, user, activeView, showSnackbar],
+    [commitAndSync, activeView, showSnackbar],
   );
 
   // =========================================================================
@@ -1135,12 +1256,12 @@ export function useTasksApp() {
 
       commitAndSync(
         (prev) => ({ ...prev, courses: [...prev.courses, course] }),
-        client && user ? () => upsertCloudCourse(client, user.id, course) : undefined,
+        { type: 'upsert_course', course },
       );
       showSnackbar(`已添加课程《${name}》`);
       return course;
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const updateCourse = useCallback(
@@ -1153,11 +1274,11 @@ export function useTasksApp() {
           ...prev,
           courses: prev.courses.map((c) => (c.id === courseId ? updated : c)),
         }),
-        client && user ? () => upsertCloudCourse(client, user.id, updated) : undefined,
+        { type: 'upsert_course', course: updated },
       );
       showSnackbar(`已更新课程《${updated.name}》`);
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const deleteCourse = useCallback(
@@ -1169,16 +1290,16 @@ export function useTasksApp() {
           ...prev,
           courses: prev.courses.filter((c) => c.id !== courseId),
         }),
-        client && user ? () => deleteCloudCourse(client, user.id, courseId) : undefined,
+        { type: 'delete_course', courseId },
       );
       showSnackbar(`已删除课程《${existing.name}》`, '撤销', () => {
         commitAndSync(
           (prev) => ({ ...prev, courses: [...prev.courses, existing] }),
-          client && user ? () => upsertCloudCourse(client, user.id, existing) : undefined,
+          { type: 'upsert_course', course: existing },
         );
       });
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const removeCourseWeeks = useCallback(
@@ -1203,7 +1324,7 @@ export function useTasksApp() {
           ...prev,
           courses: prev.courses.map((c) => (c.id === courseId ? updated : c)),
         }),
-        client && user ? () => upsertCloudCourse(client, user.id, updated) : undefined,
+        { type: 'upsert_course', course: updated },
       );
 
       showSnackbar(
@@ -1215,12 +1336,12 @@ export function useTasksApp() {
               ...prev,
               courses: prev.courses.map((c) => (c.id === courseId ? existing : c)),
             }),
-            client && user ? () => upsertCloudCourse(client, user.id, existing) : undefined,
+            { type: 'upsert_course', course: existing },
           );
         },
       );
     },
-    [commitAndSync, client, user, deleteCourse, showSnackbar],
+    [commitAndSync, deleteCourse, showSnackbar],
   );
 
   const applyCourseDedupePlan = useCallback(
@@ -1260,6 +1381,10 @@ export function useTasksApp() {
       const updatedById = new Map(trimmedUpdated.map((c) => [c.id, c]));
       const finalDeleteIds = removedOriginals.map((c) => c.id);
 
+      const dedupeOps: OfflineSyncOp[] = [];
+      if (finalDeleteIds.length > 0) dedupeOps.push({ type: 'delete_courses', courseIds: finalDeleteIds });
+      if (trimmedUpdated.length > 0) dedupeOps.push({ type: 'replace_courses', courses: trimmedUpdated, replaceAll: false });
+
       commitAndSync(
         (prev) => ({
           ...prev,
@@ -1267,16 +1392,7 @@ export function useTasksApp() {
             .filter((c) => !deleteSet.has(c.id))
             .map((c) => updatedById.get(c.id) || c),
         }),
-        client && user
-          ? async () => {
-              if (finalDeleteIds.length > 0) {
-                await deleteCloudCoursesBatch(client, user.id, finalDeleteIds);
-              }
-              if (trimmedUpdated.length > 0) {
-                await replaceOrAppendCloudCourses(client, user.id, trimmedUpdated, false);
-              }
-            }
-          : undefined,
+        dedupeOps,
       );
 
       const parts: string[] = [];
@@ -1293,19 +1409,11 @@ export function useTasksApp() {
               ...removedOriginals,
             ],
           }),
-          client && user
-            ? () =>
-                replaceOrAppendCloudCourses(
-                  client,
-                  user.id,
-                  [...removedOriginals, ...trimmedOriginals],
-                  false,
-                )
-            : undefined,
+          { type: 'replace_courses', courses: [...removedOriginals, ...trimmedOriginals], replaceAll: false },
         );
       });
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const deleteCoursesBatch = useCallback(
@@ -1320,26 +1428,17 @@ export function useTasksApp() {
           ...prev,
           courses: prev.courses.filter((c) => !idSet.has(c.id)),
         }),
-        client && user
-          ? () =>
-              deleteCloudCoursesBatch(
-                client,
-                user.id,
-                removed.map((c) => c.id),
-              )
-          : undefined,
+        { type: 'delete_courses', courseIds: removed.map((c) => c.id) },
       );
 
       showSnackbar(`已清理 ${removed.length} 条重复课程`, '撤销', () => {
         commitAndSync(
           (prev) => ({ ...prev, courses: [...prev.courses, ...removed] }),
-          client && user
-            ? () => replaceOrAppendCloudCourses(client, user.id, removed, false)
-            : undefined,
+          { type: 'replace_courses', courses: removed, replaceAll: false },
         );
       });
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const importCoursesBatch = useCallback(
@@ -1392,22 +1491,21 @@ export function useTasksApp() {
         }
       }
 
+      const importOps: OfflineSyncOp[] = [];
+      if (coursesToWrite.length > 0 || replaceAll) {
+        importOps.push({ type: 'replace_courses', courses: coursesToWrite, replaceAll });
+      }
+      if (nextSettings) {
+        importOps.push({ type: 'upsert_timetable_settings', settings: nextSettings });
+      }
+
       commitAndSync(
         (prev) => ({
           ...prev,
           courses: replaceAll ? coursesToWrite : [...prev.courses, ...coursesToWrite],
           timetableSettings: nextSettings || prev.timetableSettings,
         }),
-        client && user
-          ? async () => {
-              if (coursesToWrite.length > 0 || replaceAll) {
-                await replaceOrAppendCloudCourses(client, user.id, coursesToWrite, replaceAll);
-              }
-              if (nextSettings) {
-                await upsertCloudTimetableSettings(client, user.id, nextSettings);
-              }
-            }
-          : undefined,
+        importOps,
       );
 
       const periodNote = nextSettings ? `，并同步调整为 ${nextSettings.periods.length} 节动态作息` : '';
@@ -1418,7 +1516,7 @@ export function useTasksApp() {
           : `已追加导入 ${coursesToWrite.length} 门课程${skipNote}${periodNote}`,
       );
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const applyAiRescheduleAction = useCallback(
@@ -1436,6 +1534,16 @@ export function useTasksApp() {
 
       const prevOrig = prevCourses.find((c) => c.id === action.courseId);
 
+      const reschedOps: OfflineSyncOp[] = [];
+      if (plan.deletedCourseId) {
+        reschedOps.push({ type: 'delete_course', courseId: plan.deletedCourseId });
+      } else if (plan.updatedCourse) {
+        reschedOps.push({ type: 'upsert_course', course: plan.updatedCourse });
+      }
+      if (plan.addedCourse) {
+        reschedOps.push({ type: 'upsert_course', course: plan.addedCourse });
+      }
+
       commitAndSync(
         (prev) => {
           let nextCourses = prev.courses;
@@ -1451,21 +1559,17 @@ export function useTasksApp() {
           }
           return { ...prev, courses: nextCourses };
         },
-        client && user
-          ? async () => {
-              if (plan.deletedCourseId) {
-                await deleteCloudCourse(client, user.id, plan.deletedCourseId);
-              } else if (plan.updatedCourse) {
-                await upsertCloudCourse(client, user.id, plan.updatedCourse);
-              }
-              if (plan.addedCourse) {
-                await upsertCloudCourse(client, user.id, plan.addedCourse);
-              }
-            }
-          : undefined,
+        reschedOps,
       );
 
       showSnackbar(plan.summary, '撤销', () => {
+        const undoReschedOps: OfflineSyncOp[] = [];
+        if (plan.addedCourse) {
+          undoReschedOps.push({ type: 'delete_course', courseId: plan.addedCourse.id });
+        }
+        if (prevOrig) {
+          undoReschedOps.push({ type: 'upsert_course', course: prevOrig });
+        }
         commitAndSync(
           (prev) => {
             let restored = prev.courses;
@@ -1481,21 +1585,12 @@ export function useTasksApp() {
             }
             return { ...prev, courses: restored };
           },
-          client && user
-            ? async () => {
-                if (plan.addedCourse) {
-                  await deleteCloudCourse(client, user.id, plan.addedCourse.id);
-                }
-                if (prevOrig) {
-                  await upsertCloudCourse(client, user.id, prevOrig);
-                }
-              }
-            : undefined,
+          undoReschedOps,
         );
       });
       return true;
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const applyAiCreateTaskAction = useCallback(
@@ -1607,13 +1702,13 @@ export function useTasksApp() {
         }));
         commitAndSync(
           (prev) => ({ ...prev, subtasks: [...prev.subtasks, ...subs] }),
-          client && user ? () => upsertCloudSubtasksBatch(client, user.id, subs) : undefined,
+          { type: 'upsert_subtasks', subtasks: subs },
         );
       }
 
       return Boolean(created);
     },
-    [addTask, importExamTasksBatch, defaultListId, commitAndSync, client, user],
+    [addTask, importExamTasksBatch, defaultListId, commitAndSync],
   );
 
   const applyAiCreateTasksBatch = useCallback(
@@ -1760,6 +1855,11 @@ export function useTasksApp() {
       }));
       const listToCreate = createdExamList;
 
+      const batchOps: OfflineSyncOp[] = [];
+      if (listToCreate) batchOps.push({ type: 'upsert_list', list: listToCreate });
+      batchOps.push({ type: 'upsert_tasks', tasks: newTasks });
+      if (newSubtasks.length > 0) batchOps.push({ type: 'upsert_subtasks', subtasks: newSubtasks });
+
       commitAndSync(
         (prev) => ({
           ...prev,
@@ -1767,15 +1867,7 @@ export function useTasksApp() {
           tasks: [...newTasks, ...prev.tasks],
           subtasks: newSubtasks.length > 0 ? [...prev.subtasks, ...newSubtasks] : prev.subtasks,
         }),
-        client && user
-          ? async () => {
-              if (listToCreate) await upsertCloudList(client, user.id, listToCreate);
-              await upsertCloudTasksBatch(client, user.id, newTasks);
-              if (newSubtasks.length > 0) {
-                await upsertCloudSubtasksBatch(client, user.id, newSubtasks);
-              }
-            }
-          : undefined,
+        batchOps,
       );
 
       const addedIds = newTasks.map((t) => t.id);
@@ -1792,13 +1884,13 @@ export function useTasksApp() {
             tasks: prev.tasks.filter((t) => !addedIdSet.has(t.id)),
             subtasks: prev.subtasks.filter((s) => !addedIdSet.has(s.taskId)),
           }),
-          client && user ? () => deleteCloudTasksBatch(client, user.id, addedIds) : undefined,
+          { type: 'delete_tasks', taskIds: addedIds },
         );
       });
 
       return true;
     },
-    [defaultListId, commitAndSync, client, user, showSnackbar],
+    [defaultListId, commitAndSync, showSnackbar],
   );
 
   const applyAiBatchExamsAction = useCallback(
@@ -1852,11 +1944,11 @@ export function useTasksApp() {
       };
       commitAndSync(
         (prev) => ({ ...prev, timetableSettings: normalized }),
-        client && user ? () => upsertCloudTimetableSettings(client, user.id, normalized) : undefined,
+        { type: 'upsert_timetable_settings', settings: normalized },
       );
       showSnackbar(`已保存第 1 周（${normalized.semesterStartDate}）与作息设置`);
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const applyAiUpdateTaskAction = useCallback(
@@ -1917,12 +2009,13 @@ export function useTasksApp() {
 
       let nextRecurringTask: TaskItem | null = null;
       if (completionChanged && willComplete && updatedTask.repeatRule !== 'none') {
-        const nextDate = getNextRepeatDate(updatedTask.dueDate, updatedTask.repeatRule);
-        if (nextDate) {
+        const nextDates = computeNextRepeatDates(updatedTask.startDate, updatedTask.dueDate, updatedTask.repeatRule);
+        if (nextDates) {
           nextRecurringTask = {
             ...updatedTask,
             id: generateId(),
-            dueDate: nextDate,
+            startDate: nextDates.startDate,
+            dueDate: nextDates.dueDate,
             isCompleted: false,
             completedAt: null,
             createdAt: now,
@@ -1970,6 +2063,14 @@ export function useTasksApp() {
       const tasksToUpsert = nextRecurringTask ? [updatedTask, nextRecurringTask] : [updatedTask];
       const subtasksToUpsert = [...toggledSubtasks, ...addedSubtasks];
 
+      const updateOps: OfflineSyncOp[] = [{ type: 'upsert_tasks', tasks: tasksToUpsert }];
+      if (subtasksToUpsert.length > 0) {
+        updateOps.push({ type: 'upsert_subtasks', subtasks: subtasksToUpsert });
+      }
+      if (deletedSubIds.length > 0) {
+        updateOps.push({ type: 'delete_subtasks', subtaskIds: deletedSubIds });
+      }
+
       commitAndSync(
         (prev) => ({
           ...prev,
@@ -1983,17 +2084,7 @@ export function useTasksApp() {
             ...addedSubtasks,
           ],
         }),
-        client && user
-          ? async () => {
-              await upsertCloudTasksBatch(client, user.id, tasksToUpsert);
-              if (subtasksToUpsert.length > 0) {
-                await upsertCloudSubtasksBatch(client, user.id, subtasksToUpsert);
-              }
-              if (deletedSubIds.length > 0) {
-                await deleteCloudSubtasksBatch(client, user.id, deletedSubIds);
-              }
-            }
-          : undefined,
+        updateOps,
       );
 
       if (completionChanged && willComplete) {
@@ -2006,7 +2097,7 @@ export function useTasksApp() {
       }
       return true;
     },
-    [commitAndSync, client, user, showSnackbar],
+    [commitAndSync, showSnackbar],
   );
 
   const applyAiDeleteTaskAction = useCallback(
@@ -2248,6 +2339,7 @@ export function useTasksApp() {
     setAiConfig(localAi);
     aiConfigRef.current = localAi;
     setUser(null);
+    setPendingOfflineCount(0);
     setSelectedTaskId(null);
     setData(loadLocalData());
     setSyncState('disconnected');
@@ -2259,10 +2351,13 @@ export function useTasksApp() {
     try {
       setSyncState('syncing');
       const localSnapshot = loadLocalData();
-      await migrateSnapshotToCloud(client, user.id, localSnapshot, dataRef.current);
+      const summary = await migrateSnapshotToCloud(client, user.id, localSnapshot, dataRef.current);
       await refreshCloudData(false);
+      const skipped = summary.skippedTasks + summary.skippedCourses;
       showSnackbar(
-        `已将本地 ${localSnapshot.tasks.length} 条任务和 ${localSnapshot.courses.length} 门课程上传到云端`,
+        skipped > 0
+          ? `已合并 ${summary.addedTasks} 条任务和 ${summary.addedCourses} 门课到云端（跳过 ${skipped} 项重复）`
+          : `已将本地 ${summary.addedTasks} 条任务和 ${summary.addedCourses} 门课程上传到云端`,
       );
       return null;
     } catch (err) {
@@ -2280,18 +2375,52 @@ export function useTasksApp() {
       version: 2,
       data: dataRef.current,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `tasks-timetable-backup-${getTodayYMD()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showSnackbar('已导出完整备份（含任务与课表）');
+    const jsonText = JSON.stringify(payload, null, 2);
+    const fileName = `tasks-timetable-backup-${getTodayYMD()}.json`;
+    const mode = saveExportFile({
+      fileName,
+      content: jsonText,
+      mimeType: 'application/json',
+      onNativeResult: (res) => {
+        if (res?.ok) showSnackbar('已保存备份文件到手机存储');
+        else if (!res?.cancelled) showSnackbar(res?.error || '备份保存失败，请重试');
+      },
+    });
+    if (mode === 'web') {
+      showSnackbar('已导出完整备份（含任务与课表）');
+    }
+  }, [showSnackbar]);
+
+  const exportCalendarIcs = useCallback(() => {
+    const { icsText, eventCount } = buildScheduleIcs(dataRef.current, {
+      includeCourses: true,
+      includeTasks: true,
+      alarmMinutes: 15,
+    });
+    if (eventCount === 0) {
+      showSnackbar('当前没有可导出的课程或带日期的未完成日程');
+      return;
+    }
+    const fileName = `tasks-schedule-${getTodayYMD()}.ics`;
+    const mode = saveExportFile({
+      fileName,
+      content: icsText,
+      mimeType: 'text/calendar;charset=utf-8',
+      onNativeResult: (res) => {
+        if (res?.ok) showSnackbar(`已导出 ${eventCount} 条日程到 .ics，可在系统日历中打开导入`);
+        else if (!res?.cancelled) showSnackbar(res?.error || '导出日历失败，请重试');
+      },
+    });
+    if (mode === 'web') {
+      showSnackbar(`已导出 ${eventCount} 条日程 (.ics)，可直接导入系统日历`);
+    }
   }, [showSnackbar]);
 
   const importBackupJson = useCallback(
     async (file: File): Promise<string | null> => {
+      if (file.size > 10 * 1024 * 1024) {
+        return '备份文件过大（上限 10MB），请确认文件是否正确';
+      }
       try {
         const text = await file.text();
         const parsed = JSON.parse(text) as { data?: Partial<AppDataSnapshot> } & Partial<AppDataSnapshot>;
@@ -2303,9 +2432,14 @@ export function useTasksApp() {
 
         if (isCloudActive && client && user) {
           setSyncState('syncing');
-          await migrateSnapshotToCloud(client, user.id, safeSnapshot, dataRef.current);
+          const summary = await migrateSnapshotToCloud(client, user.id, safeSnapshot, dataRef.current);
           await refreshCloudData(false);
-          showSnackbar(`已导入并同步 ${safeSnapshot.tasks.length} 条任务与课表到云端`);
+          const skipped = summary.skippedTasks + summary.skippedCourses;
+          showSnackbar(
+            skipped > 0
+              ? `已合并 ${summary.addedTasks} 条任务与 ${summary.addedCourses} 门课（自动跳过 ${skipped} 项重复）`
+              : `已导入并同步 ${summary.addedTasks} 条任务与 ${summary.addedCourses} 门课到云端`,
+          );
         } else {
           setData(safeSnapshot);
           saveLocalData(safeSnapshot, true);
@@ -2319,19 +2453,11 @@ export function useTasksApp() {
     [isCloudActive, client, user, refreshCloudData, showSnackbar],
   );
 
-  // Today's unfinished courses (ongoing + upcoming, refreshes automatically every minute)
-  const remainingTodayCourses = useMemo(() => {
-    const now = new Date();
-    const today = getTodayYMD();
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
-    return getCoursesForDateSorted(today, data.courses, data.timetableSettings).filter(
-      (session) => session.endMinutes > nowMinutes,
-    );
-  }, [data.courses, data.timetableSettings, minuteTick]);
-
-  // Derived badge counts (refreshes automatically every minute)
+  // Derived badge counts (auto-refreshes at local midnight via currentToday, zero 30s polling churn)
   const counts = useMemo(() => {
-    const today = getTodayYMD();
+    const today = currentToday;
+    const now = new Date();
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
     const activeTasks = data.tasks.filter((t) => !t.isCompleted);
     const byList: Record<string, number> = {};
     for (const l of data.lists) byList[l.id] = 0;
@@ -2349,15 +2475,21 @@ export function useTasksApp() {
       if (t.isStarred) starredCount += 1;
     }
 
+    const todayCoursesCount = getCoursesForDateSorted(
+      today,
+      data.courses,
+      data.timetableSettings,
+    ).filter((session) => session.endMinutes > nowMinutes).length;
+
     return {
       today: todayCount,
       scheduled: scheduledCount,
       starred: starredCount,
       all: activeTasks.length,
-      todayCourses: remainingTodayCourses.length,
+      todayCourses: todayCoursesCount,
       byList,
     };
-  }, [data.lists, data.tasks, remainingTodayCourses.length, minuteTick]);
+  }, [currentToday, data.lists, data.tasks, data.courses, data.timetableSettings]);
 
   const selectedTask = useMemo(
     () => (selectedTaskId ? data.tasks.find((t) => t.id === selectedTaskId) || null : null),
@@ -2392,7 +2524,6 @@ export function useTasksApp() {
     toggleTheme,
     data,
     counts,
-    remainingTodayCourses,
     availableTags,
     createCustomTag,
     deleteCustomTag,
@@ -2407,14 +2538,15 @@ export function useTasksApp() {
     setSearchQuery,
     sortMode,
     setSortMode,
-    minuteTick,
     snackbar,
     dismissSnackbar,
     showSnackbar,
 
-    // UI Tactile Sound, Mobile Dock Layout & App Icon
+    // UI Tactile Sound, Mobile Dock Layout, Reminders & App Icon
     uiSoundEnabled,
     toggleUiSound,
+    reminderEnabled,
+    toggleReminderEnabled,
     mobileDockMode,
     setMobileDockMode,
     appIcon,
@@ -2423,7 +2555,6 @@ export function useTasksApp() {
     // AI Assistant
     aiConfig,
     updateAiConfig,
-    refreshAiNextPlan,
 
     // Cloud & Sync state
     supabaseConfig,
@@ -2432,6 +2563,7 @@ export function useTasksApp() {
     syncState,
     syncError,
     lastSyncedAt,
+    pendingOfflineCount,
     saveCloudConfig,
     resetCloudConfig,
     signInCloud,
@@ -2440,6 +2572,7 @@ export function useTasksApp() {
     refreshCloudData,
     migrateLocalToCloud,
     exportBackupJson,
+    exportCalendarIcs,
     importBackupJson,
 
     // Mutations

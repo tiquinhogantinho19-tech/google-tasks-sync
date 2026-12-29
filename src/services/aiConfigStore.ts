@@ -121,6 +121,7 @@ export function createDefaultAiConfig(): AiConfig {
     ocrEnabled: false,
     ocrApiKey: '',
     ocrEndpoint: DEFAULT_GLM_OCR_ENDPOINT,
+    syncKeysToCloud: true,
   };
 }
 
@@ -151,6 +152,7 @@ export function loadAiConfig(userId?: string | null): AiConfig {
           typeof parsed.ocrEndpoint === 'string' && parsed.ocrEndpoint.trim()
             ? parsed.ocrEndpoint.trim()
             : DEFAULT_GLM_OCR_ENDPOINT,
+        syncKeysToCloud: parsed.syncKeysToCloud !== false,
       };
     }
   } catch {
@@ -210,6 +212,31 @@ export function resolveGlmOcrCredentials(config: AiConfig): {
 export function hasGlmOcrReady(config: AiConfig): boolean {
   const creds = resolveGlmOcrCredentials(config);
   return creds.enabled && Boolean(creds.apiKey && creds.endpoint);
+}
+
+export function prepareAiConfigForCloudSync(config: AiConfig): AiConfig {
+  if (config.syncKeysToCloud !== false) return config;
+  return {
+    ...config,
+    apiKey: '',
+    ocrApiKey: '',
+    syncKeysToCloud: false,
+  };
+}
+
+export function mergeRemoteAiConfig(remote: Partial<AiConfig> | null | undefined, local: AiConfig): AiConfig {
+  const base = createDefaultAiConfig();
+  if (!remote || typeof remote !== 'object') {
+    return local.syncKeysToCloud === false ? local : base;
+  }
+  const syncKeys = remote.syncKeysToCloud !== false && local.syncKeysToCloud !== false;
+  return {
+    ...base,
+    ...remote,
+    syncKeysToCloud: syncKeys,
+    apiKey: syncKeys ? (remote.apiKey || '') : local.apiKey,
+    ocrApiKey: syncKeys ? (remote.ocrApiKey || '') : (local.ocrApiKey || ''),
+  };
 }
 
 export function isLikelyTextOnlyModel(modelName: string): boolean {
