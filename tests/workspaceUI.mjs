@@ -366,6 +366,59 @@ test('重叠课程在手机上可逐项打开，宽屏上有空间时并排显�
   assert.equal(await page.locator('.tt-course-card.compact-split').count(), 2);
 });
 
+test('AI 助手 · 快捷查询本地秒出、流式出字、停止生成与清空对话彻底中断请求', async t => {
+  const p = await workspace(t, 360, 'light');
+  let chatRequests = 0;
+  await p.evaluate(() => localStorage.setItem('gts_ai_config_local_v1', JSON.stringify({
+    providerId: 'custom', model: 'test-stream', baseUrl: 'https://chat.test', apiKey: 'mock',
+  })));
+  await p.reload();
+
+  await p.route('https://chat.test/**', async route => {
+    chatRequests += 1;
+    const body = route.request().postDataJSON();
+    const lastUser = body.messages[body.messages.length - 1]?.content || '';
+    if (lastUser.includes('慢请求')) {
+      await new Promise(resolve => setTimeout(resolve, 10000));
+      return route.abort().catch(() => {});
+    }
+    const sse = [
+      'data: {"choices":[{"delta":{"content":"流式回复："}}]}',
+      'data: {"choices":[{"delta":{"content":"今天安排很轻松。"}}]}',
+      'data: [DONE]',
+      '',
+    ].join('\n\n');
+    return route.fulfill({
+      status: 200,
+      headers: {
+        'access-control-allow-origin': '*',
+        'content-type': 'text/event-stream',
+      },
+      body: sse,
+    });
+  });
+
+  await p.locator('.mobile-nav-wrap').getByText('AI', { exact: true }).click();
+  await p.getByRole('button', { name: '下一节课' }).click();
+  await p.locator('.ai-bubble.assistant').getByText(/本地即时读取课表与任务/).waitFor();
+  assert.equal(chatRequests, 0);
+
+  // Streaming normal Q&A
+  await p.getByLabel('消息').fill('帮我总结一下今天怎么样');
+  await p.getByRole('button', { name: '发送' }).click();
+  await p.locator('.ai-bubble.assistant').getByText('流式回复：今天安排很轻松。').waitFor();
+  assert.equal(chatRequests, 1);
+
+  // Slow hanging request -> clicking Stop or Clear cancels cleanly (no stuck thinking bubble!)
+  await p.getByLabel('消息').fill('测试一个慢请求');
+  await p.getByRole('button', { name: '发送' }).click();
+  await p.getByRole('button', { name: '停止生成' }).waitFor();
+  await p.getByRole('button', { name: '清空对话' }).click();
+  await p.getByText('今天想安排什么？').waitFor();
+  assert.equal(await p.locator('.ai-bubble.assistant').count(), 0);
+  assert.equal(await p.getByRole('button', { name: '下一节课' }).isDisabled(), false);
+});
+
 test('悬浮 AI 不挡住滚动到底部的最后一项，切换屏宽会收起手机抽屉', async t => {
   const page = await workspace(t, 360, 'dark', true);
   const nav = page.locator('.mobile-nav-wrap');

@@ -24,6 +24,12 @@ import {
   classifyAndParseQrPayload,
   extractHttpUrlFromQrText,
 } from '../src/utils/qrTimetable.ts';
+import {
+  isInstantLocalScheduleQuery,
+  needsActionSchemaPrompt,
+  parseOpenAiSseLine,
+  stripStreamingActionTag,
+} from '../src/utils/aiStream.ts';
 import { parsePortalTimetable } from '../src/utils/timetableParser.ts';
 import { DEFAULT_PERIODS } from '../src/utils/timetable.ts';
 
@@ -309,4 +315,34 @@ test('移动端 H5 多行卡片列表课表本地直出解析，不误把教师�
   assert.equal(parsed.courses[2].startPeriod, 5);
   assert.equal(parsed.courses[2].endPeriod, 6);
   assert.equal(parsed.courses[2].weekType, 'even');
+});
+
+test('AI 聊天流式 SSE 解析、动作标签实时隐藏与本地快捷查询路由正确', () => {
+  assert.deepEqual(
+    parseOpenAiSseLine('data: {"choices":[{"delta":{"content":"你好"}}]}'),
+    { content: '你好', reasoning: '', done: false },
+  );
+  assert.deepEqual(
+    parseOpenAiSseLine('data: {"choices":[{"delta":{"reasoning_content":"先算一下"}}]}'),
+    { content: '', reasoning: '先算一下', done: false },
+  );
+  assert.deepEqual(parseOpenAiSseLine('data: [DONE]'), { content: '', reasoning: '', done: true });
+  assert.equal(parseOpenAiSseLine(': keep-alive'), null);
+
+  assert.equal(stripStreamingActionTag('已帮你安排好。\n<ACTIONS_JSON>[{"kind":"create_task"}]'), '已帮你安排好。');
+  assert.equal(stripStreamingActionTag('已帮你安排好。<ACT'), '已帮你安排好。');
+  assert.equal(stripStreamingActionTag('正常回复 < 5 分钟'), '正常回复 < 5 分钟');
+
+  // Instant local queries (0ms)
+  assert.equal(isInstantLocalScheduleQuery('下一节课在什么时候？在哪个教室？'), true);
+  assert.equal(isInstantLocalScheduleQuery('明天有哪些课？分别在什么时间和教室？'), true);
+  assert.equal(isInstantLocalScheduleQuery('最近有哪些考试？分别在什么时间和考场？'), true);
+  assert.equal(isInstantLocalScheduleQuery('我未来 7 天有哪些待办或限时任务？'), true);
+  assert.equal(isInstantLocalScheduleQuery('明天有哪些课，顺便帮我加个复习任务'), false);
+  assert.equal(isInstantLocalScheduleQuery('帮我规划一下未来7天怎么复习'), false);
+
+  // Action schema prompt routing
+  assert.equal(needsActionSchemaPrompt('你好，帮我总结下这周'), false);
+  assert.equal(needsActionSchemaPrompt('明天晚上8点提醒我交作业'), true);
+  assert.equal(needsActionSchemaPrompt('确认改成周四', ['帮我把高数调课']), true);
 });

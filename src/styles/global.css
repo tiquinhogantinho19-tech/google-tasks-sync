@@ -4208,6 +4208,14 @@ a {
 }
 .ai-chat-input-bar .field-control:focus { box-shadow: none; }
 .ai-chat-input-bar:focus-within { border-color: var(--primary); }
+.ai-stop-btn {
+  border-radius: 50%;
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.ai-stop-btn:hover {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+}
 .ai-key-note {
   display: flex;
   align-items: flex-start;

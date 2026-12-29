@@ -25,6 +25,7 @@ import {
   Send,
   Settings,
   Sparkles,
+  Square,
   Star,
   Trash2,
   X,
@@ -44,6 +45,7 @@ import {
   buildChatFileAttachment,
   fetchAvailableAiModels,
   hasAiApiKey,
+  isAbortLikeError,
   testAiConnection,
   type ChatFileAttachment,
 } from '../services/aiService';
@@ -112,6 +114,9 @@ export function AiAssistantDrawer({
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const [question, setQuestion] = useState('');
   const [sending, setSending] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const [streamingReasoning, setStreamingReasoning] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [attachments, setAttachments] = useState<ChatFileAttachment[]>([]);
   const [readingFiles, setReadingFiles] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -134,6 +139,35 @@ export function AiAssistantDrawer({
   const chatInputRef = useRef<HTMLInputElement>(null);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
   const chatRawImageInputRef = useRef<HTMLInputElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
+  const streamingTextRef = useRef('');
+
+  const cancelActiveRequest = (preservePartial = false) => {
+    const partial = streamingTextRef.current.trim();
+    requestSeqRef.current += 1;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    streamingTextRef.current = '';
+    setSending(false);
+    setStreamingText('');
+    setStreamingReasoning(false);
+    setElapsedSec(0);
+    if (preservePartial && partial) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: generateId(),
+          role: 'assistant',
+          content: `${partial}\n\n（已停止）`,
+          createdAt: nowIso(),
+          source: 'ai',
+        },
+      ]);
+    }
+  };
 
   useEffect(() => {
     if (open) {
@@ -141,8 +175,24 @@ export function AiAssistantDrawer({
       setShowKey(false);
       setManualModel(false);
       setConfigFeedback(null);
+    } else {
+      cancelActiveRequest(false);
     }
   }, [open, initialTab]);
+
+  useEffect(() => () => cancelActiveRequest(false), []);
+
+  useEffect(() => {
+    if (!sending) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [sending]);
 
   useEffect(() => {
     if (open) setDraftConfig(aiConfig);
@@ -150,10 +200,10 @@ export function AiAssistantDrawer({
 
   useEffect(() => {
     const el = chatScrollRef.current;
-    if (el && tab === 'chat' && messages.length > 0) {
-      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    if (el && tab === 'chat' && (messages.length > 0 || streamingText)) {
+      el.scrollTo({ top: el.scrollHeight, behavior: streamingText ? 'auto' : 'smooth' });
     }
-  }, [messages, sending, tab]);
+  }, [messages, sending, streamingText, tab]);
 
   const currentPreset = useMemo(
     () => AI_PROVIDER_PRESETS.find((p) => p.id === draftConfig.providerId) || AI_PROVIDER_PRESETS[0],
@@ -303,6 +353,13 @@ export function AiAssistantDrawer({
     if (imagePreviews.length > 0) {
       setAttachments((prev) => prev.filter((a) => a.detectedRole !== 'image'));
     }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const mySeq = ++requestSeqRef.current;
+    streamingTextRef.current = '';
+    setStreamingText('');
+    setStreamingReasoning(false);
+    setElapsedSec(0);
     setSending(true);
 
     try {
@@ -312,7 +369,20 @@ export function AiAssistantDrawer({
         nextHistory,
         q,
         currentAttachments,
+        {
+          signal: controller.signal,
+          onStreamToken: (visible) => {
+            if (requestSeqRef.current !== mySeq) return;
+            streamingTextRef.current = visible;
+            setStreamingText(visible);
+          },
+          onStreamReasoning: () => {
+            if (requestSeqRef.current !== mySeq) return;
+            setStreamingReasoning(true);
+          },
+        },
       );
+      if (requestSeqRef.current !== mySeq) return;
       setMessages((prev) => [
         ...prev,
         {
@@ -325,6 +395,7 @@ export function AiAssistantDrawer({
         },
       ]);
     } catch (err) {
+      if (requestSeqRef.current !== mySeq || isAbortLikeError(err)) return;
       setMessages((prev) => [
         ...prev,
         {
@@ -336,7 +407,16 @@ export function AiAssistantDrawer({
         },
       ]);
     } finally {
-      setSending(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      if (requestSeqRef.current === mySeq) {
+        streamingTextRef.current = '';
+        setStreamingText('');
+        setStreamingReasoning(false);
+        setElapsedSec(0);
+        setSending(false);
+      }
     }
   };
 
@@ -588,6 +668,7 @@ export function AiAssistantDrawer({
                     className="ai-header-model-select"
                     value={aiConfig.model}
                     onChange={(e) => {
+                      if (sending) cancelActiveRequest(false);
                       const next = { ...aiConfig, model: e.target.value };
                       onUpdateAiConfig(next);
                       setDraftConfig(next);
@@ -606,11 +687,14 @@ export function AiAssistantDrawer({
             )}
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-            {tab === 'chat' && messages.length > 0 && (
+            {tab === 'chat' && (messages.length > 0 || sending) && (
               <button
                 type="button"
                 className="icon-btn icon-btn-sm"
-                onClick={() => setMessages([])}
+                onClick={() => {
+                  cancelActiveRequest(false);
+                  setMessages([]);
+                }}
                 title="新对话"
                 aria-label="清空对话"
               >
@@ -1736,9 +1820,14 @@ export function AiAssistantDrawer({
                 ))}
                 {sending && (
                   <div className="ai-bubble assistant">
-                    <div className="ai-bubble-text" style={{ color: 'var(--text-muted)' }}>
-                      正在结合你的课表与日程思考...
-                    </div>
+                    {streamingText ? (
+                      <div className="ai-bubble-text">{renderSimpleBold(streamingText)}</div>
+                    ) : (
+                      <div className="ai-bubble-text" style={{ color: 'var(--text-muted)' }}>
+                        {streamingReasoning ? '模型推理中…' : '思考中…'}
+                        {elapsedSec >= 3 ? ` ${elapsedSec}s` : ''}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1890,15 +1979,28 @@ export function AiAssistantDrawer({
                 onChange={(e) => setQuestion(e.target.value)}
                 disabled={sending || readingFiles}
               />
-              <button
-                type="submit"
-                className="btn-primary"
-                style={{ width: 40, height: 40, padding: 0, flexShrink: 0 }}
-                disabled={(!question.trim() && attachments.length === 0) || sending || readingFiles}
-                aria-label="发送"
-              >
-                <Send size={16} />
-              </button>
+              {sending ? (
+                <button
+                  type="button"
+                  className="btn-tonal ai-stop-btn"
+                  style={{ width: 40, height: 40, padding: 0, flexShrink: 0 }}
+                  onClick={() => cancelActiveRequest(true)}
+                  aria-label="停止生成"
+                  title="停止"
+                >
+                  <Square size={14} fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  style={{ width: 40, height: 40, padding: 0, flexShrink: 0 }}
+                  disabled={(!question.trim() && attachments.length === 0) || readingFiles}
+                  aria-label="发送"
+                >
+                  <Send size={16} />
+                </button>
+              )}
             </form>
           </>
         ) : (

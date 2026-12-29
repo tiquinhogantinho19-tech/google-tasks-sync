@@ -60,6 +60,13 @@ import {
   checkRescheduleConflicts,
   normalizeAiActions,
 } from '../utils/aiActions';
+import {
+  isAbortLikeError,
+  isInstantLocalScheduleQuery,
+  needsActionSchemaPrompt,
+  parseOpenAiSseLine,
+  stripStreamingActionTag,
+} from '../utils/aiStream';
 import type { ExtractedDocument } from '../utils/documentExtractor';
 import { readFileAsDataUrl } from '../utils/documentExtractor';
 import {
@@ -99,22 +106,44 @@ export {
   type AiProviderPreset,
 };
 
+export { isAbortLikeError };
+
+export interface AiChatRequestOptions {
+  signal?: AbortSignal;
+  onStreamToken?: (visibleText: string) => void;
+  onStreamReasoning?: () => void;
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  externalSignal?: AbortSignal,
 ): Promise<Response> {
+  if (externalSignal?.aborted) {
+    throw new DOMException('已停止生成', 'AbortError');
+  }
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查网络或切换响应更快的模型重试`);
+    if (externalSignal?.aborted) {
+      throw new DOMException('已停止生成', 'AbortError');
+    }
+    if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw new Error(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查网络或切换更快的模型`);
     }
     throw err;
   } finally {
     window.clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -557,6 +586,7 @@ async function callOpenAiCompatible(
   temperature = 0.3,
   maxTokens?: number,
   timeoutMs = 90_000,
+  signal?: AbortSignal,
 ): Promise<string> {
   const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const bodyPayload: Record<string, unknown> = {
@@ -578,6 +608,7 @@ async function callOpenAiCompatible(
       body: JSON.stringify(bodyPayload),
     },
     timeoutMs,
+    signal,
   );
 
   if (!resp.ok) {
@@ -627,6 +658,154 @@ async function callOpenAiCompatible(
     throw new Error(`模型「${config.model}」返回了空内容（finish_reason: ${choice?.finish_reason || 'unknown'}）`);
   }
   return content;
+}
+
+async function callOpenAiCompatibleStream(
+  config: AiConfig,
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: unknown }>,
+  temperature = 0.2,
+  timeoutMs = 45_000,
+  options?: AiChatRequestOptions,
+): Promise<string> {
+  const externalSignal = options?.signal;
+  if (externalSignal?.aborted) {
+    throw new DOMException('已停止生成', 'AbortError');
+  }
+  const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  let timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const bumpWatchdog = () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  };
+
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey.trim()}`,
+      },
+      body: JSON.stringify({
+        model: config.model.trim(),
+        messages,
+        temperature,
+        stream: true,
+      }),
+      signal: controller.signal,
+    });
+
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      // Some legacy relays reject stream:true with HTTP 400 -> fall back cleanly
+      if (resp.status === 400 && /stream/i.test(errText)) {
+        window.clearTimeout(timer);
+        externalSignal?.removeEventListener('abort', onExternalAbort);
+        return callOpenAiCompatible(config, messages, temperature, undefined, timeoutMs, externalSignal);
+      }
+      if (resp.status === 401) throw new Error('API Key 无效或已过期（HTTP 401）');
+      if (resp.status === 404) throw new Error('接口地址或模型名称不正确（HTTP 404）');
+      if (resp.status === 429) throw new Error('请求过于频繁或额度不足（HTTP 429）');
+      throw new Error(`AI 接口返回错误（HTTP ${resp.status}）：${errText.slice(0, 140)}`);
+    }
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('text/event-stream') || !resp.body) {
+      // Gateway returned a normal JSON payload instead of SSE
+      const json = (await resp.json()) as {
+        choices?: Array<{
+          message?: { content?: string | Array<{ type?: string; text?: string }> | null };
+        }>;
+      };
+      const raw = json.choices?.[0]?.message?.content;
+      const text = typeof raw === 'string'
+        ? raw.trim()
+        : Array.isArray(raw)
+          ? raw.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('').trim()
+          : '';
+      if (!text) throw new Error(`模型「${config.model}」返回了空内容`);
+      options?.onStreamToken?.(stripStreamingActionTag(text));
+      return text;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let content = '';
+    let reasoning = '';
+    let lastEmitted = '';
+    let notifiedReasoning = false;
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        bumpWatchdog();
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          const parsed = parseOpenAiSseLine(line);
+          if (!parsed) continue;
+          if (parsed.done) break;
+          if (parsed.reasoning) {
+            reasoning += parsed.reasoning;
+            if (!notifiedReasoning && !content) {
+              notifiedReasoning = true;
+              options?.onStreamReasoning?.();
+            }
+          }
+          if (parsed.content) {
+            content += parsed.content;
+            const visible = stripStreamingActionTag(content);
+            if (visible !== lastEmitted) {
+              lastEmitted = visible;
+              options?.onStreamToken?.(visible);
+            }
+          }
+        }
+      }
+      if (buffer.trim()) {
+        const tail = parseOpenAiSseLine(buffer);
+        if (tail?.content) {
+          content += tail.content;
+          const visible = stripStreamingActionTag(content);
+          if (visible !== lastEmitted) {
+            options?.onStreamToken?.(visible);
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const trimmed = content.trim();
+    if (trimmed) return trimmed;
+    if (reasoning.trim() && reasoning.includes('{') && reasoning.includes('}')) {
+      return reasoning.trim();
+    }
+    throw new Error(`模型「${config.model}」返回了空内容`);
+  } catch (err) {
+    if (externalSignal?.aborted) {
+      throw new DOMException('已停止生成', 'AbortError');
+    }
+    if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw new Error(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查网络或切换更快的模型`);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 export async function testAiConnection(config: AiConfig): Promise<string> {
@@ -748,12 +927,15 @@ export async function askAiAssistant(
   data: AppDataSnapshot,
   history: AiChatMessage[],
   question: string,
+  options?: AiChatRequestOptions,
 ): Promise<{ content: string; source: 'ai' | 'local'; actions?: AiAssistantAction[] }> {
   const now = new Date();
+  // Deterministic read-only schedule/exam queries answer in 0ms locally without waiting on network.
+  if (isInstantLocalScheduleQuery(question)) {
+    return { content: answerQuestionLocally(question, data, now), source: 'local' };
+  }
   if (!hasAiApiKey(config)) {
-    const isActionIntent = /调课|调到|改到|改为|改成|修改|挪到|停课|取消这节|添加|新建|帮我加|提醒我|加个|记一下|删除|删掉|完成|标星|星标|换图标|深色|浅色|静音|校准|第.*周/.test(
-      question,
-    );
+    const isActionIntent = needsActionSchemaPrompt(question);
     if (isActionIntent) {
       return {
         content:
@@ -765,8 +947,14 @@ export async function askAiAssistant(
   }
 
   const context = buildScheduleContext(data, now);
-  const calendarContext = buildUpcomingCalendarContextForAi(data, now);
-  const systemPrompt = `你是本「日程清单」软件的全能私人 AI 助手。回答要直接、自然、说人话，先给结论再补充要点。
+  const recentHistory = history.slice(-6);
+  const includeActionSchema = needsActionSchemaPrompt(
+    question,
+    recentHistory.map((m) => m.content),
+  );
+  const calendarContext = includeActionSchema ? buildUpcomingCalendarContextForAi(data, now) : '';
+  const systemPrompt = includeActionSchema
+    ? `你是本「日程清单」软件的全能私人 AI 助手。回答要直接、自然、说人话，先给结论再补充要点。
 你可以执行用户在软件里能做的**任何操作**：
 - 查看/新建/修改/完成/恢复/删除任意任务或考试（包括改考场地点 location、改日期时间、改限时开放窗口、改备注/标签/星标/重复/所属列表、增删勾选子任务）；
 - 单次调课/永久调课/单次停课（带冲突检测）、修改课程任意信息（教室/老师/节次/自定义时间/周次/色标/备注）、删整门课或删单周、批量导入课表；
@@ -943,17 +1131,27 @@ ${calendarContext}
 {
   "kind": "update_app_preference",
   "theme": "light 或 dark",
-  "mobileDockMode": "split（分离双胶囊）或 google-fab（Google悬浮球）或 unified（一体四格）",
+  "mobileDockMode": "split（独立）或 google-fab（悬浮）或 unified（一体）",
   "appIcon": "porcelain（02白瓷）或 sapphire（01蓝宝石）或 midnight（03深空钛蓝）或 acrylic（04立体叠层）",
   "uiSoundEnabled": true
-}`;
+}`
+    : `你是「日程清单」的私人日程与课表助手。回答简短直接、说人话，先给结论再补充要点，严禁编造不存在的课程或任务。
 
-  const recent = history.slice(-6).map((m) => ({
+${context}`;
+
+  const trimmedQ = question.trim();
+  const baseHistory =
+    recentHistory.length > 0 &&
+    recentHistory[recentHistory.length - 1].role === 'user' &&
+    recentHistory[recentHistory.length - 1].content.trim() === trimmedQ
+      ? recentHistory.slice(0, -1)
+      : recentHistory;
+  const recent = baseHistory.map((m) => ({
     role: m.role,
     content: m.content,
   }));
 
-  const rawContent = await callOpenAiCompatible(
+  const rawContent = await callOpenAiCompatibleStream(
     config,
     [
       { role: 'system', content: systemPrompt },
@@ -961,6 +1159,8 @@ ${calendarContext}
       { role: 'user', content: question },
     ],
     0.2,
+    includeActionSchema ? 60_000 : 45_000,
+    options,
   );
 
   const { cleanContent, actions } = extractActionsFromReply(rawContent, data);
@@ -2231,9 +2431,10 @@ export async function askAiAssistantWithAttachments(
   history: AiChatMessage[],
   question: string,
   attachments: ChatFileAttachment[],
+  options?: AiChatRequestOptions,
 ): Promise<{ content: string; source: 'ai' | 'local'; actions?: AiAssistantAction[] }> {
   if (attachments.length === 0) {
-    return askAiAssistant(config, data, history, question);
+    return askAiAssistant(config, data, history, question, options);
   }
 
   const userTypedQuestion = question.trim();
@@ -3021,6 +3222,7 @@ B) 每周课程表截图 -> kind = "batch_import_courses"（务必使用此格�
       0,
       undefined,
       120_000,
+      options?.signal,
     );
 
     const { cleanContent, actions } = extractActionsFromReply(raw, data);
@@ -3114,5 +3316,5 @@ B) 每周课程表截图 -> kind = "batch_import_courses"（务必使用此格�
     ? `${q}\n\n【用户随消息上传的文件内容】\n${snippet}`
     : q;
 
-  return askAiAssistant(config, data, history, userMessageWithDoc);
+  return askAiAssistant(config, data, history, userMessageWithDoc, options);
 }
