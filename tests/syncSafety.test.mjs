@@ -65,6 +65,16 @@ test('新配置不上传密钥，已有账号的选择可恢复，本地密钥�
   assert.equal(changed.baseUrl, ai.baseUrl);
   assert.equal(changed.ocrEndpoint, ai.ocrEndpoint);
   assert.equal(changed.syncKeysToCloud, false);
+
+  // Legacy <= v1.2.0 remote record with keys and missing syncKeysToCloud restores on fresh device,
+  // while still honoring an explicit local opt-out.
+  const legacyRemote = { providerId: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKey: 'legacy-key' };
+  const hydrated = mergeRemoteAiConfig(legacyRemote, loadAiConfig('legacy-fresh'));
+  assert.equal(hydrated.apiKey, 'legacy-key');
+  assert.equal(hydrated.syncKeysToCloud, true);
+  const optedOut = mergeRemoteAiConfig(legacyRemote, loadAiConfig('local-only'));
+  assert.equal(optedOut.apiKey, ai.apiKey);
+  assert.equal(optedOut.syncKeysToCloud, false);
 });
 
 test('离线新增列表和 201 个不同任务时，依赖与最初的任务都不会被丢弃', () => {

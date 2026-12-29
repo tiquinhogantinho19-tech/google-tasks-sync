@@ -229,7 +229,12 @@ export function prepareAiConfigForCloudSync(config: AiConfig): AiConfig {
 
 export function mergeRemoteAiConfig(remote: Partial<AiConfig> | null | undefined, local: AiConfig): AiConfig {
   if (!remote || typeof remote !== 'object') return local;
-  const syncKeys = remote.syncKeysToCloud === true && local.syncKeysToCloud !== false;
+  // Preserve cloud key hydration for legacy (<= v1.2.0) records that already stored
+  // keys in Supabase before syncKeysToCloud existed, unless this device opted out.
+  const remoteHasLegacyKeys =
+    remote.syncKeysToCloud === undefined &&
+    Boolean(remote.apiKey?.trim() || remote.ocrApiKey?.trim());
+  const syncKeys = (remote.syncKeysToCloud === true || remoteHasLegacyKeys) && local.syncKeysToCloud !== false;
   const next: AiConfig = {
     ...createDefaultAiConfig(),
     ...remote,

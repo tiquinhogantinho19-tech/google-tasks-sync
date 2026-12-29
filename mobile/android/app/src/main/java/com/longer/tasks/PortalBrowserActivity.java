@@ -348,7 +348,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
                 || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
                 String next = normalizeUrl(urlInput.getText().toString());
                 if (next != null && webView != null) {
-                    webView.loadUrl(next);
+                    navigateTo(next);
                     hideKeyboard(urlInput);
                 } else {
                     Toast.makeText(this, "网址格式不正确", Toast.LENGTH_SHORT).show();
@@ -434,7 +434,10 @@ public class PortalBrowserActivity extends AppCompatActivity {
             // The WebResourceRequest overload alone misses API 22 and 23.
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                if (isWebLink(url)) return false;
+                if (isWebLink(url)) {
+                    mainPageUrl = url;
+                    return false;
+                }
                 notifyBlockedScheme(url);
                 return true;
             }
@@ -442,7 +445,10 @@ public class PortalBrowserActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
-                if (isWebLink(url)) return false;
+                if (isWebLink(url)) {
+                    if (request.isForMainFrame()) mainPageUrl = url;
+                    return false;
+                }
                 notifyBlockedScheme(url);
                 return true;
             }
@@ -499,7 +505,11 @@ public class PortalBrowserActivity extends AppCompatActivity {
                 handler.cancel();
                 // This callback can also describe a blocked image or script on a valid page.
                 String url = error == null ? null : error.getUrl();
-                if (url != null && (url.equals(mainPageUrl) || url.equals(view.getUrl()))) {
+                String currentUrl = view.getUrl();
+                boolean isCurrentMain = url != null && (url.equals(mainPageUrl) || url.equals(currentUrl));
+                // Before any page has finished loading, an SSL error blocks the top-level navigation.
+                boolean isInitialNavigation = currentUrl == null || currentUrl.isEmpty();
+                if (isCurrentMain || isInitialNavigation) {
                     showPageError(true);
                 }
             }
@@ -674,7 +684,17 @@ public class PortalBrowserActivity extends AppCompatActivity {
         });
 
         webView.requestFocus();
-        webView.loadUrl(startUrl);
+        navigateTo(startUrl);
+    }
+
+    private void navigateTo(String url) {
+        if (webView == null || url == null) return;
+        mainPageUrl = url;
+        mainPageFailed = false;
+        if (extractBtn != null) extractBtn.setEnabled(false);
+        if (autoToggleBtn != null) autoToggleBtn.setEnabled(true);
+        if (hintTv != null) hintTv.setText("正在加载…");
+        webView.loadUrl(url);
     }
 
     private TextView makeIconTextButton(String label, float sp) {
@@ -732,7 +752,7 @@ public class PortalBrowserActivity extends AppCompatActivity {
         WebViewCompat.getProfile(webView).getCookieManager().removeAllCookies(removed -> {
             if (webView == null || isFinishing()) return;
             clearHistoryOnLoad = true;
-            webView.loadUrl(startUrl);
+            navigateTo(startUrl);
             Toast.makeText(this, "已清除登录 Cookie", Toast.LENGTH_SHORT).show();
         });
     }
