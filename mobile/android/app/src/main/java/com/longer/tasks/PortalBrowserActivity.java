@@ -530,19 +530,21 @@ public class PortalBrowserActivity extends AppCompatActivity {
         try {
             int w = webView.getWidth();
             int h = webView.getHeight();
-            float scale = Math.min(1f, Math.min(1080f / w, 2400f / h));
+            // Keep native WebView resolution (only guard against extreme OOM dimensions)
+            // and use ARGB_8888 + lossless PNG so dense timetable text stays razor-sharp.
+            float scale = Math.min(1f, Math.min(2160f / w, 4800f / h));
             Bitmap target = Bitmap.createBitmap(Math.max(1, Math.round(w * scale)),
-                Math.max(1, Math.round(h * scale)), Bitmap.Config.RGB_565);
+                Math.max(1, Math.round(h * scale)), Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(target);
             canvas.scale(scale, scale);
             canvas.drawColor(Color.WHITE);
             webView.draw(canvas);
 
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            target.compress(Bitmap.CompressFormat.JPEG, 82, baos);
+            target.compress(Bitmap.CompressFormat.PNG, 100, baos);
             target.recycle();
             String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
-            return "data:image/jpeg;base64," + b64;
+            return "data:image/png;base64," + b64;
         } catch (RuntimeException | OutOfMemoryError ignored) {
             return "";
         }

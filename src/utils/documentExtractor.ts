@@ -1,4 +1,11 @@
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import {
+  buildCellMatrixFromExcel,
+  extractHtmlTablesToMatrices,
+  formatStructuredTablesForAi,
+  type MergeRange,
+} from './tableStructure';
+import { measureImageDataUrl } from './imageVision';
 
 export interface ExcelSheetData {
   name: string;
@@ -8,8 +15,18 @@ export interface ExcelSheetData {
 export interface ExtractedDocument {
   kind: 'text' | 'html' | 'image';
   text: string;
+  /** 专供 AI 高精度识别的带显式坐标 / 无损 Markdown 表格文本（不丢列、保留单元格内换行与合并跨度） */
+  aiStructuredText?: string;
   html?: string;
   imageDataUrl?: string;
+  /** 支持多页扫描 PDF 或多张原图直接送入视觉模型 */
+  imageDataUrls?: string[];
+  imageMeta?: {
+    width: number;
+    height: number;
+    byteSize: number;
+    mimeType: string;
+  };
   excelSheets?: ExcelSheetData[];
   formatLabel: string;
   pageCount?: number;
@@ -413,31 +430,44 @@ async function extractPdfFile(file: File): Promise<ExtractedDocument> {
   const cleanCharCount = combinedText.replace(/=== 第 \d+ 页 ===|\s+/g, '').length;
 
   let imageDataUrl: string | undefined;
+  const imageDataUrls: string[] = [];
   let isScannedPdf = false;
   if (cleanCharCount < 25 && pdf.numPages >= 1) {
     isScannedPdf = true;
-    try {
-      const firstPage = await pdf.getPage(1);
-      const viewport = firstPage.getViewport({ scale: 2 });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.min(2200, Math.round(viewport.width));
-      canvas.height = Math.min(2800, Math.round(viewport.height));
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        await firstPage.render({ canvasContext: ctx, viewport, canvas }).promise;
-        imageDataUrl = canvas.toDataURL('image/png');
+    const maxRenderPages = Math.min(pdf.numPages, 6);
+    for (let pageNum = 1; pageNum <= maxRenderPages; pageNum++) {
+      try {
+        const renderPage = await pdf.getPage(pageNum);
+        const baseViewport = renderPage.getViewport({ scale: 1 });
+        // Scale proportionally to crisp high-res without cropping wide landscape pages
+        const longestSide = Math.max(baseViewport.width, baseViewport.height, 1);
+        const fitScale = Math.min(2.5, 2400 / longestSide);
+        const viewport = renderPage.getViewport({ scale: fitScale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await renderPage.render({ canvasContext: ctx, viewport, canvas }).promise;
+          imageDataUrls.push(canvas.toDataURL('image/png'));
+        }
+      } catch {
+        // ignore individual page render failure
       }
-    } catch {
-      // ignore render fallback failure
     }
+    imageDataUrl = imageDataUrls[0];
   }
 
   return {
     kind: isScannedPdf && imageDataUrl ? 'image' : 'text',
     text: combinedText,
+    aiStructuredText: columnarText ? columnarText.trim() : undefined,
     imageDataUrl,
+    imageDataUrls: imageDataUrls.length > 0 ? imageDataUrls : undefined,
     formatLabel: isScannedPdf
-      ? `扫描版 PDF (${pdf.numPages} 页 · 已转图片支持 AI 识图)`
+      ? `扫描版 PDF (${imageDataUrls.length}/${pdf.numPages} 页 · 已转高清无损原图)`
       : columnarText
         ? `教务课表 PDF (${pdf.numPages} 页 · 已自动按星期分栏拼接)`
         : `PDF 文档 (${pdf.numPages} 页)`,
@@ -453,6 +483,7 @@ async function extractExcelFile(file: File): Promise<ExtractedDocument> {
 
   const sheetBlocks: string[] = [];
   const excelSheets: ExcelSheetData[] = [];
+  const structuredSheets = [];
 
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
@@ -463,14 +494,16 @@ async function extractExcelFile(file: File): Promise<ExtractedDocument> {
       raw: false,
     });
 
+    const merges = sheet['!merges'] as MergeRange[] | undefined;
+
+    // Build full lossless cell matrix (keeps internal linebreaks & all row/col merges) for AI
+    structuredSheets.push(buildCellMatrixFromExcel(rawRows, merges, sheetName));
+
     const grid: string[][] = rawRows.map((r) =>
       Array.isArray(r) ? r.map((c) => String(c ?? '').replace(/\s+/g, ' ').trim()) : [],
     );
 
     // Unmerge vertical (single-column) merged cells such as weekday columns (A4:A9 = "一")
-    const merges = sheet['!merges'] as
-      | Array<{ s: { r: number; c: number }; e: { r: number; c: number } }>
-      | undefined;
     if (Array.isArray(merges)) {
       for (const m of merges) {
         if (m.s.c === m.e.c && m.e.r > m.s.r) {
@@ -498,11 +531,16 @@ async function extractExcelFile(file: File): Promise<ExtractedDocument> {
     }
   }
 
+  const structuredAi = formatStructuredTablesForAi(structuredSheets);
+
   return {
     kind: 'text',
     text: sheetBlocks.join('\n').trim(),
+    aiStructuredText: structuredAi.text || undefined,
     excelSheets,
-    formatLabel: `Excel 表格 (${workbook.SheetNames.length} 个工作表)`,
+    formatLabel: structuredAi.isWeeklyCoordinate
+      ? `Excel 课表 (${workbook.SheetNames.length} 个工作表 · 已还原星期节次坐标)`
+      : `Excel 表格 (${workbook.SheetNames.length} 个工作表)`,
   };
 }
 
@@ -518,7 +556,12 @@ async function extractDocxFile(file: File): Promise<ExtractedDocument> {
   const hasTable = /<table[\s>]/i.test(html);
 
   let structuredText = rawRes.value.trim();
+  let aiStructuredText: string | undefined;
   if (hasTable) {
+    const matrices = extractHtmlTablesToMatrices(html);
+    const formatted = formatStructuredTablesForAi(matrices);
+    if (formatted.text) aiStructuredText = formatted.text;
+
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const lines: string[] = [];
     doc.querySelectorAll('table tr').forEach((tr) => {
@@ -535,8 +578,9 @@ async function extractDocxFile(file: File): Promise<ExtractedDocument> {
   return {
     kind: hasTable ? 'html' : 'text',
     text: structuredText,
+    aiStructuredText,
     html: hasTable ? html : undefined,
-    formatLabel: 'Word 文档 (.docx)',
+    formatLabel: hasTable ? 'Word 表格文档 (.docx · 已还原表格结构)' : 'Word 文档 (.docx)',
   };
 }
 
@@ -544,12 +588,24 @@ export async function extractDocumentContent(file: File): Promise<ExtractedDocum
   const name = file.name.toLowerCase();
 
   if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(name)) {
+    // Lossless original image read: zero resizing, zero re-encoding compression
     const imageDataUrl = await readFileAsDataUrl(file);
+    const { width, height } = await measureImageDataUrl(imageDataUrl);
     return {
       kind: 'image',
       text: '',
       imageDataUrl,
-      formatLabel: '图片截图',
+      imageDataUrls: [imageDataUrl],
+      imageMeta: {
+        width,
+        height,
+        byteSize: file.size,
+        mimeType: file.type || 'image/png',
+      },
+      formatLabel:
+        width > 0 && height > 0
+          ? `原图 (${width}×${height})`
+          : '图片原图',
     };
   }
 
@@ -573,8 +629,15 @@ export async function extractDocumentContent(file: File): Promise<ExtractedDocum
     text = new TextDecoder('gb18030').decode(await file.arrayBuffer());
   }
   let preview = text;
+  let aiStructuredText: string | undefined;
   if (isHtml) {
-    // 保留原始表格供本地解析，文字预览和可选的 AI 分析只使用正文。
+    const matrices = extractHtmlTablesToMatrices(text);
+    if (matrices.length > 0) {
+      const formatted = formatStructuredTablesForAi(matrices);
+      if (formatted.text) aiStructuredText = formatted.text;
+    }
+
+    // 保留原始表格供本地解析，文字预览只使用正文。
     const template = document.createElement('template');
     template.innerHTML = text;
     const body = template.content;
@@ -589,6 +652,7 @@ export async function extractDocumentContent(file: File): Promise<ExtractedDocum
   return {
     kind: isHtml ? 'html' : 'text',
     text: preview,
+    aiStructuredText,
     html: isHtml ? text : undefined,
     formatLabel: name.endsWith('.ics')
       ? 'iCalendar (.ics)'
@@ -597,7 +661,7 @@ export async function extractDocumentContent(file: File): Promise<ExtractedDocum
         : name.endsWith('.json')
           ? 'JSON 文件'
           : isHtml
-            ? 'HTML 网页'
+            ? (aiStructuredText ? 'HTML 课表网页（已还原行列坐标）' : 'HTML 网页')
             : '文本文件',
   };
 }

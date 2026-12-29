@@ -750,7 +750,7 @@ export function parseCollegeSourceDocument(
     sampleClasses,
     entries,
     unscheduledHints,
-    rawText: doc.text,
+    rawText: doc.aiStructuredText || doc.text,
   };
 }
 

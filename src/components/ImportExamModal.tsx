@@ -59,8 +59,9 @@ export function ImportExamModal({
   onOpenAiSettings,
 }: ImportExamModalProps) {
   const [rawText, setRawText] = useState('');
+  const [aiStructuredText, setAiStructuredText] = useState<string | null>(null);
   const [excelSheets, setExcelSheets] = useState<ExcelSheetData[] | null>(null);
-  const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
+  const [imageDataUrls, setImageDataUrls] = useState<string[]>([]);
   const [filterKeyword, setFilterKeyword] = useState('');
   const [onlyMatchMyCourses, setOnlyMatchMyCourses] = useState(false);
   const [exams, setExams] = useState<ExamDraft[]>([]);
@@ -91,28 +92,60 @@ export function ImportExamModal({
 
   if (!open) return null;
 
-  const handleFileSelected = async (file: File) => {
+  const handleFilesSelected = async (fileList: File[]) => {
+    if (fileList.length === 0) return;
     setBusy(true);
-    setImageDataUrl(null);
-    setExcelSheets(null);
     setExams([]);
+    const allImages = fileList.every(
+      (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(f.name),
+    );
+    if (allImages) {
+      setMessage({ type: 'info', text: `正在无损载入 ${fileList.length} 张考试原图...` });
+      try {
+        const urls: string[] = [];
+        for (const f of fileList.slice(0, 6)) {
+          const doc = await extractDocumentContent(f);
+          if (doc.imageDataUrl) urls.push(doc.imageDataUrl);
+        }
+        setImageDataUrls((prev) => [...prev, ...urls].slice(0, 6));
+        setMessage({
+          type: 'info',
+          text: `已无损载入 ${urls.length} 张原图（高清直传），请点「AI 识别」。`,
+        });
+      } catch (err) {
+        setMessage({
+          type: 'error',
+          text: `图片读取失败：${err instanceof Error ? err.message : '请检查图片格式'}`,
+        });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    const file = fileList[0];
+    setImageDataUrls([]);
+    setExcelSheets(null);
+    setAiStructuredText(null);
     setMessage({ type: 'info', text: `正在读取 ${file.name}...` });
 
     try {
       const doc = await extractDocumentContent(file);
-      if (doc.kind === 'image' && doc.imageDataUrl) {
-        setImageDataUrl(doc.imageDataUrl);
+      if (doc.kind === 'image' && (doc.imageDataUrls?.length || doc.imageDataUrl)) {
+        const urls = doc.imageDataUrls?.length ? doc.imageDataUrls : [doc.imageDataUrl!];
+        setImageDataUrls(urls);
         setRawText(doc.text || '');
         setMessage({
           type: 'info',
           text: doc.isScannedPdf
-            ? `已将扫描版 PDF 转为图片，请用 AI 识别。`
-            : '已载入截图，请用 AI 识别。',
+            ? `已将扫描版 PDF 转为 ${urls.length} 张高清无损原图，请用 AI 识别。`
+            : '已载入无损原图，请用 AI 识别。',
         });
         return;
       }
 
       setRawText(doc.text);
+      setAiStructuredText(doc.aiStructuredText || null);
       if (doc.excelSheets && isStructuredExamWorkbook(doc.excelSheets)) {
         setExcelSheets(doc.excelSheets);
         const structRes = parseStructuredExamWorkbook(doc.excelSheets, settings, {
@@ -212,22 +245,23 @@ export function ImportExamModal({
       });
       return;
     }
-    if (!rawText.trim() && !imageDataUrl) {
-      setMessage({ type: 'error', text: '请先上传考试安排表（PDF/Excel/Word/截图）或粘贴文本' });
+    if (!rawText.trim() && !aiStructuredText?.trim() && imageDataUrls.length === 0) {
+      setMessage({ type: 'error', text: '请先上传考试安排表（PDF/Excel/Word/原图）或粘贴文本' });
       return;
     }
 
     setBusy(true);
     setMessage({
       type: 'info',
-      text: `正在调用 ${aiConfig.model} 分析考试安排表，识别每门考试所在周次、日期与考场...`,
+      text: `正在调用 ${aiConfig.model} 高精度分析考试安排表，识别每门考试所在周次、日期与考场...`,
     });
 
     try {
       const { parseExamsWithAi } = await import('../services/aiService');
       const res = await parseExamsWithAi(aiConfig, {
         text: rawText || undefined,
-        imageDataUrl: imageDataUrl || undefined,
+        structuredText: aiStructuredText || undefined,
+        imageDataUrls: imageDataUrls.length > 0 ? imageDataUrls : undefined,
         filterKeyword,
         onlyMatchMyCourses,
         myCourses: courses,
@@ -311,7 +345,8 @@ export function ImportExamModal({
 
     setExams([]);
     setRawText('');
-    setImageDataUrl(null);
+    setAiStructuredText(null);
+    setImageDataUrls([]);
     setMessage(null);
     onClose();
   };
@@ -340,7 +375,8 @@ export function ImportExamModal({
               className="chip-btn"
               disabled={busy}
               onClick={() => {
-                setImageDataUrl(null);
+                setImageDataUrls([]);
+                setAiStructuredText(null);
                 setExcelSheets(null);
                 setRawText(SAMPLE_SOFTWARE_COLLEGE_EXAMS);
                 const res = parseExamsLocally(SAMPLE_SOFTWARE_COLLEGE_EXAMS, settings, {
@@ -373,18 +409,19 @@ export function ImportExamModal({
             onChange={(e) => {
               const f = e.target.files?.[0];
               e.target.value = '';
-              if (f) handleFileSelected(f);
+              if (f) void handleFilesSelected([f]);
             }}
           />
           <input
             ref={imageInputRef}
             type="file"
             accept="image/*"
+            multiple
             style={{ display: 'none' }}
             onChange={(e) => {
-              const f = e.target.files?.[0];
+              const files = Array.from(e.target.files || []);
               e.target.value = '';
-              if (f) handleFileSelected(f);
+              if (files.length > 0) void handleFilesSelected(files);
             }}
           />
 
@@ -394,17 +431,24 @@ export function ImportExamModal({
             <span>调整</span>
           </button>
 
-          {imageDataUrl && (
-            <div className="import-image-preview">
-              <img src={imageDataUrl} alt="考试安排截图预览" />
-              <button
-                type="button"
-                className="icon-btn icon-btn-sm"
-                onClick={() => setImageDataUrl(null)}
-                aria-label="移除图片"
-              >
-                <X size={15} />
-              </button>
+          {imageDataUrls.length > 0 && (
+            <div className="import-image-grid">
+              {imageDataUrls.map((url, idx) => (
+                <div key={idx} className="import-image-card">
+                  <img src={url} alt={`考试安排原图 ${idx + 1}`} />
+                  <div className="import-image-card-foot">
+                    <span className="import-image-meta">原图 {idx + 1}/{imageDataUrls.length}</span>
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn-sm"
+                      onClick={() => setImageDataUrls((prev) => prev.filter((_, i) => i !== idx))}
+                      aria-label={`移除第 ${idx + 1} 张图片`}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 
@@ -416,6 +460,7 @@ export function ImportExamModal({
             value={rawText}
             onChange={(e) => {
               setRawText(e.target.value);
+              setAiStructuredText(null);
               setExcelSheets(null);
               setExams([]);
               setMessage(null);
@@ -441,7 +486,7 @@ export function ImportExamModal({
             </label>
           </div>
 
-          {(imageDataUrl || rawText.trim() || excelSheets?.length) ? (
+          {(imageDataUrls.length > 0 || rawText.trim() || excelSheets?.length) ? (
             <ImportActions
               busy={busy}
               aiConfig={aiConfig}

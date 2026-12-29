@@ -61,6 +61,7 @@ import {
   normalizeAiActions,
 } from '../utils/aiActions';
 import type { ExtractedDocument } from '../utils/documentExtractor';
+import { prepareVisionImagesForAi, type PreparedVisionImage } from '../utils/imageVision';
 import { generateId } from '../utils/id';
 import type { CourseItem, PeriodTime, TimetableSettings } from '../types';
 import {
@@ -986,106 +987,63 @@ ${calendarContext}
 }
 
 /**
- * 在发给 AI 前自动裁剪教务系统课表里的无关长噪声（如教学班组成、学时学分、选课备注），
- * 减少 ~65% token 干扰，避免轻量级模型漏掉同格内的后半学期换课。
+ * 在发给 AI 前裁剪教务课表里的无关噪声（教学班组成、学分、选课备注等），
+ * 严格保留制表符 \t、Markdown 表格竖线与【结构化课表坐标】，绝不破坏列对齐！
  */
 function compactTimetableTextForAi(raw: string): { cleaned: string; slotBlockCount: number } {
-  const cleaned = raw
+  const isStructuredOrTable =
+    raw.includes('【结构化课表坐标') ||
+    raw.includes('\t') ||
+    /^\|.+\|$/m.test(raw);
+
+  let cleaned = raw
     .replace(/【其他与实践课程】[\s\S]*$/g, '')
     .replace(/\r?\n([:：/])/g, '$1')
-    .replace(/\/\s*(?:教学班组成|课程学时组成|选课备注|周学时|总学时|学分|考核方式|校区)\s*[:：][^/\n【]*/g, '')
-    .replace(/\/\s*教学班\s*[:：][^/\n【]*/g, '')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .replace(/\/\s*(?:教学班组成|课程学时组成|选课备注|周学时|总学时|学分|考核方式|校区)\s*[:：][^/\n【|]*/g, '')
+    .replace(/\/\s*教学班\s*[:：][^/\n【|]*/g, '');
 
-  const slotMatches = cleaned.match(/[（(]\s*\d{1,2}\s*[-~至]\s*\d{1,2}\s*节\s*[）)]/g);
+  // Never collapse \t when tabular column alignment exists; only collapse redundant ASCII spaces
+  cleaned = isStructuredOrTable
+    ? cleaned.replace(/ {2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
+    : cleaned.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+
+  const parenSlots = cleaned.match(/[（(]\s*\d{1,2}\s*[-~至]\s*\d{1,2}\s*节\s*[）)]/g)?.length || 0;
+  const coordSlots = cleaned.match(/^- \[第\d{1,2}(?:-\d{1,2})?节/gm)?.length || 0;
   return {
     cleaned,
-    slotBlockCount: slotMatches ? slotMatches.length : 0,
+    slotBlockCount: Math.max(parenSlots, coordSlots),
   };
 }
 
-/**
- * 使用 AI 智能分析任意杂乱课表文本或课表截图，同时提取课程列表与该校动态作息时间表
- */
-export async function parseTimetableWithAi(
-  config: AiConfig,
-  input: { text?: string; imageDataUrl?: string },
-): Promise<{ courses: ParsedCourseDraft[]; detectedPeriods: PeriodTime[] }> {
-  if (!hasAiApiKey(config)) {
-    throw new Error('请先在「AI 助手 → 模型与 API 密钥」中填入你的 API 密钥');
-  }
+function buildVisionContentParts(
+  leadText: string,
+  preparedImages: PreparedVisionImage[],
+): Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail: 'high' } }> {
+  const parts: Array<
+    { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail: 'high' } }
+  > = [{ type: 'text', text: leadText }];
 
-  const compacted = input.text
-    ? compactTimetableTextForAi(input.text)
-    : { cleaned: '', slotBlockCount: 0 };
-  const countHint =
-    compacted.slotBlockCount > 0
-      ? `\n- 原文中已检测到至少 ${compacted.slotBlockCount} 个独立课程时段块（含同一星期同一节次内前后半学期换课、单双周、不同老师周次），你的 courses 数组必须逐条完整输出，绝不能少于或合并这些时段！`
-      : '';
-
-  const instruction = `请把用户提供的课表（文本或图片）完整提取为标准 JSON，同时识别该学校的作息时间表（例如 08:00-09:40 或 08:30-10:30 为一节，或 12 小节制），只返回纯 JSON，不要任何解释文字。
-JSON 格式：
-{
-  "periods": [
-    { "period": 1, "start": "08:00", "end": "08:45" }
-  ],
-  "courses": [
-    {
-      "name": "课程名称（去掉★*等符号）",
-      "teacher": "教师姓名，没有则空字符串",
-      "location": "上课教室/地点，没有则空字符串",
-      "dayOfWeek": 1,
-      "startPeriod": 3,
-      "endPeriod": 4,
-      "startTime": "",
-      "endTime": "",
-      "startWeek": 1,
-      "endWeek": 8,
-      "weekType": "all",
-      "weeks": []
+  preparedImages.forEach((img, idx) => {
+    if (preparedImages.length > 1 || img.label) {
+      parts.push({ type: 'text', text: `[图片 ${idx + 1}/${preparedImages.length}] ${img.label}` });
     }
-  ]
+    parts.push({
+      type: 'image_url',
+      image_url: { url: img.dataUrl, detail: 'high' },
+    });
+  });
+  return parts;
 }
-核心铁律（务必严格遵守）：
-1. 【同格换课绝对不可合并或丢弃】：高校课表同一个星期、同一节次格子里经常有多门不同周次接力上的课！例如：
-   - 前半学期 1-8周 是《线性代数》，后半学期 10-17周 换成了《地球科学概论》；
-   - 或单周 1-15周(单) 在A教室，双周 2-16周(双) 在B教室；
-   - 或同一门课不同周次换老师（如 1-6周 丁老师、7-12周 吴老师，或第11/12/13/14周不同老师）。
-   以上每一种都必须拆成独立的 course 对象全部输出，严禁因为 dayOfWeek 和 startPeriod/endPeriod 相同就覆盖或省略！${countHint}
-2. 如果课表里标明了每节课的具体时钟时间（如 08:00-08:45 或 08:30-10:30），务必完整填在 periods 中（24小时制 HH:mm）；若每门课本身还有特殊时间可填 startTime/endTime，否则留空字符串以跟随 periods；
-3. dayOfWeek 为 1(周一) 到 7(周日) 的整数；
-4. startPeriod/endPeriod 对应 periods 的节次序号（1~14）；
-5. weekType 只能是 "all"、"odd"(单周) 或 "even"(双周)；
-6. 如果是不连续周次（如 1-6周,8-11周），在 weeks 里填完整具体周次数组 [1,2,3,4,5,6,8,9,10,11]，startWeek 填 1，endWeek 填 11；连续周次则 weeks 留空 []；
-7. 同一门课若一周上多次（如周一和周四），拆成多条记录；
-8. 【未排具体节次的实践/课设不可编造时间】：课表底部「其他与实践课程」或标注「不排课」的课程设计（没有明确星期几和具体节次）绝不要编造 dayOfWeek=1 或 startPeriod=1，直接忽略不输出到 courses。`;
 
-  const userContent = input.imageDataUrl
-    ? [
-        {
-          type: 'text',
-          text: compacted.cleaned
-            ? `补充说明：${compacted.cleaned}\n请识别图片中的所有课程（注意同一格子里上下叠放的不同周次换课必须全部提取）与上下课时间：`
-            : '请识别这张课表截图中的所有课程（注意同一个节次格子里可能上下排了前半学期和后半学期两门不同周次的课，必须全部提取，不可漏掉），以及左侧/表中的上下课时间：',
-        },
-        { type: 'image_url', image_url: { url: input.imageDataUrl } },
-      ]
-    : `请逐条完整解析以下课表内容及作息时间（保留同一节次内不同周次的全部换课）：\n\n${compacted.cleaned}`;
-
-  const raw = await callOpenAiCompatible(
-    config,
-    [
-      { role: 'system', content: instruction },
-      { role: 'user', content: userContent },
-    ],
-    0.1,
-  );
-
+function parseAiTimetableJson(raw: string): {
+  courses: ParsedCourseDraft[];
+  detectedPeriods: PeriodTime[];
+  auditNotes?: string[];
+} {
   const parsed = JSON.parse(extractJsonBlock(raw)) as {
     periods?: Array<{ period?: number; start?: string; end?: string }>;
     courses?: Partial<ParsedCourseDraft>[];
+    auditNotes?: unknown[];
   };
   if (!Array.isArray(parsed.courses)) {
     throw new Error('AI 返回的数据中缺少 courses 列表');
@@ -1113,7 +1071,6 @@ JSON 格式：
         typeof c.endTime === 'string' &&
         c.endTime.includes(':');
       if ((!Number.isFinite(sp) || sp < 1 || sp > 14) && !hasClock) return false;
-      // Guard against AI fabricating Monday 1-1 period with empty classroom for unscheduled practice/course-design rows
       const ep = Number(c.endPeriod) || sp;
       const loc = String(c.location || '').trim();
       if (
@@ -1153,7 +1110,252 @@ JSON 格式：
       };
     });
 
-  return buildDynamicPeriodsFromCourses(rawDrafts, explicitPeriods);
+  const built = buildDynamicPeriodsFromCourses(rawDrafts, explicitPeriods);
+  const auditNotes = Array.isArray(parsed.auditNotes)
+    ? parsed.auditNotes.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8)
+    : undefined;
+
+  return { ...built, auditNotes };
+}
+
+/**
+ * 使用 AI 高精度分析结构化课表坐标、表格文本或无损原图/高清切片，同时提取课程列表与动态作息时间表
+ */
+export async function parseTimetableWithAi(
+  config: AiConfig,
+  input: {
+    text?: string;
+    structuredText?: string;
+    imageDataUrl?: string;
+    imageDataUrls?: string[];
+    highResTiling?: boolean;
+  },
+): Promise<{
+  courses: ParsedCourseDraft[];
+  detectedPeriods: PeriodTime[];
+  usedTileCount: number;
+  usedStructuredTable: boolean;
+}> {
+  if (!hasAiApiKey(config)) {
+    throw new Error('请先在「AI 助手 → 模型与 API 密钥」中填入你的 API 密钥');
+  }
+
+  const rawTextSource = input.structuredText?.trim() || input.text?.trim() || '';
+  const usedStructuredTable = Boolean(
+    input.structuredText?.trim() &&
+      (input.structuredText.includes('【结构化课表坐标') || /^\|.+\|$/m.test(input.structuredText)),
+  );
+  const compacted = rawTextSource
+    ? compactTimetableTextForAi(rawTextSource)
+    : { cleaned: '', slotBlockCount: 0 };
+
+  const allRawImages = Array.from(
+    new Set([
+      ...(input.imageDataUrls || []),
+      ...(input.imageDataUrl ? [input.imageDataUrl] : []),
+    ].filter(Boolean)),
+  );
+  const { images: preparedImages, tileCount } = await prepareVisionImagesForAi(allRawImages, {
+    enableHighResTiling: input.highResTiling ?? true,
+  });
+
+  const countHint =
+    compacted.slotBlockCount > 0
+      ? `\n- 原文中已检测到至少 ${compacted.slotBlockCount} 个独立课程时段块（含同一星期同一节次内前后半学期换课、单双周、不同老师周次），你的 courses 数组必须逐条完整输出，绝不能少于或合并这些时段！`
+      : '';
+
+  const tileHint =
+    tileCount > 0
+      ? `\n9. 【多图与高清切片对齐规则】：图1是完整原图（用于核对全局星期列与节次行对齐），后续图片是 100% 原始像素的局部高清放大切片（顶部或左侧已拼接原表头）。请结合切片读取清晰的小字（如周次、教室、同格第二门课），但重叠区域的同一门课绝不要重复输出！`
+      : allRawImages.length > 1
+        ? `\n9. 【多张课表图去重规则】：用户上传了 ${allRawImages.length} 张原图（可能为上下分页或局部放大截图），请合并提取全部课程，并自动去除重叠区域的重复条目。`
+        : '';
+
+  const instruction = `你是一个零容错的高校课表高精度结构化提取引擎。请严格按照「先读表头星期列与左侧节次时间 → 再从周一(1)到周日(7)逐列、从第1节到最后一节逐格扫描」的顺序，把课表完整提取为标准 JSON。严格只返回纯 JSON，不要任何解释文字。
+JSON 格式：
+{
+  "periods": [
+    { "period": 1, "start": "08:00", "end": "08:45" }
+  ],
+  "courses": [
+    {
+      "name": "课程名称（去掉★*等符号）",
+      "teacher": "教师姓名，没有则空字符串",
+      "location": "上课教室/地点，没有则空字符串",
+      "dayOfWeek": 1,
+      "startPeriod": 3,
+      "endPeriod": 4,
+      "startTime": "",
+      "endTime": "",
+      "startWeek": 1,
+      "endWeek": 8,
+      "weekType": "all",
+      "weeks": []
+    }
+  ]
+}
+核心铁律（务必严格遵守）：
+1. 【同格换课绝对不可合并或丢弃】：高校课表同一个星期、同一节次格子里经常有多门不同周次接力上的课！例如：
+   - 前半学期 1-8周 是《线性代数》，后半学期 10-17周 换成了《地球科学概论》；
+   - 或单周 1-15周(单) 在A教室，双周 2-16周(双) 在B教室；
+   - 或同一门课不同周次换老师（如 1-6周 丁老师、7-12周 吴老师）。
+   以上每一种都必须拆成独立的 course 对象全部输出，严禁因为 dayOfWeek 和 startPeriod/endPeriod 相同就覆盖或省略！${countHint}
+2. 【严禁串列与错行】：若提供了【结构化课表坐标】或 Markdown 表格，严格按标注的星期和节次坐标填入 dayOfWeek / startPeriod / endPeriod；若为图片，务必向上对齐星期表头、向左对齐节次行，反复确认空白列不要跳错星期！
+3. 如果课表里标明了每节课的具体时钟时间（如 08:00-08:45 或 08:30-10:30），务必完整填在 periods 中（24小时制 HH:mm）；若每门课本身还有特殊时间可填 startTime/endTime，否则留空字符串以跟随 periods；
+4. dayOfWeek 为 1(周一) 到 7(周日) 的整数；startPeriod/endPeriod 对应 periods 的节次序号（1~14）；
+5. weekType 只能是 "all"、"odd"(单周) 或 "even"(双周)；
+6. 不连续周次（如 1-6周,8-11周 或 2,4,7,9周）必须在 weeks 里填完整具体周次数组，同时 startWeek 填最小值、endWeek 填最大值；连续周次则 weeks 留空 []；务必仔细辨认数字 6/8/9、教室楼栋字母与门牌号；
+7. 同一门课若一周上多次（如周一和周四），拆成多条记录；
+8. 【未排具体节次的实践/课设不可编造时间】：课表底部「其他与实践课程」或标注「不排课」的课程设计没有明确星期几和具体节次时，直接忽略不输出到 courses。${tileHint}`;
+
+  const userContent =
+    preparedImages.length > 0
+      ? buildVisionContentParts(
+          compacted.cleaned
+            ? `附带表格/文字参考：\n${compacted.cleaned.slice(0, 18000)}\n\n请对照下方高清原图逐列（周一→周日）完整提取所有课程与作息时间，注意同格内上下叠放的多门换课全部输出：`
+            : '请按「周一→周日、第1节→末节」顺序仔细识别下方高清课表原图中的所有课程（含同格内不同周次的多门课）与上下课时间：',
+          preparedImages,
+        )
+      : `请按「周一→周日」逐列完整解析以下课表及作息时间（严格遵循标注坐标与合并跨度，保留同格内不同周次的全部换课）：\n\n${compacted.cleaned.slice(0, 32000)}`;
+
+  const raw = await callOpenAiCompatible(
+    config,
+    [
+      { role: 'system', content: instruction },
+      { role: 'user', content: userContent },
+    ],
+    0,
+    undefined,
+    preparedImages.length > 0 ? 120_000 : 90_000,
+  );
+
+  const built = parseAiTimetableJson(raw);
+  return {
+    courses: built.courses,
+    detectedPeriods: built.detectedPeriods,
+    usedTileCount: tileCount,
+    usedStructuredTable,
+  };
+}
+
+/**
+ * AI 二次复核查漏引擎：
+ * 把初版识别结果 JSON 与原始无损图片（含高清切片）或结构化表格再次交给模型做逐格交叉审计，
+ * 专门纠出漏掉的同格换课、星期串列、节次偏移和周次/教室误识。
+ */
+export async function verifyTimetableWithAi(
+  config: AiConfig,
+  input: {
+    drafts: ParsedCourseDraft[];
+    detectedPeriods: PeriodTime[];
+    text?: string;
+    structuredText?: string;
+    imageDataUrl?: string;
+    imageDataUrls?: string[];
+    highResTiling?: boolean;
+  },
+): Promise<{
+  courses: ParsedCourseDraft[];
+  detectedPeriods: PeriodTime[];
+  auditNotes: string[];
+}> {
+  if (!hasAiApiKey(config)) {
+    throw new Error('请先在「AI 助手 → 模型与 API 密钥」中填入你的 API 密钥');
+  }
+
+  const rawTextSource = input.structuredText?.trim() || input.text?.trim() || '';
+  const compacted = rawTextSource ? compactTimetableTextForAi(rawTextSource) : { cleaned: '' };
+
+  const allRawImages = Array.from(
+    new Set([
+      ...(input.imageDataUrls || []),
+      ...(input.imageDataUrl ? [input.imageDataUrl] : []),
+    ].filter(Boolean)),
+  );
+  const { images: preparedImages } = await prepareVisionImagesForAi(allRawImages, {
+    enableHighResTiling: input.highResTiling ?? true,
+  });
+
+  const currentPayload = JSON.stringify(
+    {
+      periods: input.detectedPeriods,
+      courses: input.drafts.map((c) => ({
+        name: c.name,
+        teacher: c.teacher,
+        location: c.location,
+        dayOfWeek: c.dayOfWeek,
+        startPeriod: c.startPeriod,
+        endPeriod: c.endPeriod,
+        startTime: c.startTime || '',
+        endTime: c.endTime || '',
+        startWeek: c.startWeek,
+        endWeek: c.endWeek,
+        weekType: c.weekType,
+        weeks: c.weeks || [],
+      })),
+    },
+    null,
+    2,
+  );
+
+  const systemPrompt = `你是高校课表质量审计专家。下面会给你【原始课表数据/高清原图】和【第一轮已识别的 JSON 结果】。
+请你逐列（周一1→周日7）、逐节（1→14）对照原始材料进行严格复核查漏，重点检查 4 类高频错误：
+1. 【漏课】：同一格子里上下排了 2~3 门不同周次的课（前后半学期/单双周/分周次换老师），或漏了晚课、周末课；
+2. 【串列 / 串行】：某个课程的 dayOfWeek 偏了一天（比如周三写成了周二/周四），或 startPeriod/endPeriod 少算/多算了节次；
+3. 【周次与单双周误读】：把 1-8周 看成 1-6周、漏掉单/双周标记、漏掉不连续周次数组 weeks；
+4. 【教室/教师 OCR 错字或误合并重复项】：如字母 B/8、O/0 混写，或切片重叠导致的重复课程。
+
+请输出修正后的**完整最终 JSON**（不是只输出差异！），并在 auditNotes 里用简短中文列出你发现并修复的具体问题（若完全准确无误，auditNotes 返回空数组 []）。
+严格只返回纯 JSON，不要任何解释文字：
+{
+  "auditNotes": ["补全周三第3-4节后半学期《xxx》", "修正周五《yyy》周次为1-16周(双)"],
+  "periods": [{ "period": 1, "start": "08:00", "end": "08:45" }],
+  "courses": [
+    {
+      "name": "",
+      "teacher": "",
+      "location": "",
+      "dayOfWeek": 1,
+      "startPeriod": 1,
+      "endPeriod": 2,
+      "startTime": "",
+      "endTime": "",
+      "startWeek": 1,
+      "endWeek": 16,
+      "weekType": "all",
+      "weeks": []
+    }
+  ]
+}`;
+
+  const leadText = `【第一轮识别结果（共 ${input.drafts.length} 条）】\n${currentPayload}\n\n${
+    compacted.cleaned
+      ? `【原始课表文本/坐标】\n${compacted.cleaned.slice(0, 26000)}\n\n`
+      : ''
+  }请逐格核对以上结果与原始课表，补全遗漏、修正错位和错字，返回完整最终 JSON：`;
+
+  const userContent =
+    preparedImages.length > 0
+      ? buildVisionContentParts(leadText, preparedImages)
+      : leadText;
+
+  const raw = await callOpenAiCompatible(
+    config,
+    [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    0,
+    undefined,
+    120_000,
+  );
+
+  const built = parseAiTimetableJson(raw);
+  return {
+    courses: built.courses,
+    detectedPeriods: built.detectedPeriods.length > 0 ? built.detectedPeriods : input.detectedPeriods,
+    auditNotes: built.auditNotes || [],
+  };
 }
 
 /**
@@ -1163,7 +1365,9 @@ export async function parseExamsWithAi(
   config: AiConfig,
   input: {
     text?: string;
+    structuredText?: string;
     imageDataUrl?: string;
+    imageDataUrls?: string[];
     filterKeyword?: string;
     onlyMatchMyCourses?: boolean;
     myCourses: CourseItem[];
@@ -1174,14 +1378,25 @@ export async function parseExamsWithAi(
     throw new Error('请先在「AI 助手 → 模型与 API 密钥」中填入你的 API 密钥');
   }
 
-  const pre = input.text
+  const rawSourceText = input.structuredText?.trim() || input.text?.trim() || '';
+  const pre = rawSourceText
     ? prefilterLargeExamText(
-        input.text,
+        rawSourceText,
         input.filterKeyword || '',
         input.myCourses,
         Boolean(input.onlyMatchMyCourses),
       )
     : { text: '', wasPrefiltered: false };
+
+  const allImages = Array.from(
+    new Set([
+      ...(input.imageDataUrls || []),
+      ...(input.imageDataUrl ? [input.imageDataUrl] : []),
+    ].filter(Boolean)),
+  );
+  const { images: preparedImages } = await prepareVisionImagesForAi(allImages, {
+    enableHighResTiling: false,
+  });
 
   const myCourseSummary =
     input.myCourses.length > 0
@@ -1231,17 +1446,15 @@ ${filterRules.join('\n')}
 - startTime / endTime 为 24 小时制 HH:mm（去掉秒数），没有则 null；
 - 严格基于提供的内容提取，绝不编造不存在的考试或考场。`;
 
-  const userContent = input.imageDataUrl
-    ? [
-        {
-          type: 'text',
-          text: pre.text
-            ? `补充文本：\n${pre.text}\n\n请结合图片完整提取考试安排表：`
-            : '请识别这张考试安排表截图中的所有考试记录（课程名、第几周、星期、日期、时间、考场、班级）：',
-        },
-        { type: 'image_url', image_url: { url: input.imageDataUrl } },
-      ]
-    : `以下是考试安排表内容，请解析并提取考试日程：\n\n${pre.text}`;
+  const userContent =
+    preparedImages.length > 0
+      ? buildVisionContentParts(
+          pre.text
+            ? `补充文本：\n${pre.text}\n\n请结合高清原图完整提取考试安排表：`
+            : '请仔细识别下方高清考试安排表原图中的所有考试记录（课程名、第几周、星期、日期、时间、考场、班级）：',
+          preparedImages,
+        )
+      : `以下是考试安排表内容，请解析并提取考试日程：\n\n${pre.text}`;
 
   const raw = await callOpenAiCompatible(
     config,
@@ -1249,7 +1462,9 @@ ${filterRules.join('\n')}
       { role: 'system', content: instruction },
       { role: 'user', content: userContent },
     ],
-    0.1,
+    0,
+    undefined,
+    preparedImages.length > 0 ? 120_000 : 90_000,
   );
 
   const parsed = JSON.parse(extractJsonBlock(raw)) as {
@@ -1403,7 +1618,12 @@ export async function smartQueryScheduleWithAi(
   }
 
   // Path B: Generic Excel / PDF / Word / Image / Pasted text (or hybrid)
-  const imageSource = genericSources.find((s) => s.imageDataUrl);
+  const genericImages = genericSources
+    .map((s) => s.imageDataUrl)
+    .filter((u): u is string => Boolean(u));
+  const { images: preparedGenericImages } = await prepareVisionImagesForAi(genericImages, {
+    enableHighResTiling: genericImages.length === 1,
+  });
   const combinedGenericText = [
     ...genericSources.map((s) =>
       s.rawText ? `=== 文件：${s.fileName} ===\n${prefilterGenericScheduleText(s.rawText, `${input.userQuery} ${input.extraFilter || ''}`)}` : '',
@@ -1414,7 +1634,7 @@ export async function smartQueryScheduleWithAi(
   ]
     .filter(Boolean)
     .join('\n\n')
-    .slice(0, 24000);
+    .slice(0, 28000);
 
   const instruction = `你是一个专业的高校智能查课表助手。
 请根据用户输入的个人信息（如班级、专业方向、教师、课程或实验室），从提供的课表文档/排课表/截图中精准识别所有匹配的课程排课。
@@ -1448,15 +1668,13 @@ export async function smartQueryScheduleWithAi(
 5. 标注「不排课」或没有具体星期/节次的实践课程/课程设计不要编造 dayOfWeek=1、startPeriod=1，写在 tips 里提醒用户即可；
 6. 严格依据提供的内容提取，严禁编造不存在的课程或教室。`;
 
-  const userContent = imageSource?.imageDataUrl
-    ? [
-        {
-          type: 'text',
-          text: `${userDemand}\n\n${combinedGenericText ? `附加文档内容：\n${combinedGenericText}\n\n` : ''}请结合图片精准识别匹配的课程安排：`,
-        },
-        { type: 'image_url', image_url: { url: imageSource.imageDataUrl } },
-      ]
-    : `${userDemand}\n\n以下是课表文档内容，请精准识别匹配的课程安排：\n\n${combinedGenericText}`;
+  const userContent =
+    preparedGenericImages.length > 0
+      ? buildVisionContentParts(
+          `${userDemand}\n\n${combinedGenericText ? `附加文档内容：\n${combinedGenericText}\n\n` : ''}请结合高清原图精准识别匹配的课程安排：`,
+          preparedGenericImages,
+        )
+      : `${userDemand}\n\n以下是课表文档内容，请精准识别匹配的课程安排：\n\n${combinedGenericText}`;
 
   const raw = await callOpenAiCompatible(
     config,
@@ -1464,7 +1682,9 @@ export async function smartQueryScheduleWithAi(
       { role: 'system', content: instruction },
       { role: 'user', content: userContent },
     ],
-    0.1,
+    0,
+    undefined,
+    preparedGenericImages.length > 0 ? 120_000 : 90_000,
   );
 
   const parsed = JSON.parse(extractJsonBlock(raw)) as {
@@ -2270,12 +2490,12 @@ export async function askAiAssistantWithAttachments(
     }
 
     if (parsedDrafts.length === 0 && hasAiApiKey(config)) {
-      const combinedDocText = personalImportDocs
-        .map((a) => `=== 文件：${a.fileName} ===\n${a.doc.text}`)
+      const combinedStructured = personalImportDocs
+        .map((a) => `=== 文件：${a.fileName} ===\n${a.doc.aiStructuredText || a.doc.text}`)
         .join('\n\n');
       try {
         const aiRes = await parseTimetableWithAi(config, {
-          text: combinedDocText.slice(0, 24000),
+          structuredText: combinedStructured.slice(0, 32000),
         });
         parsedDrafts = aiRes.courses;
         detectedPeriods = aiRes.detectedPeriods;
@@ -2397,18 +2617,29 @@ export async function askAiAssistantWithAttachments(
     };
   }
 
-  const imageAtts = genericOrImage.filter((a) => Boolean(a.doc.imageDataUrl)).slice(0, 4);
+  const imageAtts = genericOrImage.filter((a) => Boolean(a.doc.imageDataUrl || a.doc.imageDataUrls?.length)).slice(0, 6);
+  const allChatImageUrls = imageAtts.flatMap((a) =>
+    a.doc.imageDataUrls && a.doc.imageDataUrls.length > 0
+      ? a.doc.imageDataUrls
+      : a.doc.imageDataUrl
+        ? [a.doc.imageDataUrl]
+        : [],
+  );
   const combinedText = [...personalTimetableAttachments, ...genericOrImage]
-    .map((a) => (a.doc.text ? `=== 文件：${a.fileName} ===\n${a.doc.text}` : ''))
+    .map((a) => {
+      const body = a.doc.aiStructuredText || a.doc.text;
+      return body ? `=== 文件：${a.fileName} ===\n${body}` : '';
+    })
     .filter(Boolean)
     .join('\n\n');
 
-  if (imageAtts.length > 0) {
+  if (allChatImageUrls.length > 0) {
     // Direct timetable screenshot import when user asks to import timetable from image
     if (explicitCourseImportIntent || (hasExplicitQuestion && /课表|课程表|排课|全部课/.test(userTypedQuestion) && !/考试|考场|期末|期中/.test(userTypedQuestion))) {
       const res = await parseTimetableWithAi(config, {
-        text: combinedText ? combinedText.slice(0, 12000) : undefined,
-        imageDataUrl: imageAtts[0].doc.imageDataUrl,
+        text: combinedText ? combinedText.slice(0, 18000) : undefined,
+        imageDataUrls: allChatImageUrls,
+        highResTiling: true,
       });
       if (res.courses.length === 0) {
         return {
@@ -2421,8 +2652,9 @@ export async function askAiAssistantWithAttachments(
         res.detectedPeriods.length > 0
           ? `，并识别出作息时间表（共 ${res.detectedPeriods.length} 节）`
           : '';
+      const tileNote = res.usedTileCount > 0 ? `（已启用原图 + ${res.usedTileCount} 张高清切片增强）` : '';
       return {
-        content: `AI 识图共提取出 **${items.length} 条排课**${periodNote}，核对下方清单后点一下即可批量导入课表：`,
+        content: `AI 高清识图共提取出 **${items.length} 条排课**${periodNote}${tileNote}，核对下方清单后点一下即可批量导入课表：`,
         source: 'ai',
         actions: [
           {
@@ -2499,13 +2731,10 @@ B) 每周课程表截图 -> kind = "batch_import_courses"（务必使用此格�
       ? `${userTypedQuestion}${combinedText ? `\n\n附带文档内容：\n${prefilterGenericScheduleText(combinedText, userTypedQuestion)}` : ''}`
       : '请仔细识别图片中的考试、限时开放任务或日程安排，提取起止时间、时长等全部关键信息，并生成一键添加卡片。';
 
-    const userContent: Array<{ type: string; text?: string; image_url?: { url: string } }> = [
-      { type: 'text', text: promptText },
-      ...imageAtts.map((a) => ({
-        type: 'image_url',
-        image_url: { url: a.doc.imageDataUrl! },
-      })),
-    ];
+    const { images: preparedChatImages } = await prepareVisionImagesForAi(allChatImageUrls, {
+      enableHighResTiling: allChatImageUrls.length === 1,
+    });
+    const userContent = buildVisionContentParts(promptText, preparedChatImages);
 
     const raw = await callOpenAiCompatible(
       config,
@@ -2513,7 +2742,9 @@ B) 每周课程表截图 -> kind = "batch_import_courses"（务必使用此格�
         { role: 'system', content: visionSystemPrompt },
         { role: 'user', content: userContent },
       ],
-      0.15,
+      0,
+      undefined,
+      120_000,
     );
 
     const { cleanContent, actions } = extractActionsFromReply(raw, data);

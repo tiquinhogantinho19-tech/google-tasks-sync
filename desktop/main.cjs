@@ -126,9 +126,11 @@ async function readPortalPage(wc) {
   try {
     const captured = await wc.capturePage();
     if (!captured.isEmpty()) {
-      const image = captured.getSize().width > 1440
-        ? captured.resize({ width: 1440, quality: 'good' }) : captured;
-      imageDataUrl = `data:image/jpeg;base64,${image.toJPEG(86).toString('base64')}`;
+      const size = captured.getSize();
+      const image = size.width > 3200
+        ? captured.resize({ width: 3200, quality: 'best' }) : captured;
+      // Lossless PNG preserves crisp small text in dense timetables without JPEG artifacts
+      imageDataUrl = `data:image/png;base64,${image.toPNG().toString('base64')}`;
     }
   } catch {
     // Text or tables alone can still be parsed locally.
