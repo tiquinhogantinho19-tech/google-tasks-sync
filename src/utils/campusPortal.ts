@@ -23,6 +23,16 @@ export interface CampusPortalLaunchOptions {
   autoExtract?: boolean;
 }
 
+export interface NativeSharedImage {
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
+export type NativeSharedPayload =
+  | { kind: 'images'; images: NativeSharedImage[] }
+  | { kind: 'text'; text: string };
+
 export interface SavedPortalEntry {
   url: string;
   label: string;
@@ -43,6 +53,9 @@ interface AndroidPortalBridge {
   isCampusPortalSupported?: () => boolean;
   openCampusPortal?: (url: string) => boolean;
   openCampusPortalWithOptions?: (url: string, autoExtract: boolean) => boolean;
+  isPerfectCampusInstalled?: () => boolean;
+  openPerfectCampus?: (rawUrl: string) => boolean;
+  consumePendingShare?: () => string;
 }
 
 function getDesktopBridge(): DesktopAppPortalBridge | undefined {
@@ -193,4 +206,62 @@ export async function launchCampusPortalAndExtract(
     ok: false,
     error: '网页版受浏览器安全策略限制，不支持内嵌抓取其他网站，请使用 Android APK 或 Windows 客户端。',
   };
+}
+
+export function isPerfectCampusLaunchSupported(): boolean {
+  const android = getAndroidBridge();
+  return typeof android?.openPerfectCampus === 'function';
+}
+
+export function isPerfectCampusInstalled(): boolean {
+  const android = getAndroidBridge();
+  try {
+    return Boolean(android?.isPerfectCampusInstalled?.());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Jumps directly to the installed Perfect Campus app (com.newcapec.mobile.ncp) on Android.
+ */
+export function openPerfectCampusApp(rawUrl?: string): { ok: boolean; error?: string } {
+  const android = getAndroidBridge();
+  if (typeof android?.openPerfectCampus !== 'function') {
+    return { ok: false, error: '当前环境不支持直接拉起完美校园 App，请在手机上打开完美校园。' };
+  }
+  try {
+    const ok = Boolean(android.openPerfectCampus(rawUrl ? String(rawUrl).trim() : ''));
+    return ok
+      ? { ok: true }
+      : { ok: false, error: '未检测到本机安装「完美校园」App，请先安装或直接用「教务登录」导课。' };
+  } catch {
+    return { ok: false, error: '无法跳转完美校园 App，请手动打开完美校园。' };
+  }
+}
+
+/**
+ * Consumes any pending image/text payload shared into the Android app via ACTION_SEND / ACTION_SEND_MULTIPLE.
+ */
+export function consumeNativeSharedImport(): NativeSharedPayload | null {
+  const android = getAndroidBridge();
+  if (typeof android?.consumePendingShare !== 'function') return null;
+  try {
+    const raw = android.consumePendingShare();
+    if (!raw || !raw.trim()) return null;
+    const parsed = JSON.parse(raw) as Partial<NativeSharedPayload>;
+    if (parsed?.kind === 'images' && Array.isArray((parsed as { images?: unknown }).images)) {
+      const images = (parsed as { images: NativeSharedImage[] }).images.filter(
+        (item) => item && typeof item.dataUrl === 'string' && item.dataUrl.startsWith('data:image/'),
+      );
+      return images.length > 0 ? { kind: 'images', images } : null;
+    }
+    if (parsed?.kind === 'text' && typeof (parsed as { text?: unknown }).text === 'string') {
+      const text = (parsed as { text: string }).text.trim();
+      return text ? { kind: 'text', text } : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

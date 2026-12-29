@@ -2,8 +2,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  getPortalRuntimeMode, launchCampusPortalAndExtract, loadRecentPortalEntries,
-  normalizePortalInputUrl, removeRecentPortalEntry, saveRecentPortalEntry,
+  consumeNativeSharedImport,
+  getPortalRuntimeMode,
+  isPerfectCampusLaunchSupported,
+  launchCampusPortalAndExtract,
+  loadRecentPortalEntries,
+  normalizePortalInputUrl,
+  openPerfectCampusApp,
+  removeRecentPortalEntry,
+  saveRecentPortalEntry,
 } from '../src/utils/campusPortal.ts';
 
 const target = 'https://portal.example.edu:8443/login?ticket=sample#callback';
@@ -90,4 +97,32 @@ test('Android 自动识别模式优先调用 openCampusPortalWithOptions 并向�
   const res = await pending;
   assert.equal(res.autoExtracted, true);
   assert.deepEqual(autoCalls, [[target, true]]);
+});
+
+test('Android 一键跳转完美校园与系统分享回传原图消费接口正常', () => {
+  const launched = [];
+  let pending = JSON.stringify({
+    kind: 'images',
+    images: [{ fileName: 'wanmei.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,AAAA' }],
+  });
+  globalThis.window = {
+    TasksAndroidBridge: {
+      openPerfectCampus: (url) => {
+        launched.push(url);
+        return true;
+      },
+      consumePendingShare: () => {
+        const out = pending;
+        pending = '';
+        return out;
+      },
+    },
+  };
+  assert.equal(isPerfectCampusLaunchSupported(), true);
+  assert.deepEqual(openPerfectCampusApp('https://course.59wanmei.com/demo'), { ok: true });
+  assert.deepEqual(launched, ['https://course.59wanmei.com/demo']);
+  const shared = consumeNativeSharedImport();
+  assert.equal(shared?.kind, 'images');
+  assert.equal(shared?.images.length, 1);
+  assert.equal(consumeNativeSharedImport(), null);
 });

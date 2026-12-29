@@ -6180,7 +6180,9 @@ a {
 
 .portal-qr-shortcut {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-start;
+  gap: 8px;
   margin-top: 2px;
 }
 

@@ -59,6 +59,7 @@ export type QrParseOutcome =
       rawText: string;
       portalUrl?: string;
       autoOpenPortal?: boolean;
+      preferNativeApp?: 'perfect_campus';
     }
   | {
       kind: 'unsupported';
@@ -528,30 +529,36 @@ export async function classifyAndParseQrPayload(
     /shareCoursePreview/i.test(trimmed) ||
     /完美校园/.test(trimmed)
   ) {
+    const isInAppOnlyCoursePage =
+      !portalUrl ||
+      /(?:^https?:\/\/course\.59wanmei\.com|shareCoursePreview)/i.test(portalUrl);
     if (portalUrl) {
       return {
         kind: 'auth_gated',
         platform: '完美校园',
-        badge: '支持内置打开并自动识别',
+        badge: isInAppOnlyCoursePage ? '一键跳转完美校园 App' : '支持跳转完美校园 / 内置打开',
         title: '已识别完美校园课表链接',
-        message:
-          '将在内置页面打开完美校园链接；完成登录并进入课表页后会自动探测并识别全部课程。',
-        tip: '若该链接限制只能在完美校园 App 内打开，可随时返回点击「导入原图」上传课表长截图。',
+        message: isInAppOnlyCoursePage
+          ? '完美校园课表页强校验 App 登录态（外部网页打开会提示“获取TOKEN为空”）。可直接一键跳转到完美校园 App 查看课表。'
+          : '已识别完美校园链接：可一键跳转完美校园 App 查看，或尝试在内置浏览器打开。',
+        tip: '跳转到完美校园打开课表后，直接截屏并点系统「分享 → 日程清单」，即可自动无损回传并识别全部课程！',
         rawText: trimmed,
         portalUrl,
-        autoOpenPortal: true,
+        autoOpenPortal: !isInAppOnlyCoursePage,
+        preferNativeApp: 'perfect_campus',
       };
     }
     return {
       kind: 'auth_gated',
       platform: '完美校园',
-      badge: 'App 私有协议',
-      title: '该二维码为完美校园 App 专属协议',
+      badge: '一键跳转完美校园 App',
+      title: '已识别完美校园专属链接',
       message:
-        '已识别为「完美校园」私有协议链接（非网页地址），外部应用无法直接打开。',
-      tip: '请在完美校园打开课表并截屏，点击下方「导入原图」即可高精度识别。',
+        '该二维码使用完美校园 App 专属协议，支持直接跳转到本机安装的完美校园 App 打开。',
+      tip: '在完美校园打开课表并截屏后，点系统「分享 → 日程清单」，即可一步自动无损识别导入！',
       rawText: trimmed,
       autoOpenPortal: false,
+      preferNativeApp: 'perfect_campus',
     };
   }
 

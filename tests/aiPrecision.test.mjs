@@ -230,21 +230,23 @@ test('扫码链接识别：完美校园 H5 与任意网页链接自动提取网�
     periods: DEFAULT_PERIODS,
   };
 
-  // 1. 完美校园带分享文案包裹的 H5 链接
-  const wanmeiText = '我在完美校园分享了课表，点此查看：https://h5.59wanmei.com/course/shareCoursePreview?id=9988。';
+  // 1. 完美校园课程分享页（course.59wanmei.com / shareCoursePreview）优先推荐一键跳转完美校园 App，不强跳报 TOKEN 为空的白屏网页
+  const wanmeiText = '我在完美校园分享了课表，点此查看：https://course.59wanmei.com/course/shareCoursePreview?id=9988。';
   assert.equal(
     extractHttpUrlFromQrText(wanmeiText),
-    'https://h5.59wanmei.com/course/shareCoursePreview?id=9988',
+    'https://course.59wanmei.com/course/shareCoursePreview?id=9988',
   );
   const wanmeiRes = await classifyAndParseQrPayload(wanmeiText, settings);
   assert.equal(wanmeiRes.kind, 'auth_gated');
   assert.equal(wanmeiRes.platform, '完美校园');
-  assert.equal(wanmeiRes.autoOpenPortal, true);
-  assert.equal(wanmeiRes.portalUrl, 'https://h5.59wanmei.com/course/shareCoursePreview?id=9988');
+  assert.equal(wanmeiRes.preferNativeApp, 'perfect_campus');
+  assert.equal(wanmeiRes.autoOpenPortal, false);
+  assert.equal(wanmeiRes.portalUrl, 'https://course.59wanmei.com/course/shareCoursePreview?id=9988');
 
-  // 2. 完美校园 App 私有协议（非 http/https）不强行跳网页
+  // 2. 完美校园 App 私有协议（非 http/https）同样支持直接跳转完美校园 App
   const wanxiaoScheme = await classifyAndParseQrPayload('wanxiao://course/share?id=123', settings);
   assert.equal(wanxiaoScheme.kind, 'auth_gated');
+  assert.equal(wanxiaoScheme.preferNativeApp, 'perfect_campus');
   assert.equal(wanxiaoScheme.autoOpenPortal, false);
   assert.equal(wanxiaoScheme.portalUrl, undefined);
 

@@ -15,6 +15,10 @@ import { QuickAddSheet } from './components/QuickAddSheet';
 import { evaluateTaskTimeGuard, formatFullDateCN, getTodayYMD, type TaskTimeGuardResult } from './utils/date';
 import { DEFAULT_PERIODS, getSemesterWeekForDate } from './utils/timetable';
 import { hasAiApiKey } from './services/aiConfigStore';
+import {
+  consumeNativeSharedImport,
+  type NativeSharedPayload,
+} from './utils/campusPortal';
 import { playAiEnterSound, playAiExitSound } from './utils/uiSound';
 
 const CalendarView = lazy(() =>
@@ -218,6 +222,7 @@ export function App() {
   const [quickSheetDate, setQuickSheetDate] = useState<string | null>(null);
   const [quickSheetTag, setQuickSheetTag] = useState('');
   const [emailVerifiedNotice, setEmailVerifiedNotice] = useState(false);
+  const [pendingSharedImport, setPendingSharedImport] = useState<NativeSharedPayload | null>(null);
   const [courseInspect, setCourseInspect] = useState<{
     mode: 'preview' | 'edit';
     course: CourseItem;
@@ -235,6 +240,28 @@ export function App() {
       setEmailVerifiedNotice(true);
     }
   }, []);
+
+  // Receive images / links shared from Android system share sheet (e.g. Perfect Campus screenshot -> Share -> 日程清单)
+  useEffect(() => {
+    const pickUpSharedPayload = () => {
+      const payload = consumeNativeSharedImport();
+      if (!payload) return;
+      setPendingSharedImport(payload);
+      app.setActiveView({ kind: 'smart', id: 'timetable' });
+      setImportExamOpen(false);
+      setSmartQueryOpen(false);
+      setDedupeModalOpen(false);
+      setImportModalOpen(true);
+    };
+    const win = window as Window & { __onNativeSharedImportReady?: () => void };
+    win.__onNativeSharedImportReady = pickUpSharedPayload;
+    pickUpSharedPayload();
+    return () => {
+      if (win.__onNativeSharedImportReady === pickUpSharedPayload) {
+        delete win.__onNativeSharedImportReady;
+      }
+    };
+  }, [app.setActiveView]);
 
   // Native Android back-button / gesture handler (registered on window for Capacitor WebView)
   const nativeBackHandlerRef = useRef<() => boolean>(() => false);
@@ -542,6 +569,8 @@ export function App() {
             courses={app.data.courses}
             settings={app.data.timetableSettings}
             aiConfig={app.aiConfig}
+            initialSharedPayload={pendingSharedImport}
+            onConsumedSharedPayload={() => setPendingSharedImport(null)}
             onClose={() => setImportModalOpen(false)}
             onImport={app.importCoursesBatch}
             onOpenAiSettings={() => openAiWithTransition('config')}

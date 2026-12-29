@@ -73,11 +73,14 @@ import {
 } from '../utils/qrTimetable';
 import {
   getPortalRuntimeMode,
+  isPerfectCampusLaunchSupported,
   launchCampusPortalAndExtract,
   loadRecentPortalEntries,
   normalizePortalInputUrl,
+  openPerfectCampusApp,
   removeRecentPortalEntry,
   saveRecentPortalEntry,
+  type NativeSharedPayload,
   type SavedPortalEntry,
 } from '../utils/campusPortal';
 import { playSoftSwitchTick } from '../utils/uiSound';
@@ -91,6 +94,8 @@ interface ImportTimetableModalProps {
   courses: CourseItem[];
   settings: TimetableSettings;
   aiConfig: AiConfig;
+  initialSharedPayload?: NativeSharedPayload | null;
+  onConsumedSharedPayload?: () => void;
   onClose: () => void;
   onImport: (
     courses: CourseItem[],
@@ -106,6 +111,8 @@ export function ImportTimetableModal({
   courses,
   settings,
   aiConfig,
+  initialSharedPayload = null,
+  onConsumedSharedPayload,
   onClose,
   onImport,
   onOpenAiSettings,
@@ -140,6 +147,7 @@ export function ImportTimetableModal({
   // Embedded Campus Portal states
   const [portalRuntime] = useState(getPortalRuntimeMode);
   const portalSupported = portalRuntime !== 'web';
+  const perfectCampusSupported = isPerfectCampusLaunchSupported();
   const [recentPortals, setRecentPortals] = useState<SavedPortalEntry[]>(() =>
     loadRecentPortalEntries(),
   );
@@ -456,6 +464,22 @@ export function ImportTimetableModal({
     }
   }
 
+  const handleOpenPerfectCampus = (targetUrl?: string) => {
+    const res = openPerfectCampusApp(targetUrl);
+    if (res.ok) {
+      playSoftSwitchTick();
+      setMessage({
+        type: 'success',
+        text: '已跳转完美校园：打开课表后截屏，点系统「分享 → 日程清单」即可自动无损回传并识别全部课程！',
+      });
+    } else {
+      setMessage({
+        type: 'error',
+        text: res.error || '未能跳转到完美校园 App，请确认已安装或改用「教务登录」。',
+      });
+    }
+  };
+
   const processQrText = async (rawQr: string) => {
     setQrBusy(true);
     setQrOutcome(null);
@@ -471,6 +495,18 @@ export function ImportTimetableModal({
           undefined,
           outcome.semesterInfo,
         );
+      } else if (
+        outcome.kind === 'auth_gated' &&
+        outcome.preferNativeApp === 'perfect_campus' &&
+        perfectCampusSupported &&
+        autoJumpQrUrl
+      ) {
+        setDrafts([]);
+        setDetectedPeriods([]);
+        setDetectedSemester(undefined);
+        setQrBusy(false);
+        handleOpenPerfectCampus(outcome.portalUrl || outcome.rawText);
+        return;
       } else if (
         outcome.kind === 'auth_gated' &&
         outcome.portalUrl &&
@@ -754,6 +790,143 @@ export function ImportTimetableModal({
     },
     [courses.length, settings, applyParseResult, handleImagesAdded],
   );
+
+  // Handle images or links shared into Android app via system share sheet (e.g. Perfect Campus screenshot -> Share -> 日程清单)
+  const sharedHandlerRef = useRef<(payload: NativeSharedPayload) => Promise<void>>(async () => {});
+  sharedHandlerRef.current = async (payload: NativeSharedPayload) => {
+    stopCamera();
+    clearSource();
+    if (payload.kind === 'text') {
+      const trimmed = payload.text.trim();
+      if (/^https?:\/\//i.test(trimmed) || /^wanxiao:\/\//i.test(trimmed) || /^GTS[01]:/.test(trimmed)) {
+        setMode('qr');
+        setQrInputText(trimmed);
+        await processQrText(trimmed);
+      } else {
+        setMode('file');
+        setShowRawText(true);
+        setRawText(trimmed);
+        const res = autoParseTimetable(trimmed, '分享课表.txt', settings);
+        if (res.courses.length > 0) {
+          applyParseResult(res.courses, res.detectedPeriods, `系统分享 · ${res.detectedFormat}`);
+        } else {
+          setMessage({ type: 'info', text: '已接收分享的课表文本，请点击「AI 识别」提取课程。' });
+        }
+      }
+      return;
+    }
+
+    setMode('file');
+    setBusy(true);
+    setMessage({ type: 'info', text: `正在无损载入分享的 ${payload.images.length} 张原图...` });
+    try {
+      const loaded: VisionImageItem[] = [];
+      for (const item of payload.images.slice(0, 6)) {
+        const { width, height } = await measureImageDataUrl(item.dataUrl);
+        loaded.push({
+          id: generateId(),
+          fileName: item.fileName || '分享课表原图.png',
+          dataUrl: item.dataUrl,
+          width,
+          height,
+          byteSize: estimateDataUrlBytes(item.dataUrl),
+          mimeType: item.mimeType || 'image/png',
+        });
+      }
+      if (loaded.length === 0) {
+        setMessage({ type: 'error', text: '未读取到分享的图片，请点击「导入原图」手动选择。' });
+        return;
+      }
+      setImages(loaded);
+      setFileName(loaded.length === 1 ? loaded[0].fileName : `${loaded.length} 张分享原图`);
+      const qualityWarn = loaded
+        .map((item) => detectImageQualityWarning(item.width, item.height, item.byteSize))
+        .find(Boolean);
+      if (qualityWarn) {
+        setMessage({ type: 'error', text: qualityWarn });
+        return;
+      }
+
+      if (!hasAiApiKey(aiConfig)) {
+        setMessage({
+          type: 'info',
+          text: `已无损载入分享的 ${loaded.length} 张原图，请先配置 AI 密钥后点击「AI 识别」导入课表。`,
+        });
+        return;
+      }
+
+      let effectiveRawText = '';
+      let effectiveStructuredText: string | undefined;
+      let effectiveImageUrls = loaded.map((img) => img.dataUrl);
+      let usedGlmOcr = false;
+
+      if (hasGlmOcrReady(aiConfig)) {
+        setMessage({
+          type: 'info',
+          text: '已收到分享原图，正在自动调用智谱 GLM-OCR 还原表格并交给 AI 提取课表...',
+        });
+        try {
+          const { parseBatchWithGlmOcr } = await import('../services/glmOcrService');
+          const ocrRes = await parseBatchWithGlmOcr(aiConfig, effectiveImageUrls);
+          if (ocrRes.plainText.trim()) {
+            effectiveRawText = ocrRes.plainText;
+            effectiveStructuredText = ocrRes.aiStructuredText;
+            setRawText(ocrRes.plainText);
+            setAiStructuredText(ocrRes.aiStructuredText);
+            if (ocrRes.html) setRawHtml(ocrRes.html);
+            if (ocrRes.tables.length > 0) {
+              setStructuredTables(ocrRes.tables);
+              setTableSourceBadge(`GLM-OCR 高精度还原（${ocrRes.pageCount} 页）`);
+              setShowRawText(false);
+            }
+            effectiveImageUrls = [];
+            usedGlmOcr = true;
+          }
+        } catch {
+          // Fall back cleanly to direct vision recognition
+        }
+      } else {
+        setMessage({
+          type: 'info',
+          text: `已无损接收分享原图，正在自动调用 ${aiConfig.model} 高精度识别课表...`,
+        });
+      }
+
+      const { parseTimetableWithAi } = await import('../services/aiService');
+      const aiRes = await parseTimetableWithAi(aiConfig, {
+        text: effectiveRawText.slice(0, 28000),
+        structuredText: effectiveStructuredText,
+        imageDataUrls: effectiveImageUrls.length > 0 ? effectiveImageUrls : undefined,
+        highResTiling,
+      });
+      if (aiRes.courses.length > 0) {
+        playSoftSwitchTick();
+        applyParseResult(
+          aiRes.courses,
+          aiRes.detectedPeriods,
+          `分享原图自动识别 · ${usedGlmOcr ? 'GLM-OCR + AI' : aiConfig.model}`,
+        );
+      } else {
+        setMessage({
+          type: 'error',
+          text: '已载入分享原图，但自动识别未提取到课程，请核对图片是否清晰或切换支持识图的模型后点「AI 识别」。',
+        });
+      }
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text: `分享原图自动识别失败：${err instanceof Error ? err.message : '请点击「AI 识别」重试'}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!initialSharedPayload) return;
+    onConsumedSharedPayload?.();
+    void sharedHandlerRef.current(initialSharedPayload);
+  }, [initialSharedPayload, onConsumedSharedPayload]);
 
   // Keep fresh refs for Ctrl+V paste handler without churning event listeners
   const qrImageHandlerRef = useRef(handleQrImageSelected);
@@ -1615,8 +1788,20 @@ export function ImportTimetableModal({
                     }}
                   >
                     <QrCode size={14} />
-                    <span>扫二维码直达登录（完美校园 / 教务链接）</span>
+                    <span>扫二维码直达登录</span>
                   </button>
+                  {perfectCampusSupported && (
+                    <button
+                      type="button"
+                      className="btn-tonal"
+                      disabled={portalBusy}
+                      onClick={() => handleOpenPerfectCampus()}
+                      title="跳转到完美校园 App 查看课表，截屏后点系统分享→日程清单即可自动识别"
+                    >
+                      <ExternalLink size={14} />
+                      <span>跳转完美校园 App</span>
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -1790,10 +1975,21 @@ export function ImportTimetableModal({
                   )}
 
                   <div className="qr-auth-actions">
-                    {canOpenQrUrlInPortal && qrPortalUrl && (
+                    {qrOutcome.preferNativeApp === 'perfect_campus' && perfectCampusSupported && (
                       <button
                         type="button"
                         className="btn-primary"
+                        disabled={portalBusy}
+                        onClick={() => handleOpenPerfectCampus(qrPortalUrl || qrOutcome.rawText)}
+                      >
+                        <ExternalLink size={14} />
+                        <span>跳转完美校园 App</span>
+                      </button>
+                    )}
+                    {canOpenQrUrlInPortal && qrPortalUrl && (
+                      <button
+                        type="button"
+                        className={qrOutcome.preferNativeApp === 'perfect_campus' && perfectCampusSupported ? 'btn-tonal' : 'btn-primary'}
                         disabled={portalBusy}
                         onClick={() => {
                           void handleLaunchPortal(qrPortalUrl, 'qr', {
@@ -1803,7 +1999,13 @@ export function ImportTimetableModal({
                         }}
                       >
                         <LogIn size={14} />
-                        <span>{portalBusy ? '正在打开...' : '立即登录并自动识别'}</span>
+                        <span>
+                          {portalBusy
+                            ? '正在打开...'
+                            : qrOutcome.preferNativeApp === 'perfect_campus' && perfectCampusSupported
+                              ? '仍尝试网页打开'
+                              : '立即登录并自动识别'}
+                        </span>
                       </button>
                     )}
                     {!portalSupported && qrPortalUrl && (
@@ -1820,7 +2022,13 @@ export function ImportTimetableModal({
                     )}
                     <button
                       type="button"
-                      className={canOpenQrUrlInPortal || (!portalSupported && qrPortalUrl) ? 'btn-tonal' : 'btn-primary'}
+                      className={
+                        (qrOutcome.preferNativeApp === 'perfect_campus' && perfectCampusSupported) ||
+                        canOpenQrUrlInPortal ||
+                        (!portalSupported && qrPortalUrl)
+                          ? 'btn-tonal'
+                          : 'btn-primary'
+                      }
                       onClick={() => jumpToScreenshotOrPdfImport('rawImage')}
                     >
                       <ImageIcon size={14} />
