@@ -61,7 +61,13 @@ import {
   normalizeAiActions,
 } from '../utils/aiActions';
 import type { ExtractedDocument } from '../utils/documentExtractor';
-import { prepareVisionImagesForAi, type PreparedVisionImage } from '../utils/imageVision';
+import {
+  detectImageQualityWarning,
+  formatImageByteSize,
+  isUltraTallImage,
+  prepareVisionImagesForAi,
+  type PreparedVisionImage,
+} from '../utils/imageVision';
 import { generateId } from '../utils/id';
 import type { CourseItem, PeriodTime, TimetableSettings } from '../types';
 import {
@@ -1118,6 +1124,78 @@ function parseAiTimetableJson(raw: string): {
   return { ...built, auditNotes };
 }
 
+function normalizeCourseKeyName(name: string): string {
+  return name.toLowerCase().replace(/[\s()（）【】[\]·\-_★*]/g, '');
+}
+
+function dedupeParsedCourseDrafts(drafts: ParsedCourseDraft[]): ParsedCourseDraft[] {
+  const map = new Map<string, ParsedCourseDraft>();
+  for (const c of drafts) {
+    const weeksKey =
+      c.weeks && c.weeks.length > 0
+        ? [...c.weeks].sort((a, b) => a - b).join(',')
+        : `${c.startWeek}-${c.endWeek}:${c.weekType}`;
+    const key = [
+      normalizeCourseKeyName(c.name),
+      c.dayOfWeek,
+      c.startPeriod,
+      c.endPeriod,
+      weeksKey,
+      (c.location || '').replace(/\s+/g, '').toLowerCase(),
+    ].join('|');
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, c);
+    } else {
+      // Keep the richer entry when overlapping scroll slices detect the same course twice
+      map.set(key, {
+        ...prev,
+        teacher: prev.teacher || c.teacher,
+        location: prev.location || c.location,
+        startTime: prev.startTime || c.startTime,
+        endTime: prev.endTime || c.endTime,
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+function looksLikeVisionFailureReply(text: string): boolean {
+  const s = text.trim();
+  if (!s) return false;
+  return /(?:无法读取|无法查看|看不到|不能识别|无法加载|未能成功加载|不支持(?:图片|该)?格式|没有看到图片|cannot\s+(?:view|read|see|load)\s+(?:the\s+)?image)/i.test(
+    s,
+  );
+}
+
+function buildVisionFailureHint(
+  modelName: string,
+  metas: Array<{ width: number; height: number; byteSize: number } | undefined>,
+): string {
+  const tips: string[] = [];
+  const lowerModel = modelName.toLowerCase();
+  if (/deepseek|qwen-turbo|qwen-plus|qwen-max|qwen3|glm-4-flash|glm-4-air|glm-4-plus/.test(lowerModel) && !/vl|vision|omni|4o|gemini|claude/.test(lowerModel)) {
+    tips.push(
+      `当前所选模型「**${modelName}**」大概率是**纯文本模型**（部分中转接口不会直接报 HTTP 400，而是忽略图片导致模型回复“无法读取”）。请点顶部下拉框切换到明确支持识图的多模态模型（如 \`qwen-vl-plus\`、\`gemini-2.5-flash\`、\`gpt-4o-mini\`、\`glm-4v-flash\`）。`,
+    );
+  } else {
+    tips.push(
+      `当前模型「**${modelName}**」未能读入图片内容，请确认该接口下的这个模型确实开启了多模态识图能力（如 \`qwen-vl-plus\` / \`gemini-2.5-flash\` / \`gpt-4o-mini\`）。`,
+    );
+  }
+
+  for (const m of metas) {
+    if (!m) continue;
+    const warn = detectImageQualityWarning(m.width, m.height, m.byteSize);
+    if (warn) {
+      tips.push(warn);
+      break;
+    }
+  }
+
+  return `\n\n---\n💡 **排查建议**：\n${tips.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
+}
+
 /**
  * 使用 AI 高精度分析结构化课表坐标、表格文本或无损原图/高清切片，同时提取课程列表与动态作息时间表
  */
@@ -1135,6 +1213,7 @@ export async function parseTimetableWithAi(
   detectedPeriods: PeriodTime[];
   usedTileCount: number;
   usedStructuredTable: boolean;
+  usedScrollBatches?: number;
 }> {
   if (!hasAiApiKey(config)) {
     throw new Error('请先在「AI 助手 → 模型与 API 密钥」中填入你的 API 密钥');
@@ -1155,23 +1234,27 @@ export async function parseTimetableWithAi(
       ...(input.imageDataUrl ? [input.imageDataUrl] : []),
     ].filter(Boolean)),
   );
-  const { images: preparedImages, tileCount } = await prepareVisionImagesForAi(allRawImages, {
-    enableHighResTiling: input.highResTiling ?? true,
-  });
+  const { images: preparedImages, tileCount, isScrollChunked } = await prepareVisionImagesForAi(
+    allRawImages,
+    {
+      enableHighResTiling: input.highResTiling ?? true,
+    },
+  );
 
   const countHint =
     compacted.slotBlockCount > 0
       ? `\n- 原文中已检测到至少 ${compacted.slotBlockCount} 个独立课程时段块（含同一星期同一节次内前后半学期换课、单双周、不同老师周次），你的 courses 数组必须逐条完整输出，绝不能少于或合并这些时段！`
       : '';
 
-  const tileHint =
-    tileCount > 0
+  const tileHint = isScrollChunked
+    ? `\n9. 【超长截屏分段识图规则】：用户上传的是纵向超长课表截屏（常见于「分享课表」列表页，每条卡片独立标有课程名、周几、节次、教师、教室与周次），系统已将其无损切分为多张单屏分段图（相邻分段有少量上下重叠）。请逐条完整提取当前分段内的每一门课，重叠卡片不要重复输出！`
+    : tileCount > 0
       ? `\n9. 【多图与高清切片对齐规则】：图1是完整原图（用于核对全局星期列与节次行对齐），后续图片是 100% 原始像素的局部高清放大切片（顶部或左侧已拼接原表头）。请结合切片读取清晰的小字（如周次、教室、同格第二门课），但重叠区域的同一门课绝不要重复输出！`
       : allRawImages.length > 1
         ? `\n9. 【多张课表图去重规则】：用户上传了 ${allRawImages.length} 张原图（可能为上下分页或局部放大截图），请合并提取全部课程，并自动去除重叠区域的重复条目。`
         : '';
 
-  const instruction = `你是一个零容错的高校课表高精度结构化提取引擎。请严格按照「先读表头星期列与左侧节次时间 → 再从周一(1)到周日(7)逐列、从第1节到最后一节逐格扫描」的顺序，把课表完整提取为标准 JSON。严格只返回纯 JSON，不要任何解释文字。
+  const instruction = `你是一个零容错的高校课表高精度结构化提取引擎。你同时擅长解析「7列网格周课表」与「App 分享课表纵向卡片列表」（例如每张卡片写有课程名、周一 1-2节、教师、教室、1-16周）。请严格只返回纯 JSON，不要任何解释文字。
 JSON 格式：
 {
   "periods": [
@@ -1195,12 +1278,8 @@ JSON 格式：
   ]
 }
 核心铁律（务必严格遵守）：
-1. 【同格换课绝对不可合并或丢弃】：高校课表同一个星期、同一节次格子里经常有多门不同周次接力上的课！例如：
-   - 前半学期 1-8周 是《线性代数》，后半学期 10-17周 换成了《地球科学概论》；
-   - 或单周 1-15周(单) 在A教室，双周 2-16周(双) 在B教室；
-   - 或同一门课不同周次换老师（如 1-6周 丁老师、7-12周 吴老师）。
-   以上每一种都必须拆成独立的 course 对象全部输出，严禁因为 dayOfWeek 和 startPeriod/endPeriod 相同就覆盖或省略！${countHint}
-2. 【严禁串列与错行】：若提供了【结构化课表坐标】或 Markdown 表格，严格按标注的星期和节次坐标填入 dayOfWeek / startPeriod / endPeriod；若为图片，务必向上对齐星期表头、向左对齐节次行，反复确认空白列不要跳错星期！
+1. 【同格换课与列表多条排课绝对不可合并或丢弃】：同一门课在不同周次/不同星期/不同节次或同一格子内接力换课（前半学期/后半学期/单双周/换老师），每一种都必须拆成独立的 course 对象全部输出，严禁覆盖或省略！${countHint}
+2. 【严禁串列与错行】：若提供了【结构化课表坐标】或 Markdown 表格，严格按标注的星期和节次坐标填入 dayOfWeek / startPeriod / endPeriod；若为网格图片，务必向上对齐星期表头、向左对齐节次行；若为纵向卡片列表图片，严格读取每张卡片内标明的「周几 + 节次 + 教师 + 教室 + 周次」；
 3. 如果课表里标明了每节课的具体时钟时间（如 08:00-08:45 或 08:30-10:30），务必完整填在 periods 中（24小时制 HH:mm）；若每门课本身还有特殊时间可填 startTime/endTime，否则留空字符串以跟随 periods；
 4. dayOfWeek 为 1(周一) 到 7(周日) 的整数；startPeriod/endPeriod 对应 periods 的节次序号（1~14）；
 5. weekType 只能是 "all"、"odd"(单周) 或 "even"(双周)；
@@ -1208,12 +1287,61 @@ JSON 格式：
 7. 同一门课若一周上多次（如周一和周四），拆成多条记录；
 8. 【未排具体节次的实践/课设不可编造时间】：课表底部「其他与实践课程」或标注「不排课」的课程设计没有明确星期几和具体节次时，直接忽略不输出到 courses。${tileHint}`;
 
+  // Ultra-tall scrolling screenshot: run in compact batches of 2 slices per request so
+  // API gateways never reject oversized payloads and 50+ course JSON never gets truncated!
+  if (isScrollChunked && preparedImages.length > 2) {
+    const batchSize = 2;
+    const allCourses: ParsedCourseDraft[] = [];
+    let mergedPeriods: PeriodTime[] = [];
+    let batchCount = 0;
+
+    for (let offset = 0; offset < preparedImages.length; offset += batchSize) {
+      const batch = preparedImages.slice(offset, offset + batchSize);
+      batchCount += 1;
+      const batchLead = `这是同一张超长课表截屏的第 ${batchCount}/${Math.ceil(preparedImages.length / batchSize)} 批高清分段（共 ${preparedImages.length} 段）。请把当前分段图中出现的每一条课程全部准确提取为 JSON（不要省略列表里的任何一门课）：`;
+      const raw = await callOpenAiCompatible(
+        config,
+        [
+          { role: 'system', content: instruction },
+          { role: 'user', content: buildVisionContentParts(batchLead, batch) },
+        ],
+        0,
+        undefined,
+        120_000,
+      );
+      if (looksLikeVisionFailureReply(raw)) {
+        throw new Error(
+          `模型「${config.model}」无法读取图片（回复：${raw.slice(0, 60)}…）。请切换到支持识图的多模态模型（如 qwen-vl-plus / gemini-2.5-flash / gpt-4o-mini）重试。`,
+        );
+      }
+      try {
+        const built = parseAiTimetableJson(raw);
+        allCourses.push(...built.courses);
+        if (built.detectedPeriods.length > mergedPeriods.length) {
+          mergedPeriods = built.detectedPeriods;
+        }
+      } catch (err) {
+        if (batchCount === 1 && allCourses.length === 0) throw err;
+      }
+    }
+
+    const deduped = dedupeParsedCourseDrafts(allCourses);
+    const rebuilt = buildDynamicPeriodsFromCourses(deduped, mergedPeriods);
+    return {
+      courses: rebuilt.courses,
+      detectedPeriods: rebuilt.detectedPeriods,
+      usedTileCount: tileCount,
+      usedStructuredTable,
+      usedScrollBatches: batchCount,
+    };
+  }
+
   const userContent =
     preparedImages.length > 0
       ? buildVisionContentParts(
           compacted.cleaned
-            ? `附带表格/文字参考：\n${compacted.cleaned.slice(0, 18000)}\n\n请对照下方高清原图逐列（周一→周日）完整提取所有课程与作息时间，注意同格内上下叠放的多门换课全部输出：`
-            : '请按「周一→周日、第1节→末节」顺序仔细识别下方高清课表原图中的所有课程（含同格内不同周次的多门课）与上下课时间：',
+            ? `附带表格/文字参考：\n${compacted.cleaned.slice(0, 18000)}\n\n请对照下方高清原图逐列/逐条完整提取所有课程与作息时间，注意同格内上下叠放的多门换课全部输出：`
+            : '请仔细识别下方高清课表原图中的所有课程（网格课表按周一→周日、第1节→末节扫描；列表课表逐条卡片提取）与上下课时间：',
           preparedImages,
         )
       : `请按「周一→周日」逐列完整解析以下课表及作息时间（严格遵循标注坐标与合并跨度，保留同格内不同周次的全部换课）：\n\n${compacted.cleaned.slice(0, 32000)}`;
@@ -1229,9 +1357,15 @@ JSON 格式：
     preparedImages.length > 0 ? 120_000 : 90_000,
   );
 
+  if (preparedImages.length > 0 && looksLikeVisionFailureReply(raw)) {
+    throw new Error(
+      `模型「${config.model}」未能读取图片内容（请切换支持识图的多模态模型如 qwen-vl-plus / gemini-2.5-flash / gpt-4o-mini，或点击「导入原图」上传清晰原文件）。`,
+    );
+  }
+
   const built = parseAiTimetableJson(raw);
   return {
-    courses: built.courses,
+    courses: dedupeParsedCourseDrafts(built.courses),
     detectedPeriods: built.detectedPeriods,
     usedTileCount: tileCount,
     usedStructuredTable,
@@ -1272,9 +1406,17 @@ export async function verifyTimetableWithAi(
       ...(input.imageDataUrl ? [input.imageDataUrl] : []),
     ].filter(Boolean)),
   );
-  const { images: preparedImages } = await prepareVisionImagesForAi(allRawImages, {
+  const { images: preparedImages, isScrollChunked } = await prepareVisionImagesForAi(allRawImages, {
     enableHighResTiling: input.highResTiling ?? true,
   });
+
+  if (isScrollChunked && preparedImages.length > 4) {
+    return {
+      courses: dedupeParsedCourseDrafts(input.drafts),
+      detectedPeriods: input.detectedPeriods,
+      auditNotes: ['超长截屏已完成自动分段无损识别与重叠去重，建议对照预览清单微调即可。'],
+    };
+  }
 
   const currentPayload = JSON.stringify(
     {
@@ -1922,12 +2064,27 @@ export function buildChatFileAttachment(
   doc: ExtractedDocument,
 ): ChatFileAttachment {
   if (doc.kind === 'image' && doc.imageDataUrl) {
+    const meta = doc.imageMeta;
+    const w = meta?.width || 0;
+    const h = meta?.height || 0;
+    const sizeText = meta?.byteSize ? formatImageByteSize(meta.byteSize) : '';
+    const qualityWarn = meta ? detectImageQualityWarning(w, h, meta.byteSize) : null;
+    let summaryBadge = '原图（支持 AI 识图）';
+    if (qualityWarn && w > 0 && h > 0) {
+      summaryBadge = `⚠ 疑似压缩图 ${w}×${h}${sizeText ? ` · ${sizeText}` : ''}`;
+    } else if (w > 0 && h > 0 && isUltraTallImage(w, h)) {
+      summaryBadge = `超长原图 ${w}×${h}${sizeText ? ` · ${sizeText}` : ''} · 自动安全分块`;
+    } else if (w > 0 && h > 0) {
+      summaryBadge = `原图 ${w}×${h}${sizeText ? ` · ${sizeText}` : ''}`;
+    } else if (sizeText) {
+      summaryBadge = `原图 ${sizeText}`;
+    }
     return {
       id: generateId(),
       fileName,
       formatLabel: doc.formatLabel,
       detectedRole: 'image',
-      summaryBadge: '图片（支持 AI 识图提取考试/课表）',
+      summaryBadge,
       doc,
     };
   }
@@ -2634,40 +2791,59 @@ export async function askAiAssistantWithAttachments(
     .join('\n\n');
 
   if (allChatImageUrls.length > 0) {
-    // Direct timetable screenshot import when user asks to import timetable from image
-    if (explicitCourseImportIntent || (hasExplicitQuestion && /课表|课程表|排课|全部课/.test(userTypedQuestion) && !/考试|考场|期末|期中/.test(userTypedQuestion))) {
+    const rawImageMetas = imageAtts.map((a) => a.doc.imageMeta);
+    const hasUltraTallScroll = rawImageMetas.some(
+      (m) => Boolean(m && isUltraTallImage(m.width, m.height)),
+    );
+
+    // Direct timetable screenshot import when user asks to import timetable OR uploads an ultra-tall schedule scroll screenshot without exam intent
+    if (
+      explicitCourseImportIntent ||
+      (hasExplicitQuestion &&
+        /课表|课程表|排课|全部课/.test(userTypedQuestion) &&
+        !/考试|考场|期末|期中/.test(userTypedQuestion)) ||
+      (hasUltraTallScroll && !wantsExam)
+    ) {
       const res = await parseTimetableWithAi(config, {
         text: combinedText ? combinedText.slice(0, 18000) : undefined,
         imageDataUrls: allChatImageUrls,
         highResTiling: true,
       });
-      if (res.courses.length === 0) {
+      if (res.courses.length > 0) {
+        const { items, replaceAll } = draftsToBatchCourseItems(res.courses, data.courses, wantsReplace);
+        const periodNote =
+          res.detectedPeriods.length > 0
+            ? `，并识别出作息时间表（共 ${res.detectedPeriods.length} 节）`
+            : '';
+        const tileNote = res.usedScrollBatches
+          ? `（已将超长原图无损拆分为 ${res.usedTileCount} 段并分 ${res.usedScrollBatches} 批接力识别）`
+          : res.usedTileCount > 0
+            ? `（已启用原图 + ${res.usedTileCount} 张高清切片增强）`
+            : '';
         return {
-          content: '未能从图片中识别出课程排课，请确认课表截图清晰完整后重试。',
+          content: `AI 高清识图共提取出 **${items.length} 条排课**${periodNote}${tileNote}，核对下方卡片后点一下即可批量导入课表：`,
+          source: 'ai',
+          actions: [
+            {
+              id: generateId(),
+              kind: 'batch_import_courses',
+              label: `识图课表（共 ${items.length} 条排课）`,
+              courses: items,
+              detectedPeriods: res.detectedPeriods.length > 0 ? res.detectedPeriods : undefined,
+              replaceAll,
+              status: 'pending',
+            },
+          ],
+        };
+      }
+      if (!hasUltraTallScroll) {
+        return {
+          content:
+            '未能从图片中识别出课程排课，请确认图片清晰完整且所选模型支持识图后重试。' +
+            buildVisionFailureHint(config.model, rawImageMetas),
           source: 'ai',
         };
       }
-      const { items, replaceAll } = draftsToBatchCourseItems(res.courses, data.courses, wantsReplace);
-      const periodNote =
-        res.detectedPeriods.length > 0
-          ? `，并识别出作息时间表（共 ${res.detectedPeriods.length} 节）`
-          : '';
-      const tileNote = res.usedTileCount > 0 ? `（已启用原图 + ${res.usedTileCount} 张高清切片增强）` : '';
-      return {
-        content: `AI 高清识图共提取出 **${items.length} 条排课**${periodNote}${tileNote}，核对下方清单后点一下即可批量导入课表：`,
-        source: 'ai',
-        actions: [
-          {
-            id: generateId(),
-            kind: 'batch_import_courses',
-            label: `识图课表（共 ${items.length} 条排课）`,
-            courses: items,
-            detectedPeriods: res.detectedPeriods.length > 0 ? res.detectedPeriods : undefined,
-            replaceAll,
-            status: 'pending',
-          },
-        ],
-      };
     }
 
     const todayYmd = formatDateYMD(new Date());
@@ -2734,7 +2910,8 @@ B) 每周课程表截图 -> kind = "batch_import_courses"（务必使用此格�
     const { images: preparedChatImages } = await prepareVisionImagesForAi(allChatImageUrls, {
       enableHighResTiling: allChatImageUrls.length === 1,
     });
-    const userContent = buildVisionContentParts(promptText, preparedChatImages);
+    const safeBatchImages = preparedChatImages.slice(0, 6);
+    const userContent = buildVisionContentParts(promptText, safeBatchImages);
 
     const raw = await callOpenAiCompatible(
       config,
@@ -2748,8 +2925,13 @@ B) 每周课程表截图 -> kind = "batch_import_courses"（务必使用此格�
     );
 
     const { cleanContent, actions } = extractActionsFromReply(raw, data);
+    const baseText = cleanContent || '已识别图片内容，请核对下方卡片后一键添加：';
+    const finalText =
+      actions.length === 0 && looksLikeVisionFailureReply(baseText)
+        ? baseText + buildVisionFailureHint(config.model, rawImageMetas)
+        : baseText;
     return {
-      content: cleanContent || '已识别图片内容，请核对下方卡片后一键添加：',
+      content: finalText,
       source: 'ai',
       actions: actions.length > 0 ? actions : undefined,
     };

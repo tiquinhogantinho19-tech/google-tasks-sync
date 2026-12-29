@@ -5,14 +5,21 @@ import path from 'node:path';
 
 const { version } = JSON.parse(await readFile('package.json', 'utf8'));
 const directory = 'release-artifacts';
+const androidSigned = process.env.ANDROID_SIGNED === 'true';
+const androidApkName = androidSigned
+  ? `tasks-${version}-android.apk`
+  : `tasks-${version}-android-debug.apk`;
+
 const expected = [
   `tasks-${version}-windows-x64-setup.exe`,
   `tasks-${version}-windows-x64-portable.exe`,
-  `tasks-${version}-android-debug.apk`,
+  androidApkName,
 ].sort();
 const actual = (await readdir(directory)).sort();
 if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-  throw new Error('Expected exactly the Windows Setup EXE, Portable EXE, and Android debug APK.');
+  throw new Error(
+    `Expected exactly ${expected.join(', ')}, got ${actual.join(', ')}.`,
+  );
 }
 
 const checksums = [];
@@ -22,14 +29,25 @@ for (const filename of expected) {
   checksums.push(`${hash.digest('hex')}  ${filename}`);
 }
 await writeFile(path.join(directory, 'SHA256SUMS.txt'), `${checksums.join('\n')}\n`);
+
+const androidDownloadLine = androidSigned
+  ? `- Android 正式版 \`${androidApkName}\`，使用固定正式签名（包名 \`com.longer.tasks\`），后续版本可直接覆盖更新。`
+  : `- Android 测试版 \`${androidApkName}\`，使用调试签名。`;
+
+const migrationSection = androidSigned
+  ? `Android 正式版「日程清单」（\`com.longer.tasks\`）使用固定正式签名，以后发新版可直接原地覆盖更新，保留登录状态与本机数据。
+
+如果你之前安装过带版本号后缀的「日程清单 1.1.x（云同步测试版）」，登录后确认云端数据已同步，再卸载多余的旧测试版图标即可（仅存在旧测试版本机的数据，请先在旧版导出 JSON 备份再导入正式版）。`
+  : `Android「日程清单 ${version}（云同步测试版）」可与旧版及同版本的离线预览版并排安装，各自保留本机数据。已同步的数据可登录同一账号获取。仅存在旧版本机的数据，请先在旧版导出 JSON 备份，再按需导入。请在确认数据完整后再移除旧版。`;
+
 await writeFile('release-notes.md', `# 日程清单 v${version}
 
 ## 本次更新
 
-- **表格结构化坐标解析**：导入 Excel / HTML / Word 课表与考试表时完整还原合并单元格（\`rowspan\` / \`colspan\`）与空位，以明确星期与节次坐标送给 AI，彻底解决串列、错周问题。
-- **原图无损直传与高清切片增强**：识图不再强制压成小图，直接无损上传原图并启用 \`detail: 'high'\` + \`temperature: 0\`；大图/长图自动生成带星期表头与节次坐标轴的 100% 像素局部 PNG 切片，显著提升密集小字与周次识别率。
-- **多图批量导入与扫描 PDF 升级**：课表与考试导入均支持一次上传/粘贴最多 6 张原图，扫描版 PDF 按长边自适应渲染为无损 PNG 并支持最多 6 页直传 AI；Windows 与 Android 教务内嵌截图同步升级为高分辨率无损 PNG。
-- **AI 二次复核查漏**：支持解析后自动或手动触发第二轮对照复核，自动核对原图/原表纠偏漏课、错星期、错节次与错周次，并展示改动说明。
+- **独立「导入原图」按钮与画质检测**：课表导入、考试导入和 AI 助手均新增独立「导入原图」入口（直接走系统文件管理，绕过手机相册二次压缩），实时展示图片像素尺寸与体积，疑似模糊压缩图在发送前即刻预警。
+- **超长截屏自适应安全分块与分段接力识图**：针对「分享课表」等纵向超长截屏（高宽比 ≥ 3.0），自动按手机单屏安全高度无损拆块并每批 2 段接力识别后自动合并去重，彻底解决超长图被模型拒收、糊成马赛克或安卓 WebView Canvas 溢出问题。
+- **识图排错提示与预览优化**：当所选模型不支持视觉识图时自动给出切换多模态模型的明确引导；修复超长截屏在 AI 聊天气泡中缩成细线的预览显示。
+- **Android 正式签名覆盖更新**：支持使用固定正式签名构建 \`com.longer.tasks\` 正式版 APK，后续升级可直接原地更新，不再重复多出新应用图标。
 
 ## 云端同步
 
@@ -39,15 +57,15 @@ Android、Windows 和网页版已内置同一项目的公开连接配置。在�
 
 - Windows 安装版 \`tasks-${version}-windows-x64-setup.exe\`，双击安装。
 - Windows 便携版 \`tasks-${version}-windows-x64-portable.exe\`，双击启动，无需解压。
-- Android 测试版 \`tasks-${version}-android-debug.apk\`，使用调试签名。
+${androidDownloadLine}
 - \`SHA256SUMS.txt\` 包含三个安装包的 SHA-256 校验值。
 
 导课前请核对学校和域名，自行登录并完成验证。在 Windows 和 Android 内嵌窗口打开整周课表，点击「提取当前页课表」。网页版可在新窗口登录后导入保存的课表网页、PDF 或截图。
 
 ## 安装与数据迁移
 
-Android「日程清单 ${version}（云同步测试版）」可与旧版及同版本的离线预览版并排安装，各自保留本机数据。已同步的数据可登录同一账号获取。仅存在旧版本机的数据，请先在旧版导出 JSON 备份，再按需导入。请在确认数据完整后再移除旧版。
+${migrationSection}
 
 Windows 安装包目前没有发行者代码签名。
 `);
-console.log(`Prepared ${expected.length} release assets and SHA256SUMS.txt for v${version}.`);
+console.log(`Prepared ${expected.length} release assets and SHA256SUMS.txt for v${version} (signed=${androidSigned}).`);

@@ -99,9 +99,11 @@ jobs:
           retention-days: 14
 
   android:
-    name: Android debug APK
+    name: Android APK
     needs: web
     runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,6 +113,54 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: mobile/package-lock.json
+      - name: Check Android release signing configuration
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const keys = [
+            'ANDROID_KEYSTORE_BASE64',
+            'ANDROID_KEYSTORE_PASSWORD',
+            'ANDROID_KEY_ALIAS',
+            'ANDROID_KEY_PASSWORD',
+          ];
+          const present = keys.filter((k) => Boolean((process.env[k] || '').trim()));
+          if (present.length === 0) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'signed=false\n');
+            console.log('Android signing secrets not configured; falling back to isolated debug preview APK.');
+            process.exit(0);
+          }
+          if (present.length < keys.length) {
+            const missing = keys.filter((k) => !present.includes(k));
+            console.error('Incomplete Android signing secrets. Missing: ' + missing.join(', '));
+            process.exit(1);
+          }
+          const rawB64 = process.env.ANDROID_KEYSTORE_BASE64.replace(/\s+/g, '');
+          const keystoreBuf = Buffer.from(rawB64, 'base64');
+          if (keystoreBuf.length < 128) {
+            console.error('ANDROID_KEYSTORE_BASE64 decoded to an unexpectedly small file.');
+            process.exit(1);
+          }
+          const escapeProp = (v) => String(v).replace(/[\r\n]+/g, '').replace(/\\/g, '\\\\');
+          fs.writeFileSync('mobile/android/release-keystore.jks', keystoreBuf, { mode: 0o600 });
+          fs.writeFileSync(
+            'mobile/android/keystore.properties',
+            [
+              'storeFile=release-keystore.jks',
+              `storePassword=${escapeProp(process.env.ANDROID_KEYSTORE_PASSWORD)}`,
+              `keyAlias=${escapeProp(process.env.ANDROID_KEY_ALIAS.trim())}`,
+              `keyPassword=${escapeProp(process.env.ANDROID_KEY_PASSWORD)}`,
+            ].join('\n') + '\n',
+            { mode: 0o600 },
+          );
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'signed=true\n');
+          console.log('Android release keystore restored for signed in-place upgradeable APK.');
+          EOF
       - name: Ensure the required Android SDK is available on the hosted runner
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/android-34/android.jar" || ! -x "$ANDROID_HOME/build-tools/34.0.0/aapt" ]]; then
@@ -132,21 +182,39 @@ jobs:
       - name: Sync configured web assets into Android
         run: npm run cap:sync
         working-directory: mobile
-      - name: Assemble debug APK without a release keystore
+      - name: Assemble signed release APK
+        if: steps.signing.outputs.signed == 'true'
         run: |
           # The hosted runner can use the upstream Google and Maven Central repositories directly.
           sed -i '/maven.aliyun.com/d' build.gradle
+          gradle --no-daemon --console=plain :app:assembleRelease
+        working-directory: mobile/android
+      - name: Assemble debug APK without a release keystore
+        if: steps.signing.outputs.signed != 'true'
+        run: |
+          sed -i '/maven.aliyun.com/d' build.gradle
           gradle --no-daemon --console=plain -PisolatedPreview=cloud :app:assembleDebug
         working-directory: mobile/android
-      - name: Verify test package, Android permissions, signature and bundled schools
+      - name: Clean temporary Android signing files
+        if: always()
+        run: rm -f mobile/android/release-keystore.jks mobile/android/keystore.properties
+      - name: Verify Android package, permissions, signature and bundled schools
         run: |
-          apk=mobile/android/app/build/outputs/apk/debug/app-debug.apk
           tools="$ANDROID_HOME/build-tools/34.0.0"
+          code=$(awk '$1=="versionCode" {print $2}' mobile/android/app/build.gradle)
+          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
+            apk=mobile/android/app/build/outputs/apk/release/app-release.apk
+            expected_pkg="com.longer.tasks"
+            expected_label="日程清单"
+          else
+            apk=mobile/android/app/build/outputs/apk/debug/app-debug.apk
+            expected_pkg="com.longer.tasks.preview.v$code.cloud"
+            expected_label="日程清单 ${RELEASE_TAG#v}（云同步测试版）"
+          fi
           "$tools/apksigner" verify "$apk"
           manifest=$("$tools/aapt" dump badging "$apk")
-          code=$(awk '$1=="versionCode" {print $2}' mobile/android/app/build.gradle)
-          grep -F "package: name='com.longer.tasks.preview.v$code.cloud' versionCode='$code' versionName='${RELEASE_TAG#v}'" <<< "$manifest"
-          grep -F "application-label:'日程清单 ${RELEASE_TAG#v}（云同步测试版）'" <<< "$manifest"
+          grep -F "package: name='$expected_pkg' versionCode='$code' versionName='${RELEASE_TAG#v}'" <<< "$manifest"
+          grep -F "application-label:'$expected_label'" <<< "$manifest"
           permissions=$(grep "^uses-permission: name='android.permission\." <<< "$manifest")
           test "$permissions" = "uses-permission: name='android.permission.INTERNET'"
           unzip -tq "$apk" 'assets/public/assets/schools-*.js' 'assets/public/assets/schoolDiscovery-*.js' \
@@ -156,16 +224,20 @@ jobs:
         run: |
           version=$(node -p "JSON.parse(require('fs').readFileSync('package.json', 'utf8')).version")
           mkdir -p release-artifacts
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "release-artifacts/tasks-$version-android-debug.apk"
+          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
+            cp mobile/android/app/build/outputs/apk/release/app-release.apk "release-artifacts/tasks-$version-android.apk"
+          else
+            cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "release-artifacts/tasks-$version-android-debug.apk"
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: android-debug-apk
+          name: android-apk
           path: release-artifacts/*.apk
           if-no-files-found: error
           retention-days: 14
 
   release:
-    name: Publish prerelease downloads and checksums
+    name: Publish release downloads and checksums
     needs: [web, windows, android]
     runs-on: ubuntu-latest
     permissions:
@@ -183,15 +255,25 @@ jobs:
           path: release-artifacts/
       - uses: actions/download-artifact@v4
         with:
-          name: android-debug-apk
+          name: android-apk
           path: release-artifacts/
       - name: Check release files and generate SHA256 manifest
+        env:
+          ANDROID_SIGNED: ${{ needs.android.outputs.signed }}
         run: node scripts/prepare-release.mjs
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          ANDROID_SIGNED: ${{ needs.android.outputs.signed }}
         run: |
-          gh release create "$RELEASE_TAG" release-artifacts/* \
-            --verify-tag --prerelease \
-            --title "日程清单 $RELEASE_TAG（云同步测试版）" \
-            --notes-file release-notes.md
+          if [[ "$ANDROID_SIGNED" == "true" ]]; then
+            gh release create "$RELEASE_TAG" release-artifacts/* \
+              --verify-tag --latest \
+              --title "日程清单 $RELEASE_TAG" \
+              --notes-file release-notes.md
+          else
+            gh release create "$RELEASE_TAG" release-artifacts/* \
+              --verify-tag --prerelease \
+              --title "日程清单 $RELEASE_TAG（云同步测试版）" \
+              --notes-file release-notes.md
+          fi

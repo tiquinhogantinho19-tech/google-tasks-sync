@@ -1,4 +1,4 @@
-import { FileText, Image, Lock, Sparkles } from 'lucide-react';
+import { FileText, Image, ImagePlus, Lock, Sparkles } from 'lucide-react';
 import { hasAiApiKey } from '../services/aiConfigStore';
 import type { AiConfig } from '../types';
 
@@ -6,17 +6,29 @@ interface SourcesProps {
   busy: boolean;
   onFile: () => void;
   onImage: () => void;
+  onRawImage?: () => void;
 }
 
-export function ImportSources({ busy, onFile, onImage }: SourcesProps) {
+export function ImportSources({ busy, onFile, onImage, onRawImage }: SourcesProps) {
   return (
-    <div className="import-sources">
+    <div className={`import-sources${onRawImage ? ' has-raw-image' : ''}`}>
       <button type="button" className="btn-tonal" onClick={onFile} disabled={busy}>
-        <FileText size={16} />选择文件
+        <FileText size={15} />选择文件
       </button>
       <button type="button" className="btn-tonal" onClick={onImage} disabled={busy}>
-        <Image size={16} />选择截图
+        <Image size={15} />相册截图
       </button>
+      {onRawImage && (
+        <button
+          type="button"
+          className="btn-tonal import-raw-img-btn"
+          onClick={onRawImage}
+          disabled={busy}
+          title="通过系统文件管理直接导入未压缩原图（绕过手机相册压缩，支持超长截屏自动分块）"
+        >
+          <ImagePlus size={15} />导入原图
+        </button>
+      )}
     </div>
   );
 }

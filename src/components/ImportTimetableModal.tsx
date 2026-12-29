@@ -40,8 +40,10 @@ import {
 import { formatCourseWeeksLabel } from '../utils/timetable';
 import { extractDocumentContent } from '../utils/documentExtractor';
 import {
+  detectImageQualityWarning,
   estimateDataUrlBytes,
   formatImageByteSize,
+  isUltraTallImage,
   measureImageDataUrl,
   type VisionImageItem,
 } from '../utils/imageVision';
@@ -144,6 +146,7 @@ export function ImportTimetableModal({
   const feedbackRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const rawImageInputRef = useRef<HTMLInputElement>(null);
   const qrImageInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -490,14 +493,27 @@ export function ImportTimetableModal({
         });
 
         const first = loaded[0];
-        const dimHint = first.width > 0 && first.height > 0 ? `（${first.width}×${first.height}）` : '';
-        setMessage({
-          type: 'info',
-          text:
-            nextTotal > 1
-              ? `已无损载入 ${nextTotal} 张原图，点击「AI 识别」将以高清原图模式逐图合并解析。`
-              : `已无损载入原图${dimHint}，点击「AI 识别」将开启原图 + 高清切片增强解析。`,
-        });
+        const dimHint = first.width > 0 && first.height > 0 ? `（${first.width}×${first.height}${first.byteSize ? ` · ${formatImageByteSize(first.byteSize)}` : ''}）` : '';
+        const qualityWarn = loaded
+          .map((item) => detectImageQualityWarning(item.width, item.height, item.byteSize))
+          .find(Boolean);
+        const hasScroll = loaded.some((item) => isUltraTallImage(item.width, item.height));
+        if (qualityWarn) {
+          setMessage({ type: 'error', text: qualityWarn });
+        } else if (hasScroll) {
+          setMessage({
+            type: 'info',
+            text: `已无损载入超长原图${dimHint}，点击「AI 识别」将自动按单屏安全无损分块并分批接力解析。`,
+          });
+        } else {
+          setMessage({
+            type: 'info',
+            text:
+              nextTotal > 1
+                ? `已无损载入 ${nextTotal} 张原图，点击「AI 识别」将以高清原图模式逐图合并解析。`
+                : `已无损载入原图${dimHint}，点击「AI 识别」将开启原图 + 高清切片增强解析。`,
+          });
+        }
       } catch (err) {
         setMessage({
           type: 'error',
@@ -809,7 +825,8 @@ export function ImportTimetableModal({
       }
 
       const tags: string[] = [];
-      if (res.usedTileCount > 0) tags.push(`原图+${res.usedTileCount}高清切片`);
+      if (res.usedScrollBatches) tags.push(`超长图${res.usedTileCount}段分批识别`);
+      else if (res.usedTileCount > 0) tags.push(`原图+${res.usedTileCount}高清切片`);
       else if (imageUrls.length > 1) tags.push(`${imageUrls.length}张原图`);
       else if (imageUrls.length === 1) tags.push('原图高清');
       if (res.usedStructuredTable) tags.push('坐标矩阵');
@@ -982,6 +999,26 @@ export function ImportTimetableModal({
           }}
         />
         <input
+          ref={rawImageInputRef}
+          type="file"
+          accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,.heic,application/octet-stream"
+          multiple
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const files = Array.from(e.target.files || []);
+            e.target.value = '';
+            if (files.length === 0) return;
+            const imageFiles = files.filter(
+              (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif|heic)$/i.test(f.name),
+            );
+            if (imageFiles.length === 0) {
+              setMessage({ type: 'error', text: '请选择 PNG / JPG / WebP 等图片原文件。' });
+              return;
+            }
+            void handleImagesAdded(imageFiles, images.length > 0);
+          }}
+        />
+        <input
           ref={qrImageInputRef}
           type="file"
           accept="image/*"
@@ -1016,6 +1053,7 @@ export function ImportTimetableModal({
                 busy={busy}
                 onFile={() => fileInputRef.current?.click()}
                 onImage={() => imageInputRef.current?.click()}
+                onRawImage={() => rawImageInputRef.current?.click()}
               />
               <details className="settings-section import-help">
                 <summary>支持的格式与示例<ChevronDown size={16} /></summary>
@@ -1090,7 +1128,9 @@ export function ImportTimetableModal({
                   <span className="meta-pill today">
                     <ShieldCheck size={12} />
                     {images.length > 0
-                      ? '原图无损直传 · 高清识图'
+                      ? images.some((it) => isUltraTallImage(it.width, it.height))
+                        ? '超长原图自动安全分块 · 100%原像素'
+                        : '原图无损直传 · 高清识图'
                       : '已还原表格坐标 · 防串列'}
                   </span>
                   {images.length === 1 && (

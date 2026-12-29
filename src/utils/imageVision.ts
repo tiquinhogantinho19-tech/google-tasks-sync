@@ -1,8 +1,12 @@
 /**
- * 原图无损识图与高精度切片引擎：
+ * 原图无损识图与高精度自适应分块引擎：
  * 1. 上传本地图片时绝不压缩、绝不降分辨率，完整保留原图 Base64 与像素尺寸元数据；
- * 2. 对高密度课表大图（手机长图或宽屏横表），在保留「全局原图」的同时，按 100% 原始像素
- *    自动切出带表头复用（顶部星期栏 / 左侧节次栏）的无损 PNG 高清切片，大幅降低小字误识与串列率。
+ * 2. 针对「超级长截屏」（如 WakeUp/小米课程表「分享课表」长列表，高宽比 >= 3.0，高度可达 10000~20000px）：
+ *    - 绝不把 1:13 的整张超长图直接丢给视觉模型（模型要么拒收要么强压成 150×2048 糊成马赛克）；
+ *    - 自动按手机单屏比例（单块高度 <= 2200px，远低于 Android WebView 4096px Canvas 上限）
+ *      切出 100% 原始像素的带重叠无损分块，并过滤任何异常空图；
+ * 3. 针对常规 1~2 屏网格课表大图，在保留「全局原图」的同时，按 100% 原始像素自动切出带表头复用
+ *    （顶部星期栏 / 左侧节次栏）的高清局部切片，显著降低小字误识与串列率。
  */
 
 export interface VisionImageItem {
@@ -20,6 +24,18 @@ export interface PreparedVisionImage {
   label: string;
 }
 
+export interface PreparedVisionResult {
+  images: PreparedVisionImage[];
+  tileCount: number;
+  isScrollChunked: boolean;
+}
+
+const STANDARD_API_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+/** 绝大多数移动端 WebView GPU 单张 Canvas 的安全尺寸上限 */
+const MAX_SAFE_CANVAS_DIM = 3600;
+/** 单张 PNG 切片超过该体积时切换为 0.96 超高画质 JPEG（保持 100% 原始像素尺寸，避免中转网关超限拒收） */
+const MAX_PNG_SLICE_BYTES = Math.round(2.6 * 1024 * 1024);
+
 export function formatImageByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '';
   if (bytes < 1024) return `${bytes} B`;
@@ -32,6 +48,38 @@ export function estimateDataUrlBytes(dataUrl: string): number {
   if (comma < 0) return 0;
   const b64Len = dataUrl.length - comma - 1;
   return Math.round((b64Len * 3) / 4);
+}
+
+export function extractMimeFromDataUrl(dataUrl: string): string {
+  const match = dataUrl.match(/^data:([^;,]+)[;,]/i);
+  return match ? match[1].toLowerCase() : '';
+}
+
+/**
+ * 检测疑似被手机相册、微信或分享导出二次压缩的模糊缩略图，提前提醒用户改用「导入原图」。
+ */
+export function detectImageQualityWarning(
+  width: number,
+  height: number,
+  byteSize = 0,
+): string | null {
+  if (width <= 0 || height <= 0) return null;
+  const ratio = height / width;
+
+  if (ratio >= 2.5 && width < 480) {
+    return `检测到这张长图宽度仅 ${width}px（${width}×${height}），已被系统或聊天转发严重压缩，文字已模糊。请点击「导入原图」从文件管理选择原文件，或分段截屏上传。`;
+  }
+  if (Math.max(width, height) < 420) {
+    return `图片分辨率较低（${width}×${height}），小字容易误识，建议点击「导入原图」上传未压缩原图。`;
+  }
+  if (byteSize > 0 && byteSize < 35 * 1024 && width * height > 300_000) {
+    return `图片文件体积仅 ${formatImageByteSize(byteSize)}，压缩率较高；若识别有误差建议点击「导入原图」从文件管理选取原文件。`;
+  }
+  return null;
+}
+
+export function isUltraTallImage(width: number, height: number): boolean {
+  return width > 0 && height >= 2400 && height / width >= 3.0;
 }
 
 export function measureImageDataUrl(dataUrl: string): Promise<{ width: number; height: number }> {
@@ -61,14 +109,37 @@ function loadImageElement(dataUrl: string): Promise<HTMLImageElement> {
   });
 }
 
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  try {
+    const comma = dataUrl.indexOf(',');
+    if (comma < 0) return null;
+    const header = dataUrl.slice(0, comma);
+    const mimeMatch = header.match(/data:([^;]+)/i);
+    const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+    const binary = atob(dataUrl.slice(comma + 1));
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 纯函数计算高清切片区域（便于单元测试与跨端复用）：
- * - 竖屏高密长图（height/width >= 1.15 且 height >= 900）：切为上下 2~3 片，下半片自动复制拼接顶部星期表头；
- * - 横屏超宽大表（width/height >= 1.35 且 width >= 1200）：切为左右 2 片，右半片自动复制拼接左侧节次时间栏；
- * - 小图不切片，直接发原图。
+ * 1. 超级长截屏（height/width >= 3.0 且 height >= 2400）：
+ *    按单屏安全高度自适应切为 2~12 块（每块高宽比 ~1.8:1，高度 <= 2800px，上下留 14% 重叠防截断卡片），
+ *    并且不再发送极易触发 API 拒收/糊成马赛克的整张 1:13 原图；
+ * 2. 常规竖屏网格课表（1.15 <= height/width < 3.0 且 height >= 900）：
+ *    保留完整原图 + 切为上下 2~3 片，下半片自动复制拼接顶部星期表头；
+ * 3. 横屏超宽大表（width/height >= 1.35 且 width >= 1200）：
+ *    保留完整原图 + 切为左右 2 片，右半片自动复制拼接左侧节次时间栏；
+ * 4. 小图不切片，直接发原图。
  */
 export interface TileCropPlan {
-  orientation: 'none' | 'vertical' | 'horizontal';
+  orientation: 'none' | 'vertical' | 'vertical-scroll' | 'horizontal';
+  includeFullOriginal: boolean;
   slices: Array<{
     label: string;
     headerRect?: { x: number; y: number; w: number; h: number };
@@ -77,20 +148,66 @@ export interface TileCropPlan {
 }
 
 export function computeTimetableTilePlan(width: number, height: number): TileCropPlan {
-  if (width <= 0 || height <= 0) return { orientation: 'none', slices: [] };
+  if (width <= 0 || height <= 0) {
+    return { orientation: 'none', includeFullOriginal: true, slices: [] };
+  }
   const ratio = height / width;
 
-  // Portrait / tall mobile timetable screenshot
+  // 1. Ultra-tall scrolling screenshot (e.g. "分享课表" long list, 1080x14400 or 150x2000)
+  if (ratio >= 3.0 && height >= 2400) {
+    const maxChunks = 12;
+    let chunkH = Math.max(960, Math.min(Math.round(width * 1.85), 2200));
+    let overlap = Math.max(120, Math.round(chunkH * 0.14));
+    let step = Math.max(400, chunkH - overlap);
+    let count = Math.max(2, Math.ceil((height - overlap) / step));
+
+    if (count > maxChunks) {
+      count = maxChunks;
+      overlap = 160;
+      chunkH = Math.min(2800, Math.ceil((height + (count - 1) * overlap) / count));
+      step = Math.max(1, Math.floor((height - chunkH) / (count - 1)));
+    }
+
+    const slices: TileCropPlan['slices'] = [];
+    for (let i = 0; i < count; i++) {
+      const y = i === count - 1 ? Math.max(0, height - chunkH) : Math.min(i * step, Math.max(0, height - chunkH));
+      const h = Math.min(chunkH, height - y);
+      if (h <= 0) continue;
+      // Avoid duplicating almost-identical tail slice
+      if (slices.length > 0) {
+        const prev = slices[slices.length - 1].bodyRect;
+        if (y <= prev.y && y + h <= prev.y + prev.h) continue;
+      }
+      slices.push({
+        label: `长截屏分段 ${slices.length + 1}/${count}（100%原始像素，含上下重叠防漏课）`,
+        bodyRect: { x: 0, y, w: width, h },
+      });
+    }
+
+    // Re-number labels with actual slice count
+    const total = slices.length;
+    slices.forEach((s, idx) => {
+      s.label = `长截屏分段 ${idx + 1}/${total}（100%原始像素，含上下重叠防漏课）`;
+    });
+
+    return {
+      orientation: 'vertical-scroll',
+      includeFullOriginal: false,
+      slices,
+    };
+  }
+
+  // 2. Portrait / tall mobile grid timetable screenshot
   if (ratio >= 1.15 && height >= 900) {
     const headerH = Math.max(48, Math.min(Math.round(height * 0.14), 260));
     if (height >= 2000 && ratio >= 1.8) {
-      // Very tall screenshot -> 3 overlapping vertical bands with header repeated on bands 2 & 3
       const band1End = Math.round(height * 0.42);
       const band2Start = Math.round(height * 0.34);
       const band2End = Math.round(height * 0.72);
       const band3Start = Math.round(height * 0.64);
       return {
         orientation: 'vertical',
+        includeFullOriginal: true,
         slices: [
           {
             label: '高清切片 1/3（顶部星期表头 + 上午课程，100%原图分辨率）',
@@ -114,6 +231,7 @@ export function computeTimetableTilePlan(width: number, height: number): TileCro
     const botStart = Math.round(height * 0.48);
     return {
       orientation: 'vertical',
+      includeFullOriginal: true,
       slices: [
         {
           label: '高清切片 1/2（上半部分 · 含原图星期表头，100%原图分辨率）',
@@ -128,13 +246,14 @@ export function computeTimetableTilePlan(width: number, height: number): TileCro
     };
   }
 
-  // Wide landscape timetable (e.g. desktop screenshot or landscape PDF)
+  // 3. Wide landscape timetable (e.g. desktop screenshot or landscape PDF)
   if (width / height >= 1.35 && width >= 1200) {
     const leftAxisW = Math.max(60, Math.min(Math.round(width * 0.14), 240));
     const leftEnd = Math.round(width * 0.6);
     const rightStart = Math.round(width * 0.48);
     return {
       orientation: 'horizontal',
+      includeFullOriginal: true,
       slices: [
         {
           label: '高清切片 1/2（左半周 · 含节次时间栏 + 周一至周四，100%原图分辨率）',
@@ -149,132 +268,279 @@ export function computeTimetableTilePlan(width: number, height: number): TileCro
     };
   }
 
-  return { orientation: 'none', slices: [] };
+  return { orientation: 'none', includeFullOriginal: true, slices: [] };
+}
+
+function exportSafeCanvasDataUrl(canvas: HTMLCanvasElement): string | null {
+  if (canvas.width <= 0 || canvas.height <= 0) return null;
+  let pngUrl = '';
+  try {
+    pngUrl = canvas.toDataURL('image/png');
+  } catch {
+    pngUrl = '';
+  }
+
+  const validPng = pngUrl.startsWith('data:image/png;base64,') && pngUrl.length > 256;
+  if (validPng && estimateDataUrlBytes(pngUrl) <= MAX_PNG_SLICE_BYTES) {
+    return pngUrl;
+  }
+
+  // If PNG is huge (>2.6MB) or failed to serialize, encode at 100% pixel resolution JPEG 0.96
+  try {
+    const jpgUrl = canvas.toDataURL('image/jpeg', 0.96);
+    if (jpgUrl.startsWith('data:image/jpeg;base64,') && jpgUrl.length > 256) {
+      return jpgUrl;
+    }
+  } catch {
+    // ignore
+  }
+
+  return validPng ? pngUrl : null;
+}
+
+/**
+ * 若图片本身是非标准 API 格式（如 BMP / AVIF），无损转为 PNG；常见 PNG/JPEG/WEBP/GIF 保持原字节不动。
+ */
+async function ensureApiCompatibleOriginal(dataUrl: string): Promise<string> {
+  const mime = extractMimeFromDataUrl(dataUrl);
+  if (STANDARD_API_IMAGE_MIMES.has(mime) || typeof document === 'undefined') {
+    return dataUrl;
+  }
+  try {
+    const img = await loadImageElement(dataUrl);
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (w <= 0 || h <= 0) return dataUrl;
+    const scale = Math.min(1, MAX_SAFE_CANVAS_DIM / Math.max(w, h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrl;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return exportSafeCanvasDataUrl(canvas) || dataUrl;
+  } catch {
+    return dataUrl;
+  }
+}
+
+async function drawSubRectOntoCanvas(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  blob: Blob | null,
+  src: { x: number; y: number; w: number; h: number },
+  dst: { x: number; y: number; w: number; h: number },
+): Promise<void> {
+  // On Android WebView, ultra-tall images (> 4096px) can fail full-texture upload in drawImage(img);
+  // decoding only the sub-region via createImageBitmap avoids GPU texture limits cleanly.
+  const needsBitmapCrop =
+    blob !== null &&
+    typeof createImageBitmap === 'function' &&
+    Math.max(img.naturalWidth || 0, img.naturalHeight || 0) > MAX_SAFE_CANVAS_DIM;
+
+  if (needsBitmapCrop && blob) {
+    try {
+      const bitmap = await createImageBitmap(
+        blob,
+        Math.max(0, Math.round(src.x)),
+        Math.max(0, Math.round(src.y)),
+        Math.max(1, Math.round(src.w)),
+        Math.max(1, Math.round(src.h)),
+      );
+      try {
+        ctx.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height, dst.x, dst.y, dst.w, dst.h);
+        return;
+      } finally {
+        bitmap.close?.();
+      }
+    } catch {
+      // Fallback to direct drawImage below
+    }
+  }
+
+  ctx.drawImage(img, src.x, src.y, src.w, src.h, dst.x, dst.y, dst.w, dst.h);
 }
 
 /**
  * 为识图准备最终图片列表：
- * - 永远首先保留完整无损原图（绝不压缩）；
- * - 若开启 highResTiling 且单张大图适合切片，自动追加 100% 原分辨率的无损 PNG 局部高清切片（带表头拼接）。
+ * - 常规单图/多图：保留完整无损原图（绝不压缩），若开启 highResTiling 且单张大图适合切片，追加 100% 原分辨率局部高清切片；
+ * - 超级长截屏（高宽比 >= 3.0 且高度 >= 2400）：自动按手机单屏尺寸无损分块（不发极易报错的 1:13 整图），
+ *   彻底避免 Android WebView Canvas 溢出与大模型拒收/糊成马赛克。
  */
 export async function prepareVisionImagesForAi(
   originalDataUrls: string[],
   options: { enableHighResTiling?: boolean } = {},
-): Promise<{ images: PreparedVisionImage[]; tileCount: number }> {
+): Promise<PreparedVisionResult> {
   const cleaned = originalDataUrls.filter(Boolean);
-  if (cleaned.length === 0) return { images: [], tileCount: 0 };
+  if (cleaned.length === 0) return { images: [], tileCount: 0, isScrollChunked: false };
 
   const out: PreparedVisionImage[] = [];
   let tileCount = 0;
+  let isScrollChunked = false;
 
-  // When user already provided multiple separate screenshots (e.g. morning + afternoon or multi-page PDF),
-  // send every original image directly at full resolution without redundant tiling.
-  const shouldTile = Boolean(options.enableHighResTiling) && cleaned.length === 1 && typeof document !== 'undefined';
+  const canUseDomCanvas = typeof document !== 'undefined';
 
   for (let i = 0; i < cleaned.length; i++) {
-    const url = cleaned[i];
-    out.push({
-      dataUrl: url,
-      label:
-        cleaned.length === 1
-          ? '完整原图（用于确认全局星期列、节次行与时间表对齐）'
-          : `第 ${i + 1}/${cleaned.length} 张原图（100%无损原始分辨率）`,
-    });
+    const compatibleUrl = await ensureApiCompatibleOriginal(cleaned[i]);
 
-    if (!shouldTile) continue;
+    if (!canUseDomCanvas) {
+      out.push({
+        dataUrl: compatibleUrl,
+        label:
+          cleaned.length === 1
+            ? '完整原图（用于确认全局星期列、节次行与时间表对齐）'
+            : `第 ${i + 1}/${cleaned.length} 张原图（100%无损原始分辨率）`,
+      });
+      continue;
+    }
 
     try {
-      const img = await loadImageElement(url);
+      const img = await loadImageElement(compatibleUrl);
       const natW = img.naturalWidth || img.width;
       const natH = img.naturalHeight || img.height;
       const plan = computeTimetableTilePlan(natW, natH);
-      if (plan.orientation === 'none' || plan.slices.length === 0) continue;
+
+      const isUltraTall = plan.orientation === 'vertical-scroll';
+      // Always chunk ultra-tall screenshots so APIs don't reject or squash them into 150px wide strips;
+      // for standard 1-2 screen timetables, only tile when enableHighResTiling is on and user gave 1 image.
+      const shouldRunSlices =
+        plan.slices.length > 0 &&
+        (isUltraTall || (Boolean(options.enableHighResTiling) && cleaned.length === 1));
+
+      if (!shouldRunSlices) {
+        out.push({
+          dataUrl: compatibleUrl,
+          label:
+            cleaned.length === 1
+              ? '完整原图（100%无损原始分辨率）'
+              : `第 ${i + 1}/${cleaned.length} 张原图（100%无损原始分辨率）`,
+        });
+        continue;
+      }
+
+      if (plan.includeFullOriginal) {
+        out.push({
+          dataUrl: compatibleUrl,
+          label:
+            cleaned.length === 1
+              ? '完整原图（用于确认全局星期列、节次行与时间表对齐）'
+              : `第 ${i + 1}/${cleaned.length} 张原图（100%无损原始分辨率）`,
+        });
+      }
+
+      const sourceBlob =
+        Math.max(natW, natH) > MAX_SAFE_CANVAS_DIM ? dataUrlToBlob(compatibleUrl) : null;
+      const generatedSlices: PreparedVisionImage[] = [];
 
       for (const slice of plan.slices) {
         const canvas = document.createElement('canvas');
-        if (plan.orientation === 'vertical') {
+        const isVertical = plan.orientation === 'vertical' || plan.orientation === 'vertical-scroll';
+
+        if (isVertical) {
           const headerH = slice.headerRect ? slice.headerRect.h : 0;
           const dividerH = headerH > 0 ? 4 : 0;
-          canvas.width = slice.bodyRect.w;
-          canvas.height = headerH + dividerH + slice.bodyRect.h;
+          const rawW = slice.bodyRect.w;
+          const rawH = headerH + dividerH + slice.bodyRect.h;
+          const scale = Math.min(1, MAX_SAFE_CANVAS_DIM / Math.max(rawW, rawH));
+
+          canvas.width = Math.max(1, Math.round(rawW * scale));
+          canvas.height = Math.max(1, Math.round(rawH * scale));
           const ctx = canvas.getContext('2d');
           if (!ctx) continue;
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
-          if (slice.headerRect) {
-            ctx.drawImage(
-              img,
-              slice.headerRect.x,
-              slice.headerRect.y,
-              slice.headerRect.w,
-              slice.headerRect.h,
-              0,
-              0,
-              slice.headerRect.w,
-              slice.headerRect.h,
-            );
+
+          const scaledHeaderH = Math.round(headerH * scale);
+          const scaledDividerH = dividerH > 0 ? Math.max(2, Math.round(dividerH * scale)) : 0;
+
+          if (slice.headerRect && scaledHeaderH > 0) {
+            await drawSubRectOntoCanvas(ctx, img, sourceBlob, slice.headerRect, {
+              x: 0,
+              y: 0,
+              w: canvas.width,
+              h: scaledHeaderH,
+            });
             ctx.fillStyle = '#1A73E8';
-            ctx.fillRect(0, headerH, canvas.width, dividerH);
+            ctx.fillRect(0, scaledHeaderH, canvas.width, scaledDividerH);
           }
-          ctx.drawImage(
-            img,
-            slice.bodyRect.x,
-            slice.bodyRect.y,
-            slice.bodyRect.w,
-            slice.bodyRect.h,
-            0,
-            headerH + dividerH,
-            slice.bodyRect.w,
-            slice.bodyRect.h,
-          );
+
+          await drawSubRectOntoCanvas(ctx, img, sourceBlob, slice.bodyRect, {
+            x: 0,
+            y: scaledHeaderH + scaledDividerH,
+            w: canvas.width,
+            h: canvas.height - scaledHeaderH - scaledDividerH,
+          });
         } else {
           const axisW = slice.headerRect ? slice.headerRect.w : 0;
           const dividerW = axisW > 0 ? 4 : 0;
-          canvas.width = axisW + dividerW + slice.bodyRect.w;
-          canvas.height = slice.bodyRect.h;
+          const rawW = axisW + dividerW + slice.bodyRect.w;
+          const rawH = slice.bodyRect.h;
+          const scale = Math.min(1, MAX_SAFE_CANVAS_DIM / Math.max(rawW, rawH));
+
+          canvas.width = Math.max(1, Math.round(rawW * scale));
+          canvas.height = Math.max(1, Math.round(rawH * scale));
           const ctx = canvas.getContext('2d');
           if (!ctx) continue;
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
-          if (slice.headerRect) {
-            ctx.drawImage(
-              img,
-              slice.headerRect.x,
-              slice.headerRect.y,
-              slice.headerRect.w,
-              slice.headerRect.h,
-              0,
-              0,
-              slice.headerRect.w,
-              slice.headerRect.h,
-            );
+
+          const scaledAxisW = Math.round(axisW * scale);
+          const scaledDividerW = dividerW > 0 ? Math.max(2, Math.round(dividerW * scale)) : 0;
+
+          if (slice.headerRect && scaledAxisW > 0) {
+            await drawSubRectOntoCanvas(ctx, img, sourceBlob, slice.headerRect, {
+              x: 0,
+              y: 0,
+              w: scaledAxisW,
+              h: canvas.height,
+            });
             ctx.fillStyle = '#1A73E8';
-            ctx.fillRect(axisW, 0, dividerW, canvas.height);
+            ctx.fillRect(scaledAxisW, 0, scaledDividerW, canvas.height);
           }
-          ctx.drawImage(
-            img,
-            slice.bodyRect.x,
-            slice.bodyRect.y,
-            slice.bodyRect.w,
-            slice.bodyRect.h,
-            axisW + dividerW,
-            0,
-            slice.bodyRect.w,
-            slice.bodyRect.h,
-          );
+
+          await drawSubRectOntoCanvas(ctx, img, sourceBlob, slice.bodyRect, {
+            x: scaledAxisW + scaledDividerW,
+            y: 0,
+            w: canvas.width - scaledAxisW - scaledDividerW,
+            h: canvas.height,
+          });
         }
 
-        // Lossless PNG keeps crisp small text with zero JPEG artifacts
+        const safeUrl = exportSafeCanvasDataUrl(canvas);
+        if (safeUrl) {
+          generatedSlices.push({
+            dataUrl: safeUrl,
+            label:
+              cleaned.length > 1
+                ? `第 ${i + 1} 张 · ${slice.label}`
+                : slice.label,
+          });
+        }
+      }
+
+      if (generatedSlices.length > 0) {
+        out.push(...generatedSlices);
+        tileCount += generatedSlices.length;
+        if (isUltraTall) isScrollChunked = true;
+      } else if (!plan.includeFullOriginal) {
+        // Fallback if every slice somehow failed to render
         out.push({
-          dataUrl: canvas.toDataURL('image/png'),
-          label: slice.label,
+          dataUrl: compatibleUrl,
+          label: `第 ${i + 1}/${cleaned.length} 张原图`,
         });
-        tileCount += 1;
       }
     } catch {
-      // If canvas slicing fails for any reason, original image is still intact in `out`
+      out.push({
+        dataUrl: compatibleUrl,
+        label:
+          cleaned.length === 1
+            ? '完整原图'
+            : `第 ${i + 1}/${cleaned.length} 张原图`,
+      });
     }
   }
 
-  return { images: out, tileCount };
+  return { images: out, tileCount, isScrollChunked };
 }

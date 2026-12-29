@@ -7,7 +7,9 @@ import {
 } from '../src/utils/tableStructure.ts';
 import {
   computeTimetableTilePlan,
+  detectImageQualityWarning,
   formatImageByteSize,
+  isUltraTallImage,
 } from '../src/utils/imageVision.ts';
 
 test('稀疏周课表 Excel 完整展开合并单元格并保留同格换行与星期节次坐标，绝不串列', () => {
@@ -93,4 +95,30 @@ test('高清切片策略：长竖图切带星期表头的上下片，超宽横�
 
   assert.equal(formatImageByteSize(640 * 1024), '640 KB');
   assert.equal(formatImageByteSize(2.5 * 1024 * 1024), '2.5 MB');
+});
+
+test('超级长截屏（如 1080×14400 分享课表）按单屏安全尺寸自动分块且不发整图，并识别压缩糊图', () => {
+  const mega = computeTimetableTilePlan(1080, 14400);
+  assert.equal(mega.orientation, 'vertical-scroll');
+  assert.equal(mega.includeFullOriginal, false);
+  assert.ok(mega.slices.length >= 6 && mega.slices.length <= 12);
+  // 每块高度都远低于 Android WebView 4096px Canvas 纹理上限，且无顶部拼接表头
+  for (let i = 0; i < mega.slices.length; i++) {
+    const s = mega.slices[i];
+    assert.equal(s.headerRect, undefined);
+    assert.ok(s.bodyRect.h <= 2800 && s.bodyRect.h >= 900);
+    if (i > 0) {
+      const prev = mega.slices[i - 1].bodyRect;
+      assert.ok(prev.y + prev.h > s.bodyRect.y, '相邻分段必须有重叠以防截断课程卡片');
+    }
+  }
+  const last = mega.slices[mega.slices.length - 1].bodyRect;
+  assert.equal(last.y + last.h, 14400);
+
+  assert.equal(isUltraTallImage(1080, 14400), true);
+  assert.equal(isUltraTallImage(1170, 2532), false);
+
+  // 150×2000 压缩糊长图应立刻触发画质预警，1080×14400 清晰原图不报警
+  assert.match(detectImageQualityWarning(150, 2000, 69813) || '', /宽度仅 150px/);
+  assert.equal(detectImageQualityWarning(1080, 14400, 2_400_000), null);
 });

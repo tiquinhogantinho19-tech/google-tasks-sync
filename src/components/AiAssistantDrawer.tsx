@@ -14,6 +14,7 @@ import {
   FileSpreadsheet,
   Folder,
   GraduationCap,
+  ImagePlus,
   KeyRound,
   ListPlus,
   MapPin,
@@ -47,6 +48,7 @@ import {
   type ChatFileAttachment,
 } from '../services/aiService';
 import { extractDocumentContent } from '../utils/documentExtractor';
+import { detectImageQualityWarning } from '../utils/imageVision';
 import {
   checkCreateTaskConflicts,
   checkRescheduleConflicts,
@@ -124,6 +126,7 @@ export function AiAssistantDrawer({
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLInputElement>(null);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
+  const chatRawImageInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -1708,38 +1711,73 @@ export function AiAssistantDrawer({
               </div>
             </div>
 
-            {attachments.length > 0 && (
-              <div className="ai-attach-strip">
-                {attachments.map((att) => (
-                  <div key={att.id} className="ai-attach-pill" title={att.summaryBadge}>
-                    {att.doc.imageDataUrl ? (
-                      <img
-                        src={att.doc.imageDataUrl}
-                        alt={att.fileName}
-                        className="ai-attach-thumb"
-                      />
-                    ) : (
-                      <FileSpreadsheet size={14} color="var(--primary)" style={{ flexShrink: 0 }} />
-                    )}
-                    <div className="ai-attach-info">
-                      <span className="ai-attach-name">{att.fileName}</span>
-                      <span className="ai-attach-badge">{att.summaryBadge}</span>
+            {attachments.length > 0 && (() => {
+              const firstQualityWarn = attachments
+                .map((att) =>
+                  att.doc.imageMeta
+                    ? detectImageQualityWarning(
+                        att.doc.imageMeta.width,
+                        att.doc.imageMeta.height,
+                        att.doc.imageMeta.byteSize,
+                      )
+                    : null,
+                )
+                .find(Boolean);
+              return (
+                <>
+                  {firstQualityWarn && (
+                    <div className="ai-attach-warn" role="status">
+                      <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+                      <span>{firstQualityWarn}</span>
                     </div>
-                    <button
-                      type="button"
-                      className="icon-btn icon-btn-sm"
-                      style={{ width: 20, height: 20 }}
-                      onClick={() =>
-                        setAttachments((prev) => prev.filter((x) => x.id !== att.id))
-                      }
-                      aria-label={`移除附件 ${att.fileName}`}
-                    >
-                      <X size={12} />
-                    </button>
+                  )}
+                  <div className="ai-attach-strip">
+                    {attachments.map((att) => {
+                      const hasWarn = Boolean(
+                        att.doc.imageMeta &&
+                          detectImageQualityWarning(
+                            att.doc.imageMeta.width,
+                            att.doc.imageMeta.height,
+                            att.doc.imageMeta.byteSize,
+                          ),
+                      );
+                      return (
+                        <div
+                          key={att.id}
+                          className={`ai-attach-pill${hasWarn ? ' is-warning' : ''}`}
+                          title={att.summaryBadge}
+                        >
+                          {att.doc.imageDataUrl ? (
+                            <img
+                              src={att.doc.imageDataUrl}
+                              alt={att.fileName}
+                              className="ai-attach-thumb"
+                            />
+                          ) : (
+                            <FileSpreadsheet size={14} color="var(--primary)" style={{ flexShrink: 0 }} />
+                          )}
+                          <div className="ai-attach-info">
+                            <span className="ai-attach-name">{att.fileName}</span>
+                            <span className="ai-attach-badge">{att.summaryBadge}</span>
+                          </div>
+                          <button
+                            type="button"
+                            className="icon-btn icon-btn-sm"
+                            style={{ width: 20, height: 20 }}
+                            onClick={() =>
+                              setAttachments((prev) => prev.filter((x) => x.id !== att.id))
+                            }
+                            aria-label={`移除附件 ${att.fileName}`}
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-                ))}
-              </div>
-            )}
+                </>
+              );
+            })()}
 
             <form
               className="ai-chat-input-bar"
@@ -1751,13 +1789,24 @@ export function AiAssistantDrawer({
               <button
                 type="button"
                 className={`icon-btn ai-attach-btn ${attachments.length > 0 ? 'has-files' : ''}`}
-                style={{ width: 38, height: 38, flexShrink: 0 }}
+                style={{ width: 36, height: 36, flexShrink: 0 }}
                 onClick={() => chatFileInputRef.current?.click()}
                 disabled={sending || readingFiles}
-                title="上传考试安排表 / 课表 / PDF / Word / 截图（也可直接拖入聊天窗）"
+                title="上传考试安排表 / 课表 / PDF / Word / 相册截图（也可直接拖入聊天窗）"
                 aria-label="上传文件"
               >
-                <Paperclip size={17} />
+                <Paperclip size={16} />
+              </button>
+              <button
+                type="button"
+                className="ai-raw-img-btn"
+                onClick={() => chatRawImageInputRef.current?.click()}
+                disabled={sending || readingFiles}
+                title="从文件管理导入未压缩原图（绕过手机相册压缩，支持超长截屏自动分块识图）"
+                aria-label="导入原图"
+              >
+                <ImagePlus size={14} />
+                <span>原图</span>
               </button>
               <input
                 ref={chatFileInputRef}
@@ -1768,6 +1817,33 @@ export function AiAssistantDrawer({
                 onChange={(e) => {
                   const files = e.target.files;
                   handleAttachFiles(files);
+                  e.target.value = '';
+                }}
+              />
+              <input
+                ref={chatRawImageInputRef}
+                type="file"
+                multiple
+                accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,.heic,application/octet-stream"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []).filter(
+                    (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif|heic)$/i.test(f.name),
+                  );
+                  if (files.length > 0) {
+                    void handleAttachFiles(files);
+                  } else if (e.target.files && e.target.files.length > 0) {
+                    setMessages((prev) => [
+                      ...prev,
+                      {
+                        id: generateId(),
+                        role: 'assistant',
+                        content: '请选择 PNG / JPG / WebP 等图片原文件。',
+                        createdAt: nowIso(),
+                        source: 'local',
+                      },
+                    ]);
+                  }
                   e.target.value = '';
                 }}
               />

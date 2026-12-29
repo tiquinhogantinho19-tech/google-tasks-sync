@@ -3766,6 +3766,53 @@ a {
   color: var(--primary);
 }
 
+.ai-raw-img-btn {
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ai-raw-img-btn:hover:not(:disabled) {
+  background: var(--primary-tint);
+  border-color: var(--primary);
+}
+
+.ai-raw-img-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.ai-attach-warn {
+  margin: 0 16px 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #e37400 12%, var(--bg-surface));
+  border: 1px solid color-mix(in srgb, #e37400 32%, transparent);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.ai-attach-pill.is-warning {
+  border-color: color-mix(in srgb, #e37400 50%, var(--border-subtle));
+  background: color-mix(in srgb, #e37400 8%, var(--bg-surface));
+}
+
 .ai-batch-list {
   display: flex;
   flex-direction: column;
@@ -4194,10 +4241,12 @@ a {
 }
 
 .ai-bubble-img {
+  min-width: 72px;
   max-width: 100%;
-  max-height: 180px;
+  max-height: 196px;
   border-radius: 10px;
   object-fit: cover;
+  object-position: top center;
   display: block;
 }
 
@@ -5206,7 +5255,33 @@ a {
   gap: 10px;
   border: 0;
 }
-.import-sources .btn-tonal { min-height: 42px; padding: 10px; }
+.import-sources.has-raw-image {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.import-sources .btn-tonal {
+  min-height: 42px;
+  padding: 10px 8px;
+  white-space: nowrap;
+}
+.import-sources.has-raw-image .btn-tonal {
+  font-size: 13px;
+  padding: 8px 6px;
+  gap: 5px;
+}
+.import-sources .import-raw-img-btn {
+  background: var(--primary-tint);
+  color: var(--primary);
+  font-weight: 500;
+}
+@media (max-width: 360px) {
+  .import-sources.has-raw-image {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .import-sources.has-raw-image .import-raw-img-btn {
+    grid-column: 1 / -1;
+  }
+}
 .import-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .import-help.settings-section { border: none; margin-block: -6px; color: var(--text-secondary); font-size: 13px; }
 .import-help.settings-section summary { min-height: 36px; }
