@@ -26,9 +26,17 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ['react', 'react-dom'],
-          supabase: ['@supabase/supabase-js'],
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (/[/\\]node_modules[/\\](react|react-dom|scheduler)[/\\]/.test(id)) {
+            return 'react';
+          }
+          if (/[/\\]node_modules[/\\]@supabase[/\\]/.test(id)) {
+            return 'supabase';
+          }
+          if (/[/\\]node_modules[/\\]lucide-react[/\\]/.test(id)) {
+            return 'icons';
+          }
         },
       },
     },

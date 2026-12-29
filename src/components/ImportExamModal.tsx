@@ -28,7 +28,7 @@ import {
 } from '../utils/examParser';
 import type { ExcelSheetData } from '../utils/documentExtractor';
 import { ImportActions, ImportSources } from './ImportControls';
-import { hasAiApiKey, parseExamsWithAi } from '../services/aiService';
+import { hasAiApiKey } from '../services/aiConfigStore';
 import { normalizeToMondayYMD } from '../utils/timetable';
 import { FirstWeekModal } from './FirstWeekModal';
 
@@ -224,6 +224,7 @@ export function ImportExamModal({
     });
 
     try {
+      const { parseExamsWithAi } = await import('../services/aiService');
       const res = await parseExamsWithAi(aiConfig, {
         text: rawText || undefined,
         imageDataUrl: imageDataUrl || undefined,

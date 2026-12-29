@@ -1,7 +1,6 @@
-import { WEEKDAY_NAMES_MON, type CourseItem, type TimetableSettings } from '../types';
-import type { NewTaskInput } from '../hooks/useTasksApp';
+import type { CourseItem, TimetableSettings } from '../types';
 import type { ExcelSheetData } from './documentExtractor';
-import { addDaysYMD, formatDateYMD, parseDateYMD } from './date';
+import { formatDateYMD, parseDateYMD } from './date';
 import { getDatesForWeek, getDayOfWeekMon1, getSemesterWeekForDate } from './timetable';
 import { extractClockRange } from './timetableParser';
 import { extractSearchTokens, matchClassToken } from './collegeScheduleParser';
@@ -841,71 +840,7 @@ export function parseExamsLocally(
   };
 }
 
-/**
- * 将选中的考试草稿批量转为任务输入（支持自动附加考前 N 天复习提醒）
- */
-export function examsToTaskInputs(
-  exams: ExamDraft[],
-  options: {
-    listId: string;
-    starExams: boolean;
-    addReviewDaysBefore: number; // 0 = 不生成复习任务，如 3 = 提前3天生成复习任务
-  },
-): NewTaskInput[] {
-  const inputs: NewTaskInput[] = [];
-
-  for (const exam of exams) {
-    if (!exam.selected || !exam.courseName.trim()) continue;
-
-    const isOpenWindow = Boolean(exam.startDate && exam.examDate && exam.startDate <= exam.examDate);
-
-    const metaParts: string[] = [];
-    if (!isOpenWindow && exam.weekNumber) {
-      const wd = exam.dayOfWeek ? ` ${WEEKDAY_NAMES_MON[exam.dayOfWeek - 1]}` : '';
-      metaParts.push(`第${exam.weekNumber}周${wd}`);
-    }
-    if (!isOpenWindow && exam.startTime) {
-      metaParts.push(exam.endTime ? `时间：${exam.startTime}-${exam.endTime}` : `时间：${exam.startTime}`);
-    }
-    if (exam.location) metaParts.push(`地点：${exam.location}`);
-    if (exam.targetClass) metaParts.push(`对象：${exam.targetClass}`);
-    if (exam.notes) metaParts.push(exam.notes);
-
-    inputs.push({
-      title: `【考试】${exam.courseName}`,
-      notes: metaParts.join(' · '),
-      location: exam.location || '',
-      listId: options.listId,
-      startDate: isOpenWindow ? exam.startDate : null,
-      startTime: isOpenWindow ? exam.startTime || '00:00' : null,
-      dueDate: exam.examDate,
-      dueTime: isOpenWindow ? exam.endTime || '23:59' : exam.startTime,
-      tags: ['考试'],
-      repeatRule: 'none',
-      isStarred: options.starExams,
-    });
-
-    const reviewAnchor = isOpenWindow ? exam.startDate : exam.examDate;
-    if (options.addReviewDaysBefore > 0 && reviewAnchor) {
-      const reviewDate = addDaysYMD(reviewAnchor, -options.addReviewDaysBefore);
-      inputs.push({
-        title: `【考前复习】${exam.courseName}`,
-        notes: `距考试${isOpenWindow ? '开放' : ''}（${reviewAnchor}${exam.startTime ? ' ' + exam.startTime : ''}${
-          exam.location ? ' · ' + exam.location : ''
-        }）还有 ${options.addReviewDaysBefore} 天，整理重点与历年题。`,
-        location: exam.location || '',
-        listId: options.listId,
-        dueDate: reviewDate,
-        dueTime: null,
-        tags: ['考试'],
-        repeatRule: 'none',
-        isStarred: false,
-      });
-    }
-  }
-
-  return inputs;
-}
+export { examsToTaskInputs } from './aiActionMutations';
 
 export const SAMPLE_SOFTWARE_COLLEGE_EXAMS = `学院,专业班级,课程名称,考试周次,星期,考试时间,考场,考试形式
 软件学院,软件工程 2521804,数据结构与算法,第18周,周二,09:00-11:00,教3-204,闭卷

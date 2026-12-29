@@ -9,7 +9,6 @@ import type {
   AiDeleteCourseAction,
   AiDeleteTaskAction,
   AiManageListAction,
-  AiNextPlan,
   AiRescheduleCourseAction,
   AiUpdateAppPreferenceAction,
   AiUpdateCourseAction,
@@ -50,6 +49,7 @@ import {
   deleteCloudCoursesBatch,
   deleteCloudList,
   deleteCloudSubtask,
+  deleteCloudSubtasksBatch,
   deleteCloudTask,
   deleteCloudTasksBatch,
   fetchAllCloudData,
@@ -82,15 +82,13 @@ import {
   type AppIconId,
 } from '../utils/appIcon';
 import {
-  buildLocalNextPlan,
   clearLegacyUnscopedAiConfig,
   createDefaultAiConfig,
-  generateAiNextPlan,
   hasAiApiKey,
   loadAiConfig,
   loadCachedAiPlan,
   saveAiConfig,
-} from '../services/aiService';
+} from '../services/aiConfigStore';
 import {
   addDaysYMD,
   formatRelativeDue,
@@ -108,9 +106,11 @@ import {
   removeWeeksFromCourse,
 } from '../utils/timetable';
 import { findExistingDuplicateCourse } from '../utils/courseDedupe';
-import { computeRescheduleCourseMutation } from '../utils/aiActions';
-import { examsToTaskInputs } from '../utils/examParser';
-import { collegeEntriesToCourseItems } from '../utils/collegeScheduleParser';
+import {
+  collegeEntriesToCourseItems,
+  computeRescheduleCourseMutation,
+  examsToTaskInputs,
+} from '../utils/aiActionMutations';
 import {
   collectAvailableTags,
   loadSavedCustomTags,
@@ -193,7 +193,7 @@ export function useTasksApp() {
   const [supabaseConfig, setSupabaseConfig] = useState<SupabaseConfig | null>(() => loadSupabaseConfig());
   const [user, setUser] = useState<AuthUserInfo | null>(null);
   const [data, setData] = useState<AppDataSnapshot>(() => loadLocalData());
-  const [syncState, setSyncState] = useState<SyncState>(() => (loadSupabaseConfig() ? 'disconnected' : 'local'));
+  const [syncState, setSyncState] = useState<SyncState>(() => (supabaseConfig ? 'disconnected' : 'local'));
   const [syncError, setSyncError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
 
@@ -226,12 +226,6 @@ export function useTasksApp() {
   const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig(null));
   const aiConfigRef = useRef<AiConfig>(aiConfig);
   aiConfigRef.current = aiConfig;
-  const [aiPlan, setAiPlan] = useState<AiNextPlan>(() => {
-    const cached = loadCachedAiPlan();
-    return cached || buildLocalNextPlan(loadLocalData());
-  });
-  const [aiPlanLoading, setAiPlanLoading] = useState(false);
-  const [aiPlanError, setAiPlanError] = useState<string | null>(null);
 
   // UI tactile sound preference (default on; quick toggle in TopBar)
   const [uiSoundEnabled, setUiSoundEnabledState] = useState<boolean>(() => isUiSoundEnabled());
@@ -262,6 +256,14 @@ export function useTasksApp() {
   const snackbarTimerRef = useRef<number | undefined>(undefined);
   const dataRef = useRef(data);
   dataRef.current = data;
+  const activeUserIdRef = useRef<string | null>(null);
+  const pendingCloudWritesRef = useRef(0);
+  const localMutationEpochRef = useRef(0);
+  const cloudFetchSeqRef = useRef(0);
+  const deferredRealtimeRefreshRef = useRef(false);
+  const refreshCloudDataRef = useRef<(silent?: boolean) => Promise<void>>(async () => {});
+
+  useEffect(() => () => window.clearTimeout(snackbarTimerRef.current), []);
 
   const client = useMemo(() => getSupabaseClient(supabaseConfig), [supabaseConfig]);
   const isCloudActive = Boolean(client && user);
@@ -321,27 +323,20 @@ export function useTasksApp() {
     };
   }, []);
 
-  // Keep local next-plan fresh whenever data or clock minute changes (if current plan is local)
-  useEffect(() => {
-    if (aiPlan.source === 'local' || !hasAiApiKey(aiConfig)) {
-      setAiPlan(buildLocalNextPlan(data));
-    }
-  }, [data, aiConfig, minuteTick]);
-
   // Optional auto-analyze on open if user configured AI key & turned on autoAnalyzeOnOpen
   const hasAutoAnalyzedRef = useRef(false);
   useEffect(() => {
     if (!hasAiApiKey(aiConfig) || !aiConfig.autoAnalyzeOnOpen || hasAutoAnalyzedRef.current) return;
-    const ageMs = Date.now() - new Date(aiPlan.generatedAt).getTime();
-    if (aiPlan.source === 'ai' && ageMs < 15 * 60 * 1000) return;
+    const cached = loadCachedAiPlan();
+    const ageMs = cached ? Date.now() - new Date(cached.generatedAt).getTime() : Infinity;
+    if (cached?.source === 'ai' && ageMs < 15 * 60 * 1000) return;
 
     hasAutoAnalyzedRef.current = true;
-    setAiPlanLoading(true);
-    setAiPlanError(null);
-    generateAiNextPlan(aiConfig, dataRef.current)
-      .then((plan) => setAiPlan(plan))
-      .catch((err) => setAiPlanError(err instanceof Error ? err.message : 'AI 分析失败'))
-      .finally(() => setAiPlanLoading(false));
+    import('../services/aiService')
+      .then(({ generateAiNextPlan }) => generateAiNextPlan(aiConfig, dataRef.current))
+      .catch(() => {
+        // Non-blocking background refresh
+      });
   }, [aiConfig]);
 
   const updateAiConfig = useCallback(
@@ -367,11 +362,9 @@ export function useTasksApp() {
   );
 
   const refreshAiNextPlan = useCallback(async () => {
-    setAiPlanLoading(true);
-    setAiPlanError(null);
     try {
+      const { generateAiNextPlan } = await import('../services/aiService');
       const plan = await generateAiNextPlan(aiConfig, dataRef.current);
-      setAiPlan(plan);
       if (plan.source === 'ai') {
         showSnackbar('AI 已结合最新课表与待办更新建议');
       } else {
@@ -379,16 +372,14 @@ export function useTasksApp() {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI 分析失败';
-      setAiPlanError(msg);
       showSnackbar(msg);
-    } finally {
-      setAiPlanLoading(false);
     }
   }, [aiConfig, showSnackbar]);
 
   // Auth listener when Supabase client is configured
   useEffect(() => {
     if (!client) {
+      activeUserIdRef.current = null;
       setUser(null);
       setSyncState('local');
       setSyncError(null);
@@ -399,6 +390,35 @@ export function useTasksApp() {
     let cancelled = false;
     setSyncState('connecting');
 
+    const applySignedInUser = (u: { id: string; email?: string | null }) => {
+      clearLegacyUnscopedAiConfig();
+      const email = u.email || '已登录用户';
+      setUser((prev) =>
+        prev && prev.id === u.id && prev.email === email ? prev : { id: u.id, email },
+      );
+      if (activeUserIdRef.current !== u.id) {
+        activeUserIdRef.current = u.id;
+        const userAi = loadAiConfig(u.id);
+        setAiConfig(userAi);
+        aiConfigRef.current = userAi;
+      }
+    };
+
+    const applySignedOut = (resetToLocalData: boolean) => {
+      const wasSignedIn = activeUserIdRef.current !== null;
+      activeUserIdRef.current = null;
+      setUser((prev) => (prev === null ? prev : null));
+      if (wasSignedIn) {
+        const localAi = loadAiConfig(null);
+        setAiConfig(localAi);
+        aiConfigRef.current = localAi;
+      }
+      setSyncState('disconnected');
+      if (resetToLocalData) {
+        setData(loadLocalData());
+      }
+    };
+
     client.auth.getSession().then(({ data: sessionData, error }) => {
       if (cancelled) return;
       if (error) {
@@ -408,17 +428,9 @@ export function useTasksApp() {
       }
       const u = sessionData.session?.user;
       if (u) {
-        clearLegacyUnscopedAiConfig();
-        setUser({ id: u.id, email: u.email || '已登录用户' });
-        const userAi = loadAiConfig(u.id);
-        setAiConfig(userAi);
-        aiConfigRef.current = userAi;
+        applySignedInUser(u);
       } else {
-        setUser(null);
-        const localAi = loadAiConfig(null);
-        setAiConfig(localAi);
-        aiConfigRef.current = localAi;
-        setSyncState('disconnected');
+        applySignedOut(false);
       }
     });
 
@@ -426,18 +438,9 @@ export function useTasksApp() {
       if (cancelled) return;
       const u = session?.user;
       if (u) {
-        clearLegacyUnscopedAiConfig();
-        setUser({ id: u.id, email: u.email || '已登录用户' });
-        const userAi = loadAiConfig(u.id);
-        setAiConfig(userAi);
-        aiConfigRef.current = userAi;
+        applySignedInUser(u);
       } else {
-        setUser(null);
-        const localAi = loadAiConfig(null);
-        setAiConfig(localAi);
-        aiConfigRef.current = localAi;
-        setSyncState('disconnected');
-        setData(loadLocalData());
+        applySignedOut(true);
       }
     });
 
@@ -454,9 +457,26 @@ export function useTasksApp() {
         setSyncState('offline');
         return;
       }
+      if (silent && pendingCloudWritesRef.current > 0) {
+        deferredRealtimeRefreshRef.current = true;
+        return;
+      }
+
+      const fetchSeq = ++cloudFetchSeqRef.current;
+      const epochAtStart = localMutationEpochRef.current;
       if (!silent) setSyncState('syncing');
+
       try {
         const remote = await fetchAllCloudData(client, user.id);
+        // Drop stale response if a newer pull started or if a local write happened during a silent refresh
+        if (fetchSeq !== cloudFetchSeqRef.current) return;
+        if (silent && epochAtStart !== localMutationEpochRef.current) {
+          if (pendingCloudWritesRef.current > 0) {
+            deferredRealtimeRefreshRef.current = true;
+          }
+          return;
+        }
+
         setData(remote);
         saveCloudCache(user.id, remote);
 
@@ -484,9 +504,12 @@ export function useTasksApp() {
         saveAiConfig(nextAi, user.id);
 
         setLastSyncedAt(new Date());
-        setSyncState('synced');
-        setSyncError(null);
+        if (pendingCloudWritesRef.current === 0) {
+          setSyncState('synced');
+          setSyncError(null);
+        }
       } catch (err) {
+        if (fetchSeq !== cloudFetchSeqRef.current) return;
         const msg = err instanceof Error ? err.message : '云端拉取失败';
         setSyncState(navigator.onLine ? 'error' : 'offline');
         setSyncError(msg);
@@ -494,6 +517,7 @@ export function useTasksApp() {
     },
     [client, user],
   );
+  refreshCloudDataRef.current = refreshCloudData;
 
   useEffect(() => {
     if (!client || !user) return;
@@ -512,7 +536,7 @@ export function useTasksApp() {
         refreshCloudData(true);
       },
       (status) => {
-        if (status === 'SUBSCRIBED') {
+        if (status === 'SUBSCRIBED' && pendingCloudWritesRef.current === 0) {
           setSyncState('synced');
         }
       },
@@ -547,6 +571,7 @@ export function useTasksApp() {
 
   const commitAndSync = useCallback(
     (updater: (prev: AppDataSnapshot) => AppDataSnapshot, cloudTask?: () => Promise<void>) => {
+      localMutationEpochRef.current += 1;
       setData((prev) => {
         const next = updater(prev);
         if (isCloudActive && user) {
@@ -558,14 +583,23 @@ export function useTasksApp() {
       });
 
       if (isCloudActive && cloudTask) {
+        pendingCloudWritesRef.current += 1;
         setSyncState('syncing');
         cloudTask()
           .then(() => {
-            setLastSyncedAt(new Date());
-            setSyncState('synced');
-            setSyncError(null);
+            pendingCloudWritesRef.current = Math.max(0, pendingCloudWritesRef.current - 1);
+            if (pendingCloudWritesRef.current === 0) {
+              setLastSyncedAt(new Date());
+              setSyncState('synced');
+              setSyncError(null);
+              if (deferredRealtimeRefreshRef.current) {
+                deferredRealtimeRefreshRef.current = false;
+                void refreshCloudDataRef.current(true);
+              }
+            }
           })
           .catch((err) => {
+            pendingCloudWritesRef.current = Math.max(0, pendingCloudWritesRef.current - 1);
             const msg = err instanceof Error ? err.message : '同步失败';
             setSyncState(navigator.onLine ? 'error' : 'offline');
             setSyncError(msg);
@@ -821,9 +855,7 @@ export function useTasksApp() {
       if (!existing) return;
       const relatedSubtasks = dataRef.current.subtasks.filter((s) => s.taskId === taskId);
 
-      if (selectedTaskId === taskId) {
-        setSelectedTaskId(null);
-      }
+      setSelectedTaskId((cur) => (cur === taskId ? null : cur));
 
       commitAndSync(
         (prev) => ({
@@ -852,7 +884,7 @@ export function useTasksApp() {
         );
       });
     },
-    [commitAndSync, client, user, selectedTaskId, showSnackbar],
+    [commitAndSync, client, user, showSnackbar],
   );
 
   const reorderTasks = useCallback(
@@ -911,9 +943,7 @@ export function useTasksApp() {
     (taskIds: string[]) => {
       if (taskIds.length === 0) return;
       const idSet = new Set(taskIds);
-      if (selectedTaskId && idSet.has(selectedTaskId)) {
-        setSelectedTaskId(null);
-      }
+      setSelectedTaskId((cur) => (cur && idSet.has(cur) ? null : cur));
       commitAndSync(
         (prev) => ({
           ...prev,
@@ -924,7 +954,7 @@ export function useTasksApp() {
       );
       showSnackbar(`已清理 ${taskIds.length} 项已完成任务`);
     },
-    [commitAndSync, client, user, selectedTaskId, showSnackbar],
+    [commitAndSync, client, user, showSnackbar],
   );
 
   // =========================================================================
@@ -1043,9 +1073,7 @@ export function useTasksApp() {
       const removedTaskIds = new Set(
         dataRef.current.tasks.filter((t) => t.listId === listId).map((t) => t.id),
       );
-      if (selectedTaskId && removedTaskIds.has(selectedTaskId)) {
-        setSelectedTaskId(null);
-      }
+      setSelectedTaskId((cur) => (cur && removedTaskIds.has(cur) ? null : cur));
       if (activeView.kind === 'list' && activeView.id === listId) {
         setActiveView({ kind: 'smart', id: 'today' });
       }
@@ -1070,7 +1098,7 @@ export function useTasksApp() {
 
       showSnackbar(`已删除列表「${target.name}」`);
     },
-    [commitAndSync, client, user, activeView, selectedTaskId, showSnackbar],
+    [commitAndSync, client, user, activeView, showSnackbar],
   );
 
   // =========================================================================
@@ -1835,6 +1863,7 @@ export function useTasksApp() {
         return false;
       }
 
+      const now = nowIso();
       const { isCompleted, listNameHint, ...restPatch } = action.patch;
       const taskPatch: Partial<Omit<TaskItem, 'id' | 'createdAt'>> = {};
       if (restPatch.title !== undefined) taskPatch.title = restPatch.title;
@@ -1856,36 +1885,124 @@ export function useTasksApp() {
         if (matchedList) taskPatch.listId = matchedList.id;
       }
 
-      if (Object.keys(taskPatch).length > 0) {
-        updateTask(existing.id, taskPatch);
-      }
+      const completionChanged =
+        typeof isCompleted === 'boolean' && isCompleted !== existing.isCompleted;
+      const willComplete = completionChanged ? Boolean(isCompleted) : existing.isCompleted;
 
-      if (typeof isCompleted === 'boolean' && isCompleted !== existing.isCompleted) {
-        toggleTaskComplete(existing.id);
-      }
+      // Apply field patches and completion state atomically in one snapshot to prevent stale-ref overwrites
+      const updatedTask: TaskItem = {
+        ...existing,
+        ...taskPatch,
+        tags: taskPatch.tags !== undefined ? taskPatch.tags : existing.tags ?? [],
+        startTime:
+          taskPatch.startDate === null
+            ? null
+            : taskPatch.startTime !== undefined
+              ? taskPatch.startTime
+              : existing.startTime ?? null,
+        dueTime:
+          taskPatch.dueDate === null
+            ? null
+            : taskPatch.dueTime !== undefined
+              ? taskPatch.dueTime
+              : existing.dueTime,
+        isCompleted: willComplete,
+        completedAt: completionChanged ? (willComplete ? now : null) : existing.completedAt,
+        updatedAt: now,
+      };
 
-      if (action.addSubtasks && action.addSubtasks.length > 0) {
-        for (const stTitle of action.addSubtasks) {
-          addSubtask(existing.id, stTitle);
+      let nextRecurringTask: TaskItem | null = null;
+      if (completionChanged && willComplete && updatedTask.repeatRule !== 'none') {
+        const nextDate = getNextRepeatDate(updatedTask.dueDate, updatedTask.repeatRule);
+        if (nextDate) {
+          nextRecurringTask = {
+            ...updatedTask,
+            id: generateId(),
+            dueDate: nextDate,
+            isCompleted: false,
+            completedAt: null,
+            createdAt: now,
+            updatedAt: now,
+          };
         }
       }
-      if (action.toggleSubtasks && action.toggleSubtasks.length > 0) {
-        for (const ts of action.toggleSubtasks) {
-          updateSubtask(ts.subtaskId, { isCompleted: ts.isCompleted });
-        }
+
+      const deleteSubIdSet = new Set(action.deleteSubtaskIds || []);
+      const toggleSubMap = new Map(
+        (action.toggleSubtasks || []).map((ts) => [ts.subtaskId, ts.isCompleted]),
+      );
+
+      const existingSubtasks = dataRef.current.subtasks;
+      const toggledSubtasks: Subtask[] = [];
+      let nextSortOrder = existingSubtasks.filter(
+        (s) => s.taskId === existing.id && !deleteSubIdSet.has(s.id),
+      ).length;
+
+      const addedSubtasks: Subtask[] = [];
+      for (const rawTitle of action.addSubtasks || []) {
+        const cleaned = rawTitle.trim();
+        if (!cleaned) continue;
+        addedSubtasks.push({
+          id: generateId(),
+          taskId: existing.id,
+          title: cleaned,
+          isCompleted: false,
+          sortOrder: nextSortOrder++,
+          createdAt: now,
+          updatedAt: now,
+        });
       }
-      if (action.deleteSubtaskIds && action.deleteSubtaskIds.length > 0) {
-        for (const sid of action.deleteSubtaskIds) {
-          deleteSubtask(sid);
+
+      const deletedSubIds: string[] = [];
+      for (const s of existingSubtasks) {
+        if (deleteSubIdSet.has(s.id)) {
+          deletedSubIds.push(s.id);
+        } else if (toggleSubMap.has(s.id)) {
+          toggledSubtasks.push({ ...s, isCompleted: toggleSubMap.get(s.id)!, updatedAt: now });
         }
       }
 
-      if (!(typeof isCompleted === 'boolean' && isCompleted !== existing.isCompleted)) {
-        showSnackbar(`已更新「${taskPatch.title || existing.title}」`);
+      const toggledMap = new Map(toggledSubtasks.map((s) => [s.id, s]));
+      const tasksToUpsert = nextRecurringTask ? [updatedTask, nextRecurringTask] : [updatedTask];
+      const subtasksToUpsert = [...toggledSubtasks, ...addedSubtasks];
+
+      commitAndSync(
+        (prev) => ({
+          ...prev,
+          tasks: nextRecurringTask
+            ? [nextRecurringTask, ...prev.tasks.map((t) => (t.id === existing.id ? updatedTask : t))]
+            : prev.tasks.map((t) => (t.id === existing.id ? updatedTask : t)),
+          subtasks: [
+            ...prev.subtasks
+              .filter((s) => !deleteSubIdSet.has(s.id))
+              .map((s) => toggledMap.get(s.id) || s),
+            ...addedSubtasks,
+          ],
+        }),
+        client && user
+          ? async () => {
+              await upsertCloudTasksBatch(client, user.id, tasksToUpsert);
+              if (subtasksToUpsert.length > 0) {
+                await upsertCloudSubtasksBatch(client, user.id, subtasksToUpsert);
+              }
+              if (deletedSubIds.length > 0) {
+                await deleteCloudSubtasksBatch(client, user.id, deletedSubIds);
+              }
+            }
+          : undefined,
+      );
+
+      if (completionChanged && willComplete) {
+        const msg = nextRecurringTask
+          ? `已完成「${updatedTask.title}」，已安排下次日程（${formatRelativeDue(nextRecurringTask.dueDate, nextRecurringTask.dueTime)}）`
+          : `已完成「${updatedTask.title}」`;
+        showSnackbar(msg);
+      } else {
+        showSnackbar(`已更新「${updatedTask.title}」`);
       }
       return true;
     },
-    [updateTask, toggleTaskComplete, addSubtask, updateSubtask, deleteSubtask, showSnackbar],
+    [commitAndSync, client, user, showSnackbar],
   );
 
   const applyAiDeleteTaskAction = useCallback(
@@ -2232,7 +2349,7 @@ export function useTasksApp() {
       todayCourses: remainingTodayCourses.length,
       byList,
     };
-  }, [data.lists, data.tasks, remainingTodayCourses.length]);
+  }, [data.lists, data.tasks, remainingTodayCourses.length, minuteTick]);
 
   const selectedTask = useMemo(
     () => (selectedTaskId ? data.tasks.find((t) => t.id === selectedTaskId) || null : null),
@@ -2282,6 +2399,7 @@ export function useTasksApp() {
     setSearchQuery,
     sortMode,
     setSortMode,
+    minuteTick,
     snackbar,
     dismissSnackbar,
     showSnackbar,
@@ -2297,9 +2415,6 @@ export function useTasksApp() {
     // AI Assistant
     aiConfig,
     updateAiConfig,
-    aiPlan,
-    aiPlanLoading,
-    aiPlanError,
     refreshAiNextPlan,
 
     // Cloud & Sync state

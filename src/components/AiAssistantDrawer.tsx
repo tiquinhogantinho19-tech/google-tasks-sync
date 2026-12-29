@@ -32,12 +32,9 @@ import {
   REPEAT_LABELS,
   WEEKDAY_NAMES_MON,
   type AiAssistantAction,
-  type AiBatchCoursesAction,
-  type AiBatchExamsAction,
   type AiChatMessage,
   type AiConfig,
   type AiCreateTaskAction,
-  type AiRescheduleCourseAction,
   type AppDataSnapshot,
 } from '../types';
 import {
@@ -67,11 +64,8 @@ interface AiAssistantDrawerProps {
   cloudUserEmail?: string | null;
   onUpdateAiConfig: (next: AiConfig) => Promise<{ synced: boolean; error?: string }>;
   onRefreshNextPlan: () => Promise<void>;
-  onExecuteReschedule: (action: AiRescheduleCourseAction) => boolean;
   onExecuteCreateTask: (action: AiCreateTaskAction) => boolean;
   onExecuteCreateTasksBatch: (actions: AiCreateTaskAction[]) => boolean;
-  onExecuteBatchExams: (action: AiBatchExamsAction) => boolean;
-  onExecuteBatchCourses: (action: AiBatchCoursesAction) => boolean;
   onExecuteAction: (action: AiAssistantAction) => boolean;
   onClose: () => void;
 }
@@ -102,11 +96,8 @@ export function AiAssistantDrawer({
   cloudUserEmail,
   onUpdateAiConfig,
   onRefreshNextPlan,
-  onExecuteReschedule,
   onExecuteCreateTask,
   onExecuteCreateTasksBatch,
-  onExecuteBatchExams,
-  onExecuteBatchCourses,
   onExecuteAction,
   onClose,
 }: AiAssistantDrawerProps) {
@@ -503,10 +494,6 @@ export function AiAssistantDrawer({
       ),
     );
   };
-
-  void onExecuteReschedule;
-  void onExecuteBatchExams;
-  void onExecuteBatchCourses;
 
   const fillPromptDraft = (template: string) => {
     setQuestion(template);

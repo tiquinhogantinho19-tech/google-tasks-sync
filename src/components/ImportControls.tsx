@@ -1,5 +1,5 @@
 import { FileText, Image, Lock, Sparkles } from 'lucide-react';
-import { hasAiApiKey } from '../services/aiService';
+import { hasAiApiKey } from '../services/aiConfigStore';
 import type { AiConfig } from '../types';
 
 interface SourcesProps {

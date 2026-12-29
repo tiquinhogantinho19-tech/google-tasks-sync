@@ -254,6 +254,18 @@ export function TimetableView({
 
   const duplicateGroups = useMemo(() => detectDuplicateCourseGroups(courses), [courses]);
 
+  const daySlotsByDay = useMemo(() => {
+    const byDay = new Map<number, CourseItem[]>();
+    for (const c of visibleCourses) {
+      const arr = byDay.get(c.dayOfWeek);
+      if (arr) arr.push(c);
+      else byDay.set(c.dayOfWeek, [c]);
+    }
+    return [1, 2, 3, 4, 5, 6, 7].map((day) =>
+      layoutOverlappingDayCourses(byDay.get(day) || [], viewWeek, maxColumns),
+    );
+  }, [visibleCourses, viewWeek, maxColumns]);
+
   const mobileDayCourses = useMemo(
     () =>
       visibleCourses
@@ -557,8 +569,7 @@ export function TimetableView({
 
           {[1, 2, 3, 4, 5, 6, 7].map((day) => {
             const isTodayCol = weekDates[day - 1] === todayYmd;
-            const dayCourses = visibleCourses.filter((c) => c.dayOfWeek === day);
-            const laidOut = layoutOverlappingDayCourses(dayCourses, viewWeek, maxColumns);
+            const laidOut = daySlotsByDay[day - 1];
             return (
               <div
                 key={day}

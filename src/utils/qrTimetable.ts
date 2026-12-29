@@ -1,11 +1,33 @@
-import jsQR from 'jsqr';
-import QRCode from 'qrcode';
 import type { CourseItem, PeriodTime, TimetableSettings, WeekParity } from '../types';
 import {
   autoParseTimetable,
   buildDynamicPeriodsFromCourses,
   type ParsedCourseDraft,
 } from './timetableParser';
+
+export type QrRgbaDecoder = (
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+) => string | null;
+
+let cachedQrDecoderPromise: Promise<QrRgbaDecoder> | null = null;
+
+/**
+ * 按需加载 jsqr 解码器（避免进入首页或普通文件导课时预下载二维码解码库）
+ */
+export function loadQrRgbaDecoder(): Promise<QrRgbaDecoder> {
+  if (!cachedQrDecoderPromise) {
+    cachedQrDecoderPromise = import('jsqr').then(({ default: jsQR }) => {
+      return (data: Uint8ClampedArray, width: number, height: number): string | null => {
+        if (!width || !height || data.length < width * height * 4) return null;
+        const hit = jsQR(data, width, height, { inversionAttempts: 'attemptBoth' });
+        return hit?.data ? hit.data.trim() : null;
+      };
+    });
+  }
+  return cachedQrDecoderPromise;
+}
 
 export const GTS_QR_COMPRESSED_PREFIX = 'GTS1:';
 export const GTS_QR_PLAIN_PREFIX = 'GTS0:';
@@ -295,6 +317,7 @@ export async function generateTimetableQr(
     };
   }
 
+  const { default: QRCode } = await import('qrcode');
   const errorCorrectionLevel = charLength > 1000 ? 'L' : 'M';
   const qrDataUrl = await QRCode.toDataURL(shareCode, {
     errorCorrectionLevel,
@@ -316,22 +339,22 @@ export async function generateTimetableQr(
 }
 
 /**
- * 从 RGBA 像素数组解码二维码（同时供图片文件上传、摄像头扫码和 Node 单测复用）
+ * 从 RGBA 像素数组异步解码二维码（按需加载 jsqr）
  */
-export function decodeQrFromRgba(
+export async function decodeQrFromRgba(
   data: Uint8ClampedArray,
   width: number,
   height: number,
-): string | null {
-  if (!width || !height || data.length < width * height * 4) return null;
-  const hit = jsQR(data, width, height, { inversionAttempts: 'attemptBoth' });
-  return hit?.data ? hit.data.trim() : null;
+): Promise<string | null> {
+  const decode = await loadQrRgbaDecoder();
+  return decode(data, width, height);
 }
 
 function renderAndDecodeOnCanvas(
   source: HTMLImageElement,
   maxDim: number,
   highContrast: boolean,
+  decode: QrRgbaDecoder,
 ): string | null {
   const natW = source.naturalWidth || source.width;
   const natH = source.naturalHeight || source.height;
@@ -371,7 +394,7 @@ function renderAndDecodeOnCanvas(
     }
   }
 
-  return decodeQrFromRgba(imgData.data, w, h);
+  return decode(imgData.data, w, h);
 }
 
 /**
@@ -384,23 +407,26 @@ export async function decodeQrFromImageFile(file: File): Promise<string | null> 
 
   const objectUrl = URL.createObjectURL(file);
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('无法读取图片'));
-      el.src = objectUrl;
-    });
+    const [img, decode] = await Promise.all([
+      new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('无法读取图片'));
+        el.src = objectUrl;
+      }),
+      loadQrRgbaDecoder(),
+    ]);
 
     // Pass 1: sharp native/near-native scale
-    const pass1 = renderAndDecodeOnCanvas(img, 1400, false);
+    const pass1 = renderAndDecodeOnCanvas(img, 1400, false, decode);
     if (pass1) return pass1;
 
     // Pass 2: downscaled pass (improves noisy phone camera photos / screenshot artifacts)
-    const pass2 = renderAndDecodeOnCanvas(img, 760, false);
+    const pass2 = renderAndDecodeOnCanvas(img, 760, false, decode);
     if (pass2) return pass2;
 
     // Pass 3: adaptive high-contrast binarization pass
-    const pass3 = renderAndDecodeOnCanvas(img, 900, true);
+    const pass3 = renderAndDecodeOnCanvas(img, 900, true, decode);
     if (pass3) return pass3;
 
     return null;

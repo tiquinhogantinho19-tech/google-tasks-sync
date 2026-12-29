@@ -36,11 +36,7 @@ import {
   type ParsedSourceSummary,
   type UnscheduledCourseHint,
 } from '../utils/collegeScheduleParser';
-import {
-  askAboutQueriedScheduleWithAi,
-  hasAiApiKey,
-  smartQueryScheduleWithAi,
-} from '../services/aiService';
+import { hasAiApiKey } from '../services/aiConfigStore';
 import { getTodayYMD } from '../utils/date';
 import { getSemesterWeekForDate, pickCourseColor } from '../utils/timetable';
 import { findExistingDuplicateCourse } from '../utils/courseDedupe';
@@ -424,6 +420,7 @@ export function SmartScheduleQueryModal({
     });
 
     try {
+      const { smartQueryScheduleWithAi } = await import('../services/aiService');
       const aiRes = await smartQueryScheduleWithAi(aiConfig, {
         userQuery: q,
         extraFilter,
@@ -481,6 +478,7 @@ export function SmartScheduleQueryModal({
     setFollowUpBusy(true);
     setFollowUpAns(null);
     try {
+      const { askAboutQueriedScheduleWithAi } = await import('../services/aiService');
       const ans = await askAboutQueriedScheduleWithAi(aiConfig, {
         question: followUpQ.trim(),
         queryLabel: [queryText.trim(), extraFilter.trim()].filter(Boolean).join(' · '),

@@ -8,6 +8,20 @@ const CLOUD_CACHE_PREFIX = 'gts_cloud_cache_v1_';
 const THEME_KEY = 'gts_theme_v1';
 const CHANNEL_NAME = 'gts_local_broadcast_v1';
 
+let sharedBroadcastChannel: BroadcastChannel | null = null;
+
+function getSharedBroadcastChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  if (!sharedBroadcastChannel) {
+    try {
+      sharedBroadcastChannel = new BroadcastChannel(CHANNEL_NAME);
+    } catch {
+      return null;
+    }
+  }
+  return sharedBroadcastChannel;
+}
+
 export function createStarterSnapshot(): AppDataSnapshot {
   const now = nowIso();
   const today = getTodayYMD();
@@ -197,10 +211,8 @@ export function loadLocalData(): AppDataSnapshot {
 export function saveLocalData(data: AppDataSnapshot, broadcast = true): void {
   try {
     localStorage.setItem(LOCAL_DATA_KEY, JSON.stringify(data));
-    if (broadcast && typeof BroadcastChannel !== 'undefined') {
-      const ch = new BroadcastChannel(CHANNEL_NAME);
-      ch.postMessage({ type: 'local_updated', timestamp: Date.now() });
-      ch.close();
+    if (broadcast) {
+      getSharedBroadcastChannel()?.postMessage({ type: 'local_updated', timestamp: Date.now() });
     }
   } catch {
     // Ignore quota errors
@@ -241,8 +253,12 @@ export function saveCloudCache(userId: string, data: AppDataSnapshot): void {
 }
 
 export function loadTheme(): 'light' | 'dark' {
-  const saved = localStorage.getItem(THEME_KEY);
-  if (saved === 'light' || saved === 'dark') return saved;
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage errors
+  }
   if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
     return 'dark';
   }
@@ -250,5 +266,9 @@ export function loadTheme(): 'light' | 'dark' {
 }
 
 export function saveTheme(theme: 'light' | 'dark'): void {
-  localStorage.setItem(THEME_KEY, theme);
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // ignore storage errors
+  }
 }

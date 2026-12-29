@@ -386,18 +386,26 @@ function getWebRoot() {
 }
 
 function registerAppProtocol() {
-  const webRoot = getWebRoot();
+  const webRoot = path.resolve(getWebRoot());
+  const rootPrefix = webRoot.endsWith(path.sep) ? webRoot : webRoot + path.sep;
+  const fallbackIndex = path.join(webRoot, 'index.html');
+
   protocol.handle(APP_SCHEME, (request) => {
     const reqUrl = new URL(request.url);
-    let relPath = decodeURIComponent(reqUrl.pathname || '/');
+    let relPath = '/';
+    try {
+      relPath = decodeURIComponent(reqUrl.pathname || '/');
+    } catch {
+      return net.fetch(pathToFileURL(fallbackIndex).toString());
+    }
     if (relPath === '/' || relPath === '') {
       relPath = '/index.html';
     }
     const safeRel = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '').replace(/^[/\\]+/, '');
-    let filePath = path.join(webRoot, safeRel);
+    let filePath = path.resolve(webRoot, safeRel);
 
-    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-      filePath = path.join(webRoot, 'index.html');
+    if (!filePath.startsWith(rootPrefix) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      filePath = fallbackIndex;
     }
 
     return net.fetch(pathToFileURL(filePath).toString());
@@ -493,8 +501,12 @@ app.whenReady().then(() => {
   registerAppProtocol();
   createWindow();
 
-  ipcMain.on('app:set-icon', (_event, iconId) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
+  const isAppFrame = event => mainWindow && !mainWindow.isDestroyed() && event.senderFrame &&
+    event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame &&
+    event.senderFrame.url.startsWith(`${APP_SCHEME}://${APP_HOST}/`);
+
+  ipcMain.on('app:set-icon', (event, iconId) => {
+    if (!isAppFrame(event)) return;
     const allowed = ['porcelain', 'sapphire', 'midnight', 'acrylic'];
     const safeId = allowed.includes(iconId) ? iconId : 'porcelain';
     const pngPath = path.join(__dirname, 'build', 'icons', `${safeId}.png`);
@@ -505,10 +517,6 @@ app.whenReady().then(() => {
       }
     }
   });
-
-  const isAppFrame = event => mainWindow && !mainWindow.isDestroyed() && event.senderFrame &&
-    event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame &&
-    event.senderFrame.url.startsWith(`${APP_SCHEME}://${APP_HOST}/`);
 
   ipcMain.handle('school:read', (event, request) => {
     if (!isAppFrame(event) || !request) return null;

@@ -63,133 +63,50 @@ import {
 import type { ExtractedDocument } from '../utils/documentExtractor';
 import { generateId } from '../utils/id';
 import type { CourseItem, PeriodTime, TimetableSettings } from '../types';
+import {
+  AI_PROVIDER_PRESETS,
+  clearLegacyUnscopedAiConfig,
+  createDefaultAiConfig,
+  hasAiApiKey,
+  loadAiConfig,
+  loadCachedAiPlan,
+  saveAiConfig,
+  saveCachedAiPlan,
+  type AiModelOption,
+  type AiProviderPreset,
+} from './aiConfigStore';
 
-const AI_CONFIG_LEGACY_KEY = 'gts_ai_config_v1';
-const AI_CONFIG_LOCAL_KEY = 'gts_ai_config_local_v1';
-const AI_CONFIG_USER_PREFIX = 'gts_ai_config_user_';
-const AI_PLAN_CACHE_KEY = 'gts_ai_plan_cache_v1';
+export {
+  AI_PROVIDER_PRESETS,
+  clearLegacyUnscopedAiConfig,
+  createDefaultAiConfig,
+  hasAiApiKey,
+  loadAiConfig,
+  loadCachedAiPlan,
+  saveAiConfig,
+  saveCachedAiPlan,
+  type AiModelOption,
+  type AiProviderPreset,
+};
 
-function getAiConfigStorageKey(userId?: string | null): string {
-  return userId ? `${AI_CONFIG_USER_PREFIX}${userId}` : AI_CONFIG_LOCAL_KEY;
-}
-
-export function createDefaultAiConfig(): AiConfig {
-  return {
-    providerId: 'deepseek',
-    baseUrl: AI_PROVIDER_PRESETS[0].baseUrl,
-    apiKey: '',
-    model: AI_PROVIDER_PRESETS[0].defaultModel,
-    autoAnalyzeOnOpen: false,
-    browserNotifyEnabled: false,
-  };
-}
-
-export function clearLegacyUnscopedAiConfig(): void {
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    localStorage.removeItem(AI_CONFIG_LEGACY_KEY);
-  } catch {
-    // ignore
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查网络或切换响应更快的模型重试`);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
   }
 }
-
-export interface AiModelOption {
-  id: string;
-  label: string;
-}
-
-export interface AiProviderPreset {
-  id: string;
-  name: string;
-  baseUrl: string;
-  defaultModel: string;
-  models: AiModelOption[];
-  hint: string;
-}
-
-export const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
-  {
-    id: 'deepseek',
-    name: 'DeepSeek',
-    baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
-    models: [
-      { id: 'deepseek-chat', label: 'DeepSeek-V3 (快答推荐)' },
-      { id: 'deepseek-reasoner', label: 'DeepSeek-R1 (深度推理)' },
-    ],
-    hint: '性价比极高，国内直连稳定',
-  },
-  {
-    id: 'qwen',
-    name: '通义千问 (百炼)',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    defaultModel: 'qwen-plus',
-    models: [
-      { id: 'qwen-plus', label: 'qwen-plus (均衡推荐)' },
-      { id: 'qwen-turbo', label: 'qwen-turbo (极速低价)' },
-      { id: 'qwen-max', label: 'qwen-max (旗舰推理)' },
-      { id: 'qwen-vl-plus', label: 'qwen-vl-plus (课表识图)' },
-    ],
-    hint: '阿里云百炼 OpenAI 兼容接口，识图可切换 qwen-vl-plus',
-  },
-  {
-    id: 'siliconflow',
-    name: '硅基流动',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-    defaultModel: 'Qwen/Qwen2.5-7B-Instruct',
-    models: [
-      { id: 'Qwen/Qwen2.5-7B-Instruct', label: 'Qwen2.5-7B (免费高速)' },
-      { id: 'deepseek-ai/DeepSeek-V3', label: 'DeepSeek-V3' },
-      { id: 'deepseek-ai/DeepSeek-R1', label: 'DeepSeek-R1' },
-      { id: 'Qwen/Qwen2.5-VL-72B-Instruct', label: 'Qwen2.5-VL-72B (课表识图)' },
-    ],
-    hint: '支持多款开源模型，可点下方「拉取线上模型」获取完整列表',
-  },
-  {
-    id: 'zhipu',
-    name: '智谱 GLM',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    defaultModel: 'glm-4-flash',
-    models: [
-      { id: 'glm-4-flash', label: 'glm-4-flash (免费极速)' },
-      { id: 'glm-4-air', label: 'glm-4-air (高性价比)' },
-      { id: 'glm-4-plus', label: 'glm-4-plus (旗舰)' },
-      { id: 'glm-4v-flash', label: 'glm-4v-flash (免费识图)' },
-    ],
-    hint: 'glm-4-flash / glm-4v-flash 免费速度快',
-  },
-  {
-    id: 'openai',
-    name: 'OpenAI',
-    baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o-mini',
-    models: [
-      { id: 'gpt-4o-mini', label: 'gpt-4o-mini (推荐·支持识图)' },
-      { id: 'gpt-4o', label: 'gpt-4o (旗舰·支持识图)' },
-      { id: 'o3-mini', label: 'o3-mini (推理)' },
-    ],
-    hint: '原生支持文本问答与课表截图识图',
-  },
-  {
-    id: 'gemini',
-    name: 'Google Gemini',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    defaultModel: 'gemini-2.5-flash',
-    models: [
-      { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash (推荐·支持识图)' },
-      { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro (最强推理)' },
-      { id: 'gemini-2.0-flash', label: 'gemini-2.0-flash (极速)' },
-    ],
-    hint: 'Google 官方兼容端点，原生支持课表识图',
-  },
-  {
-    id: 'custom',
-    name: '自定义接口',
-    baseUrl: '',
-    defaultModel: '',
-    models: [],
-    hint: '支持任意 OpenAI 兼容中转（OneAPI/NewAPI）或本地 Ollama，支持拉取线上模型列表',
-  },
-];
 
 /**
  * 调用 OpenAI 兼容的 GET /models 实时拉取该接口可用模型列表
@@ -199,12 +116,16 @@ export async function fetchAvailableAiModels(config: AiConfig): Promise<string[]
     throw new Error('请先填写接口地址 (Base URL) 和 API Key');
   }
   const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/models`;
-  const resp = await fetch(endpoint, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${config.apiKey.trim()}`,
+  const resp = await fetchWithTimeout(
+    endpoint,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${config.apiKey.trim()}`,
+      },
     },
-  });
+    15_000,
+  );
   if (!resp.ok) {
     throw new Error(`无法拉取模型列表（HTTP ${resp.status}），可直接在下方手动输入模型名`);
   }
@@ -219,59 +140,6 @@ export async function fetchAvailableAiModels(config: AiConfig): Promise<string[]
     throw new Error('接口返回的模型列表为空，可手动输入模型名称');
   }
   return list;
-}
-
-export function loadAiConfig(userId?: string | null): AiConfig {
-  try {
-    const key = getAiConfigStorageKey(userId);
-    const raw = localStorage.getItem(key);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<AiConfig>;
-      return {
-        providerId: parsed.providerId || 'deepseek',
-        baseUrl: parsed.baseUrl || AI_PROVIDER_PRESETS[0].baseUrl,
-        apiKey: parsed.apiKey || '',
-        model: parsed.model || AI_PROVIDER_PRESETS[0].defaultModel,
-        autoAnalyzeOnOpen: Boolean(parsed.autoAnalyzeOnOpen),
-        browserNotifyEnabled: Boolean(parsed.browserNotifyEnabled),
-      };
-    }
-  } catch {
-    // ignore
-  }
-  return createDefaultAiConfig();
-}
-
-export function saveAiConfig(config: AiConfig, userId?: string | null): void {
-  try {
-    localStorage.setItem(getAiConfigStorageKey(userId), JSON.stringify(config));
-    // Remove legacy global unscoped key so switching accounts on the same device can never leak API keys
-    localStorage.removeItem(AI_CONFIG_LEGACY_KEY);
-  } catch {
-    // ignore
-  }
-}
-
-export function loadCachedAiPlan(): AiNextPlan | null {
-  try {
-    const raw = localStorage.getItem(AI_PLAN_CACHE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as AiNextPlan;
-  } catch {
-    return null;
-  }
-}
-
-export function saveCachedAiPlan(plan: AiNextPlan): void {
-  try {
-    localStorage.setItem(AI_PLAN_CACHE_KEY, JSON.stringify(plan));
-  } catch {
-    // ignore
-  }
-}
-
-export function hasAiApiKey(config: AiConfig): boolean {
-  return Boolean(config.apiKey.trim() && config.baseUrl.trim() && config.model.trim());
 }
 
 function formatDurationCN(minutes: number): string {
@@ -678,6 +546,7 @@ async function callOpenAiCompatible(
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: unknown }>,
   temperature = 0.3,
   maxTokens?: number,
+  timeoutMs = 90_000,
 ): Promise<string> {
   const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const bodyPayload: Record<string, unknown> = {
@@ -688,14 +557,18 @@ async function callOpenAiCompatible(
   if (maxTokens) {
     bodyPayload.max_tokens = maxTokens;
   }
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${config.apiKey.trim()}`,
+  const resp = await fetchWithTimeout(
+    endpoint,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey.trim()}`,
+      },
+      body: JSON.stringify(bodyPayload),
     },
-    body: JSON.stringify(bodyPayload),
-  });
+    timeoutMs,
+  );
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
@@ -754,6 +627,8 @@ export async function testAiConnection(config: AiConfig): Promise<string> {
     config,
     [{ role: 'user', content: '请只回复两个字：连接成功' }],
     0,
+    undefined,
+    15_000,
   );
   return reply;
 }

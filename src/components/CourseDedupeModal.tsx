@@ -23,7 +23,7 @@ import {
   getCourseOverlapWeeksInGroup,
   type DedupeDecision,
 } from '../utils/courseDedupe';
-import { analyzeDuplicateCoursesWithAi, hasAiApiKey } from '../services/aiService';
+import { hasAiApiKey } from '../services/aiConfigStore';
 
 export interface CourseDedupePlan {
   deleteIds: string[];
@@ -123,6 +123,7 @@ export function CourseDedupeModal({
 
     setAnalyzing(true);
     try {
+      const { analyzeDuplicateCoursesWithAi } = await import('../services/aiService');
       const res = await analyzeDuplicateCoursesWithAi(aiConfig, groups);
       applyDecisions(res.decisions, res.overallSummary);
     } catch (err) {

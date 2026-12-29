@@ -1,7 +1,7 @@
 // Lightweight PWA Service Worker: network-first for navigation, stale-while-revalidate for static assets.
 // Compatible with both root domains (Cloudflare Pages) and subpaths (GitHub Pages /<repo>/).
 // Never intercepts Supabase API or WebSocket traffic.
-const CACHE_NAME = 'google-tasks-sync-v2';
+const CACHE_NAME = 'google-tasks-sync-v3';
 
 function scopeUrl(rel) {
   return new URL(rel, self.registration.scope).href;
@@ -46,27 +46,32 @@ self.addEventListener('fetch', (event) => {
         .then((res) => {
           if (res && res.status === 200) {
             const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(indexUrl, clone));
+            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(indexUrl, clone)));
           }
           return res;
         })
-        .catch(() => caches.match(indexUrl)),
+        .catch(async () => {
+          const cached = await caches.match(indexUrl);
+          return cached || new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
+        }),
     );
     return;
   }
 
   event.respondWith(
     caches.match(req).then((cached) => {
-      const networkFetch = fetch(req)
-        .then((res) => {
-          if (res && res.status === 200 && res.type === 'basic') {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
+      const networkFetch = fetch(req).then((res) => {
+        if (res && res.status === 200 && res.type === 'basic') {
+          const clone = res.clone();
+          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)));
+        }
+        return res;
+      });
+      if (cached) {
+        event.waitUntil(networkFetch.catch(() => {}));
+        return cached;
+      }
+      return networkFetch.catch(() => new Response('', { status: 503, statusText: 'Offline' }));
     }),
   );
 });

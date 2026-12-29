@@ -13,6 +13,18 @@ import type {
 import { generateId, nowIso } from '../utils/id';
 import { createDefaultTimetableSettings } from '../utils/timetable';
 
+const BATCH_CHUNK_SIZE = 200;
+const SAFE_REPLACE_COURSE_QUOTA_CEILING = 290;
+
+function chunkArray<T>(items: T[], size = BATCH_CHUNK_SIZE): T[][] {
+  if (items.length <= size) return items.length > 0 ? [items] : [];
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
 interface DbTaskList {
   id: string;
   user_id: string;
@@ -306,9 +318,10 @@ export async function upsertCloudTasksBatch(
   userId: string,
   tasks: TaskItem[],
 ): Promise<void> {
-  if (tasks.length === 0) return;
-  const { error } = await client.from('tasks').upsert(tasks.map((t) => toDbTask(t, userId)));
-  if (error) throw new Error(error.message);
+  for (const chunk of chunkArray(tasks)) {
+    const { error } = await client.from('tasks').upsert(chunk.map((t) => toDbTask(t, userId)));
+    if (error) throw new Error(error.message);
+  }
 }
 
 export async function deleteCloudTask(
@@ -325,9 +338,10 @@ export async function deleteCloudTasksBatch(
   userId: string,
   taskIds: string[],
 ): Promise<void> {
-  if (taskIds.length === 0) return;
-  const { error } = await client.from('tasks').delete().in('id', taskIds).eq('user_id', userId);
-  if (error) throw new Error(error.message);
+  for (const chunk of chunkArray(taskIds)) {
+    const { error } = await client.from('tasks').delete().in('id', chunk).eq('user_id', userId);
+    if (error) throw new Error(error.message);
+  }
 }
 
 export async function upsertCloudSubtask(
@@ -344,9 +358,10 @@ export async function upsertCloudSubtasksBatch(
   userId: string,
   subtasks: Subtask[],
 ): Promise<void> {
-  if (subtasks.length === 0) return;
-  const { error } = await client.from('subtasks').upsert(subtasks.map((s) => toDbSubtask(s, userId)));
-  if (error) throw new Error(error.message);
+  for (const chunk of chunkArray(subtasks)) {
+    const { error } = await client.from('subtasks').upsert(chunk.map((s) => toDbSubtask(s, userId)));
+    if (error) throw new Error(error.message);
+  }
 }
 
 export async function deleteCloudSubtask(
@@ -356,6 +371,17 @@ export async function deleteCloudSubtask(
 ): Promise<void> {
   const { error } = await client.from('subtasks').delete().eq('id', subtaskId).eq('user_id', userId);
   if (error) throw new Error(error.message);
+}
+
+export async function deleteCloudSubtasksBatch(
+  client: SupabaseClient,
+  userId: string,
+  subtaskIds: string[],
+): Promise<void> {
+  for (const chunk of chunkArray(subtaskIds)) {
+    const { error } = await client.from('subtasks').delete().in('id', chunk).eq('user_id', userId);
+    if (error) throw new Error(error.message);
+  }
 }
 
 export async function upsertCloudCourse(
@@ -373,12 +399,48 @@ export async function replaceOrAppendCloudCourses(
   courses: CourseItem[],
   replaceAll: boolean,
 ): Promise<void> {
-  if (replaceAll) {
+  if (!replaceAll) {
+    for (const chunk of chunkArray(courses)) {
+      const { error } = await client.from('courses').upsert(chunk.map((c) => toDbCourse(c, userId)));
+      if (error) throw new Error(error.message);
+    }
+    return;
+  }
+
+  if (courses.length === 0) {
     const { error: delErr } = await client.from('courses').delete().eq('user_id', userId);
     if (delErr) throw new Error(delErr.message);
+    return;
   }
-  if (courses.length > 0) {
-    const { error } = await client.from('courses').upsert(courses.map((c) => toDbCourse(c, userId)));
+
+  // Crash-safe replace: upsert new courses first whenever total rows stay under the DB quota trigger,
+  // then delete only stale IDs so a mid-flight network error never wipes the user's cloud timetable.
+  const { data: existingRows, error: listErr } = await client
+    .from('courses')
+    .select('id')
+    .eq('user_id', userId);
+  if (listErr) throw new Error(listErr.message);
+
+  const newIdSet = new Set(courses.map((c) => c.id));
+  const staleIds = ((existingRows as Array<{ id: string }>) || [])
+    .map((r) => r.id)
+    .filter((id) => !newIdSet.has(id));
+
+  if (staleIds.length + courses.length <= SAFE_REPLACE_COURSE_QUOTA_CEILING) {
+    for (const chunk of chunkArray(courses)) {
+      const { error } = await client.from('courses').upsert(chunk.map((c) => toDbCourse(c, userId)));
+      if (error) throw new Error(error.message);
+    }
+    if (staleIds.length > 0) {
+      await deleteCloudCoursesBatch(client, userId, staleIds);
+    }
+    return;
+  }
+
+  const { error: delErr } = await client.from('courses').delete().eq('user_id', userId);
+  if (delErr) throw new Error(delErr.message);
+  for (const chunk of chunkArray(courses)) {
+    const { error } = await client.from('courses').upsert(chunk.map((c) => toDbCourse(c, userId)));
     if (error) throw new Error(error.message);
   }
 }
@@ -397,13 +459,14 @@ export async function deleteCloudCoursesBatch(
   userId: string,
   courseIds: string[],
 ): Promise<void> {
-  if (courseIds.length === 0) return;
-  const { error } = await client
-    .from('courses')
-    .delete()
-    .in('id', courseIds)
-    .eq('user_id', userId);
-  if (error) throw new Error(error.message);
+  for (const chunk of chunkArray(courseIds)) {
+    const { error } = await client
+      .from('courses')
+      .delete()
+      .in('id', chunk)
+      .eq('user_id', userId);
+    if (error) throw new Error(error.message);
+  }
 }
 
 export async function upsertCloudTimetableSettings(
@@ -484,8 +547,8 @@ export async function migrateSnapshotToCloud(
     };
   });
 
-  if (newTasks.length > 0) {
-    const { error } = await client.from('tasks').insert(newTasks.map((t) => toDbTask(t, userId)));
+  for (const chunk of chunkArray(newTasks)) {
+    const { error } = await client.from('tasks').insert(chunk.map((t) => toDbTask(t, userId)));
     if (error) throw new Error(error.message);
   }
 
@@ -498,8 +561,8 @@ export async function migrateSnapshotToCloud(
       updatedAt: nowIso(),
     }));
 
-  if (newSubtasks.length > 0) {
-    const { error } = await client.from('subtasks').insert(newSubtasks.map((s) => toDbSubtask(s, userId)));
+  for (const chunk of chunkArray(newSubtasks)) {
+    const { error } = await client.from('subtasks').insert(chunk.map((s) => toDbSubtask(s, userId)));
     if (error) throw new Error(error.message);
   }
 
@@ -509,10 +572,13 @@ export async function migrateSnapshotToCloud(
       id: generateId(),
       updatedAt: nowIso(),
     }));
-    const { error } = await client.from('courses').insert(newCourses.map((c) => toDbCourse(c, userId)));
-    if (error) {
-      // Non-fatal if user hasn't run updated schema yet
-      console.warn('Skip courses migration:', error.message);
+    for (const chunk of chunkArray(newCourses)) {
+      const { error } = await client.from('courses').insert(chunk.map((c) => toDbCourse(c, userId)));
+      if (error) {
+        // Non-fatal if user hasn't run updated schema yet
+        console.warn('Skip courses migration:', error.message);
+        break;
+      }
     }
   }
 

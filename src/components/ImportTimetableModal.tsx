@@ -36,12 +36,12 @@ import {
 } from '../utils/timetableParser';
 import { formatCourseWeeksLabel } from '../utils/timetable';
 import { extractDocumentContent } from '../utils/documentExtractor';
-import { hasAiApiKey, parseTimetableWithAi } from '../services/aiService';
+import { hasAiApiKey } from '../services/aiConfigStore';
 import {
   classifyAndParseQrPayload,
   decodeQrFromImageFile,
-  decodeQrFromRgba,
   generateTimetableQr,
+  loadQrRgbaDecoder,
   type GeneratedTimetableQr,
   type QrParseOutcome,
   type QrSemesterInfo,
@@ -479,10 +479,13 @@ export function ImportTimetableModal({
 
     try {
       const request = ++cameraRequest.current;
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
+      const [stream, decodeRgba] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        }),
+        loadQrRgbaDecoder(),
+      ]);
       if (request !== cameraRequest.current) {
         stream.getTracks().forEach((track) => track.stop());
         return;
@@ -520,7 +523,7 @@ export function ImportTimetableModal({
             if (ctx) {
               ctx.drawImage(video, 0, 0, w, h);
               const imgData = ctx.getImageData(0, 0, w, h);
-              const decoded = decodeQrFromRgba(imgData.data, w, h);
+              const decoded = decodeRgba(imgData.data, w, h);
               if (decoded) {
                 stopCamera();
                 void processQrText(decoded);
@@ -583,6 +586,7 @@ export function ImportTimetableModal({
     setBusy(true);
     setMessage({ type: 'info', text: `正在调用 ${aiConfig.model} 自动分析课表与上下课时间...` });
     try {
+      const { parseTimetableWithAi } = await import('../services/aiService');
       const res = await parseTimetableWithAi(aiConfig, {
         text: rawText.slice(0, 24000),
         imageDataUrl: imageDataUrl || undefined,

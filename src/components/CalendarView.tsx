@@ -46,6 +46,7 @@ interface CalendarViewProps {
 }
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
+const EMPTY_SUBTASKS: Subtask[] = [];
 
 export function CalendarView({
   lists,
@@ -140,11 +141,10 @@ export function CalendarView({
   }, [cells, courses, timetableSettings, showCourses]);
 
   const selectedDayTasks = tasksByDate.get(selectedYmd) || [];
-  const selectedDayCourses = useMemo(
-    () =>
-      showCourses ? getCoursesForDateSorted(selectedYmd, courses, timetableSettings) : [],
-    [selectedYmd, courses, timetableSettings, showCourses],
-  );
+  const selectedDayCourses = useMemo(() => {
+    if (!showCourses) return [];
+    return coursesByDate.get(selectedYmd) ?? getCoursesForDateSorted(selectedYmd, courses, timetableSettings);
+  }, [showCourses, coursesByDate, selectedYmd, courses, timetableSettings]);
   const selectedWeekNum = getSemesterWeekForDate(selectedYmd, timetableSettings);
   const currentStartMonday = normalizeToMondayYMD(timetableSettings.semesterStartDate);
 
@@ -441,13 +441,13 @@ export function CalendarView({
                 key={t.id}
                 task={t}
                 list={listMap.get(t.listId)}
-                subtasks={subtasksByTask.get(t.id) || []}
+                subtasks={subtasksByTask.get(t.id) || EMPTY_SUBTASKS}
                 contextDate={selectedYmd}
                 showListBadge
                 selected={selectedTaskId === t.id}
-                onSelect={() => onSelectTask(t.id)}
-                onToggleComplete={() => onToggleComplete(t.id)}
-                onToggleStar={() => onToggleStar(t.id)}
+                onSelect={onSelectTask}
+                onToggleComplete={onToggleComplete}
+                onToggleStar={onToggleStar}
               />
             ))}
           </section>

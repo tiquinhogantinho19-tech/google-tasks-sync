@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Calendar, Check, Clock, GripVertical, Hourglass, ListChecks, MapPin, Repeat, Star } from 'lucide-react';
 import { REPEAT_LABELS, type Subtask, type TaskItem, type TaskList } from '../types';
 import { formatRelativeDue, getTaskWindowInfo, isDueToday, isOverdue } from '../utils/date';
@@ -20,16 +21,16 @@ interface TaskRowProps {
   selected: boolean;
   draggable?: boolean;
   isDragOver?: boolean;
-  onSelect: () => void;
-  onToggleComplete: () => void;
-  onToggleStar: () => void;
-  onDragStart?: () => void;
-  onDragOver?: (e: React.DragEvent) => void;
-  onDrop?: () => void;
+  onSelect: (id: string) => void;
+  onToggleComplete: (id: string) => void;
+  onToggleStar: (id: string) => void;
+  onDragStart?: (id: string) => void;
+  onDragOver?: (id: string, e: React.DragEvent) => void;
+  onDrop?: (id: string) => void;
   onDragEnd?: () => void;
 }
 
-export function TaskRow({
+export const TaskRow = memo(function TaskRow({
   task,
   list,
   subtasks,
@@ -47,10 +48,14 @@ export function TaskRow({
   onDrop,
   onDragEnd,
 }: TaskRowProps) {
-  const win = getTaskWindowInfo(task);
+  const now = new Date();
+  const win = getTaskWindowInfo(task, now);
   const overdue = !task.isCompleted && (win.isWindow ? win.phase === 'overdue' : isOverdue(task.dueDate, task.dueTime));
   const dueToday = !task.isCompleted && !win.isWindow && isDueToday(task.dueDate) && !overdue;
-  const completedSubCount = subtasks.filter((s) => s.isCompleted).length;
+  let completedSubCount = 0;
+  for (const s of subtasks) {
+    if (s.isCompleted) completedSubCount += 1;
+  }
   const displayLocation = extractLocationFromTask(task);
   const dueLabel = contextDate && task.dueDate === contextDate && !overdue
     ? task.dueTime
@@ -65,18 +70,18 @@ export function TaskRow({
       className={`task-row ${selected ? 'selected' : ''} ${isDragOver ? 'drag-over' : ''} ${
         !task.isCompleted && (win.phase === 'open' || win.phase === 'ending_soon') ? 'window-active' : ''
       }`}
-      onClick={onSelect}
+      onClick={() => onSelect(task.id)}
       draggable={draggable && !task.isCompleted}
-      onDragStart={onDragStart}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
+      onDragStart={onDragStart ? () => onDragStart(task.id) : undefined}
+      onDragOver={onDragOver ? (e) => onDragOver(task.id, e) : undefined}
+      onDrop={onDrop ? () => onDrop(task.id) : undefined}
       onDragEnd={onDragEnd}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
         if (e.currentTarget === e.target && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault();
-          onSelect();
+          onSelect(task.id);
         }
       }}
     >
@@ -96,7 +101,7 @@ export function TaskRow({
         aria-label={task.isCompleted ? '标记为未完成' : '标记为已完成'}
         onClick={(e) => {
           e.stopPropagation();
-          onToggleComplete();
+          onToggleComplete(task.id);
         }}
       >
         <Check size={13} strokeWidth={3} />
@@ -222,7 +227,7 @@ export function TaskRow({
           title={task.isStarred ? '取消星标' : '标记为重要'}
           onClick={(e) => {
             e.stopPropagation();
-            onToggleStar();
+            onToggleStar(task.id);
           }}
         >
           <Star size={18} fill={task.isStarred ? 'currentColor' : 'none'} />
@@ -230,4 +235,4 @@ export function TaskRow({
       </div>
     </div>
   );
-}
+});

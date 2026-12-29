@@ -1,7 +1,5 @@
-import { WEEKDAY_NAMES_MON, type CourseItem, type WeekParity } from '../types';
+import { WEEKDAY_NAMES_MON, type WeekParity } from '../types';
 import type { ExcelSheetData, ExtractedDocument } from './documentExtractor';
-import { generateId, nowIso } from './id';
-import { pickCourseColor } from './timetable';
 import { parseWeeksExpression } from './timetableParser';
 
 export interface CollegeCourseEntry {
@@ -977,38 +975,4 @@ export function prefilterGenericScheduleText(rawText: string, queryText: string)
   return joined.length >= 80 ? joined.slice(0, 22000) : rawText.slice(0, 22000);
 }
 
-/**
- * 将查课表结果转换为正式 CourseItem（用于一键追加/替换到我的课程表）
- */
-export function collegeEntriesToCourseItems(entries: CollegeCourseEntry[]): CourseItem[] {
-  const now = nowIso();
-  return entries.map((e, idx) => {
-    const prefixNote = [
-      e.category === 'design' ? '课程设计' : e.category === 'lab' ? '实验课' : '',
-      e.notes,
-      e.sourceSheet ? `来源:${e.sourceSheet}` : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
-
-    return {
-      id: generateId(),
-      name: e.name,
-      teacher: e.teacher,
-      location: e.location,
-      dayOfWeek: e.dayOfWeek,
-      startPeriod: e.startPeriod,
-      endPeriod: Math.max(e.startPeriod, e.endPeriod),
-      startTime: e.startTime,
-      endTime: e.endTime,
-      startWeek: e.startWeek,
-      endWeek: Math.max(e.startWeek, e.endWeek),
-      weekType: e.weekType,
-      weeks: e.weeks && e.weeks.length > 0 ? e.weeks : undefined,
-      color: pickCourseColor(e.name, idx),
-      notes: prefixNote,
-      createdAt: now,
-      updatedAt: now,
-    };
-  });
-}
+export { collegeEntriesToCourseItems } from './aiActionMutations';

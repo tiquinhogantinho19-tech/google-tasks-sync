@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import type {
   ActiveView,
@@ -25,6 +25,8 @@ import { TaskFilters } from './TaskFilters';
 import { UpcomingAgenda, type AgendaDay } from './UpcomingAgenda';
 import { TaskRow } from './TaskRow';
 
+const EMPTY_SUBTASKS: Subtask[] = [];
+
 interface TaskListViewProps {
   activeView: ActiveView;
   lists: TaskList[];
@@ -37,6 +39,7 @@ interface TaskListViewProps {
   searchQuery: string;
   sortMode: SortMode;
   remainingCourses: ResolvedCourseSession[];
+  minuteTick?: number;
   onChangeSortMode: (mode: SortMode) => void;
   onSelectTask: (id: string) => void;
   onQuickAdd: (date: string | null, tag: string) => void;
@@ -62,6 +65,7 @@ export function TaskListView({
   searchQuery,
   sortMode,
   remainingCourses,
+  minuteTick = 0,
   onChangeSortMode,
   onSelectTask,
   onQuickAdd,
@@ -91,9 +95,14 @@ export function TaskListView({
   }, [subtasks]);
 
   const currentList = activeView.kind === 'list' ? listMap.get(activeView.id) || null : null;
-  const today = getTodayYMD();
-  const tomorrow = getTomorrowYMD();
-  const nextWeekEnd = addDaysYMD(today, 7);
+  const { today, tomorrow, nextWeekEnd } = useMemo(() => {
+    const t = getTodayYMD();
+    return {
+      today: t,
+      tomorrow: getTomorrowYMD(),
+      nextWeekEnd: addDaysYMD(t, 7),
+    };
+  }, [minuteTick]);
 
   // Filter tasks by search query OR active view
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -162,8 +171,8 @@ export function TaskListView({
     return days;
   }, [isTodayView, today, tasks, viewTasks, selectedTag, courses, timetableSettings]);
 
-  const sortTasks = (arr: TaskItem[]) => {
-    const copy = [...arr];
+  const activeTasks = useMemo(() => {
+    const copy = filteredTasks.filter((t) => !t.isCompleted);
     copy.sort((a, b) => {
       if (sortMode === 'due_date') {
         const ad = a.dueDate ? `${a.dueDate} ${a.dueTime || '23:59'}` : '9999-99-99 99:99';
@@ -178,17 +187,12 @@ export function TaskListView({
       return a.sortOrder - b.sortOrder;
     });
     return copy;
-  };
-
-  const activeTasks = useMemo(
-    () => sortTasks(filteredTasks.filter((t) => !t.isCompleted)),
-    [filteredTasks, sortMode],
-  );
+  }, [filteredTasks, sortMode]);
   const completedTasks = useMemo(
     () =>
-      [...filteredTasks.filter((t) => t.isCompleted)].sort((a, b) =>
-        (b.completedAt || b.updatedAt).localeCompare(a.completedAt || a.updatedAt),
-      ),
+      filteredTasks
+        .filter((t) => t.isCompleted)
+        .sort((a, b) => (b.completedAt || b.updatedAt).localeCompare(a.completedAt || a.updatedAt)),
     [filteredTasks],
   );
 
@@ -198,13 +202,14 @@ export function TaskListView({
       return [{ key: 'search', title: '', isOverdue: false, items: activeTasks }];
     }
 
+    const now = new Date();
     if (activeView.kind === 'smart' && activeView.id === 'today') {
       const overdueItems: TaskItem[] = [];
       const openWindowItems: TaskItem[] = [];
       const todayItems: TaskItem[] = [];
 
       for (const t of activeTasks) {
-        const win = getTaskWindowInfo(t);
+        const win = getTaskWindowInfo(t, now);
         if (win.isWindow) {
           if (win.phase === 'overdue') overdueItems.push(t);
           else if (win.phase === 'open' || win.phase === 'ending_soon') openWindowItems.push(t);
@@ -236,7 +241,7 @@ export function TaskListView({
       const laterItems: TaskItem[] = [];
 
       for (const t of activeTasks) {
-        const win = getTaskWindowInfo(t);
+        const win = getTaskWindowInfo(t, now);
         if (win.isWindow) {
           if (win.phase === 'overdue') {
             overdueItems.push(t);
@@ -271,7 +276,7 @@ export function TaskListView({
     }
 
     return [{ key: 'main', title: '', isOverdue: false, items: activeTasks }];
-  }, [activeTasks, activeView, normalizedQuery, today, tomorrow, nextWeekEnd]);
+  }, [activeTasks, activeView, normalizedQuery, today, tomorrow, nextWeekEnd, minuteTick]);
 
   const name = normalizedQuery ? '搜索结果' : currentList?.name ?? (
     activeView.id === 'today' ? '今天' :
@@ -283,38 +288,49 @@ export function TaskListView({
   const canDrag = sortMode === 'manual' && !normalizedQuery;
   const quickDefaultDate = isTodayView || (activeView.kind === 'smart' && activeView.id === 'scheduled') ? today : null;
 
+  const handleRowDragStart = useCallback((id: string) => setDraggedId(id), []);
+  const handleRowDragOver = useCallback(
+    (id: string, e: React.DragEvent) => {
+      if (!canDrag) return;
+      e.preventDefault();
+      setDragOverId(id);
+    },
+    [canDrag],
+  );
+  const handleRowDrop = useCallback(
+    (targetId: string) => {
+      if (draggedId && draggedId !== targetId) {
+        onReorderTasks(draggedId, targetId);
+      }
+      setDraggedId(null);
+      setDragOverId(null);
+    },
+    [draggedId, onReorderTasks],
+  );
+  const handleRowDragEnd = useCallback(() => {
+    setDraggedId(null);
+    setDragOverId(null);
+  }, []);
+
   const renderTaskRow = (task: TaskItem) => (
     <TaskRow
       key={task.id}
       task={task}
       list={listMap.get(task.listId)}
-      subtasks={subtasksByTask.get(task.id) || []}
+      subtasks={subtasksByTask.get(task.id) || EMPTY_SUBTASKS}
       showListBadge={showListBadge}
       contextDate={isTodayView ? today : undefined}
       searchQuery={normalizedQuery}
       selected={selectedTaskId === task.id}
       draggable={canDrag}
       isDragOver={dragOverId === task.id && draggedId !== task.id}
-      onSelect={() => onSelectTask(task.id)}
-      onToggleComplete={() => onToggleComplete(task.id)}
-      onToggleStar={() => onToggleStar(task.id)}
-      onDragStart={() => setDraggedId(task.id)}
-      onDragOver={(e) => {
-        if (!canDrag) return;
-        e.preventDefault();
-        setDragOverId(task.id);
-      }}
-      onDrop={() => {
-        if (draggedId && draggedId !== task.id) {
-          onReorderTasks(draggedId, task.id);
-        }
-        setDraggedId(null);
-        setDragOverId(null);
-      }}
-      onDragEnd={() => {
-        setDraggedId(null);
-        setDragOverId(null);
-      }}
+      onSelect={onSelectTask}
+      onToggleComplete={onToggleComplete}
+      onToggleStar={onToggleStar}
+      onDragStart={handleRowDragStart}
+      onDragOver={handleRowDragOver}
+      onDrop={handleRowDrop}
+      onDragEnd={handleRowDragEnd}
     />
   );
 

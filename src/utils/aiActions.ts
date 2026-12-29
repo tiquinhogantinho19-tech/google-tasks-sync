@@ -19,7 +19,7 @@ import {
   type WeekParity,
 } from '../types';
 import { formatDateYMD, getTodayYMD } from './date';
-import { generateId, nowIso } from './id';
+import { generateId } from './id';
 import {
   DEFAULT_PERIODS,
   computeSemesterStartFromWeek,
@@ -30,10 +30,12 @@ import {
   getSemesterWeekForDate,
   isCourseActiveInWeek,
   normalizeToMondayYMD,
+  summarizeCourseWeeks,
   timeToMinutes,
 } from './timetable';
 import { findExistingDuplicateCourse, getCourseWeeksSet } from './courseDedupe';
 import { normalizeTagsList } from './tags';
+export { computeRescheduleCourseMutation, type RescheduleMutationPlan } from './aiActionMutations';
 
 export interface FreeSlotSuggestion {
   startPeriod: number;
@@ -58,36 +60,6 @@ export interface RescheduleConflictReport {
 export interface TaskConflictReport {
   hasConflict: boolean;
   items: string[];
-}
-
-function summarizeWeeks(weekNums: number[]): {
-  startWeek: number;
-  endWeek: number;
-  weekType: WeekParity;
-  weeks?: number[];
-} {
-  const sorted = Array.from(new Set(weekNums.filter((w) => w >= 1 && w <= 30))).sort(
-    (a, b) => a - b,
-  );
-  if (sorted.length === 0) return { startWeek: 1, endWeek: 1, weekType: 'all', weeks: [] };
-  const startWeek = sorted[0];
-  const endWeek = sorted[sorted.length - 1];
-  const cont: number[] = [];
-  for (let w = startWeek; w <= endWeek; w++) cont.push(w);
-  if (cont.length === sorted.length) {
-    return { startWeek, endWeek, weekType: 'all' };
-  }
-  if (sorted.length >= 2) {
-    const allOdd = sorted.every((w) => w % 2 === 1);
-    if (allOdd && cont.filter((w) => w % 2 === 1).length === sorted.length) {
-      return { startWeek, endWeek, weekType: 'odd' };
-    }
-    const allEven = sorted.every((w) => w % 2 === 0);
-    if (allEven && cont.filter((w) => w % 2 === 0).length === sorted.length) {
-      return { startWeek, endWeek, weekType: 'even' };
-    }
-  }
-  return { startWeek, endWeek, weekType: 'all', weeks: sorted };
 }
 
 function getPeriodClockRange(
@@ -288,7 +260,7 @@ export function checkRescheduleConflicts(
 
     const overlapWeeks = origWeeks.filter((w) => isCourseActiveInWeek(c, w));
     if (overlapWeeks.length > 0) {
-      const summary = summarizeWeeks(overlapWeeks);
+      const summary = summarizeCourseWeeks(overlapWeeks);
       const wLabel =
         summary.weeks && summary.weeks.length > 0
           ? `第${summary.weeks.join(',')}周`
@@ -371,149 +343,6 @@ export function checkCreateTaskConflicts(
   }
 
   return { hasConflict: items.length > 0, items };
-}
-
-export interface RescheduleMutationPlan {
-  updatedCourse?: CourseItem;
-  deletedCourseId?: string;
-  addedCourse?: CourseItem;
-  summary: string;
-}
-
-/**
- * 纯函数计算单次调课/永久调课/单次停课的精确课表数据变更（绝不破坏原课程其他周次）
- */
-export function computeRescheduleCourseMutation(
-  action: AiRescheduleCourseAction,
-  courses: CourseItem[],
-  settings: TimetableSettings,
-): RescheduleMutationPlan | null {
-  const orig = courses.find((c) => c.id === action.courseId);
-  if (!orig) return null;
-  const now = nowIso();
-
-  if (action.mode === 'permanent') {
-    const targetDay = action.targetDayOfWeek || orig.dayOfWeek;
-    const targetSp = action.targetStartPeriod || orig.startPeriod;
-    const targetEp = Math.max(targetSp, action.targetEndPeriod || targetSp);
-    const updatedCourse: CourseItem = {
-      ...orig,
-      dayOfWeek: targetDay,
-      startPeriod: targetSp,
-      endPeriod: targetEp,
-      startTime: undefined,
-      endTime: undefined,
-      location: action.newLocation?.trim() ? action.newLocation.trim() : orig.location,
-      updatedAt: now,
-    };
-    return {
-      updatedCourse,
-      summary: `已将《${orig.name}》永久调至${WEEKDAY_NAMES_MON[targetDay - 1]}第${targetSp}-${targetEp}节`,
-    };
-  }
-
-  const sourceWeek =
-    action.sourceWeek ||
-    (action.sourceDate ? getSemesterWeekForDate(action.sourceDate, settings) : null);
-  const origWeeks = Array.from(getCourseWeeksSet(orig)).sort((a, b) => a - b);
-
-  if (action.mode === 'cancel_occurrence') {
-    if (!sourceWeek) return null;
-    const remaining = origWeeks.filter((w) => w !== sourceWeek);
-    if (remaining.length === 0) {
-      return {
-        deletedCourseId: orig.id,
-        summary: `已取消第 ${sourceWeek} 周的《${orig.name}》`,
-      };
-    }
-    const sum = summarizeWeeks(remaining);
-    return {
-      updatedCourse: {
-        ...orig,
-        startWeek: sum.startWeek,
-        endWeek: sum.endWeek,
-        weekType: sum.weekType,
-        weeks: sum.weeks,
-        updatedAt: now,
-      },
-      summary: `已取消第 ${sourceWeek} 周${WEEKDAY_NAMES_MON[orig.dayOfWeek - 1]}的《${orig.name}》（其他周次不受影响）`,
-    };
-  }
-
-  // single_occurrence: remove sourceWeek from orig, add single-week makeup session at target
-  const targetWeek =
-    action.targetWeek ||
-    (action.targetDate ? getSemesterWeekForDate(action.targetDate, settings) : sourceWeek || 1);
-  const targetDay = action.targetDayOfWeek || orig.dayOfWeek;
-  const targetSp = action.targetStartPeriod || orig.startPeriod;
-  const targetEp = Math.max(targetSp, action.targetEndPeriod || targetSp);
-  const targetLoc = action.newLocation?.trim() ? action.newLocation.trim() : orig.location;
-
-  const remaining = sourceWeek ? origWeeks.filter((w) => w !== sourceWeek) : [];
-  const rescheduleNote = [
-    orig.notes,
-    action.note?.trim() ||
-      `调课：原第${sourceWeek || '?'}周${WEEKDAY_NAMES_MON[orig.dayOfWeek - 1]}第${orig.startPeriod}-${orig.endPeriod}节调至此`,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-
-  // If the original course ONLY existed in sourceWeek, update it directly in-place
-  if (remaining.length === 0) {
-    const updatedCourse: CourseItem = {
-      ...orig,
-      dayOfWeek: targetDay,
-      startPeriod: targetSp,
-      endPeriod: targetEp,
-      startTime: undefined,
-      endTime: undefined,
-      startWeek: targetWeek,
-      endWeek: targetWeek,
-      weekType: 'all',
-      weeks: [targetWeek],
-      location: targetLoc,
-      notes: rescheduleNote,
-      updatedAt: now,
-    };
-    return {
-      updatedCourse,
-      summary: `已将《${orig.name}》调至第 ${targetWeek} 周${WEEKDAY_NAMES_MON[targetDay - 1]}第${targetSp}-${targetEp}节`,
-    };
-  }
-
-  const sum = summarizeWeeks(remaining);
-  const updatedCourse: CourseItem = {
-    ...orig,
-    startWeek: sum.startWeek,
-    endWeek: sum.endWeek,
-    weekType: sum.weekType,
-    weeks: sum.weeks,
-    updatedAt: now,
-  };
-
-  const addedCourse: CourseItem = {
-    id: generateId(),
-    name: orig.name,
-    teacher: orig.teacher,
-    location: targetLoc,
-    dayOfWeek: targetDay,
-    startPeriod: targetSp,
-    endPeriod: targetEp,
-    startWeek: targetWeek,
-    endWeek: targetWeek,
-    weekType: 'all',
-    weeks: [targetWeek],
-    color: orig.color,
-    notes: rescheduleNote,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  return {
-    updatedCourse,
-    addedCourse,
-    summary: `已将第 ${sourceWeek} 周的《${orig.name}》单次调至第 ${targetWeek} 周${WEEKDAY_NAMES_MON[targetDay - 1]}第${targetSp}-${targetEp}节`,
-  };
 }
 
 function normalizeLookupText(s: string): string {
