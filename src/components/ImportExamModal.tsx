@@ -458,15 +458,39 @@ export function ImportExamModal({
         }
       }
 
+      let structuredCandidates: ExamDraft[] | undefined;
+      if (excelSheets && isStructuredExamWorkbook(excelSheets)) {
+        const directStruct = parseStructuredExamWorkbook(excelSheets, settings, {
+          filterKeyword,
+          onlyMatchMyCourses,
+          myCourses: courses,
+        });
+        if (directStruct.exams.length > 0) {
+          structuredCandidates = directStruct.exams;
+        } else {
+          const allStruct = parseStructuredExamWorkbook(excelSheets, settings, {});
+          if (allStruct.exams.length > 0) {
+            structuredCandidates = allStruct.exams;
+          }
+        }
+      }
+
       setMessage({
         type: 'info',
-        text: `正在调用 ${aiConfig.model}${usedGlmOcr ? '（GLM-OCR 表格增强）' : ''} 高精度分析考试安排表...`,
+        text: `正在调用 ${aiConfig.model}${
+          structuredCandidates
+            ? '（结构化表格增强）'
+            : usedGlmOcr
+              ? '（GLM-OCR 表格增强）'
+              : ''
+        } 高精度分析考试安排表...`,
       });
 
       const { parseExamsWithAi } = await import('../services/aiService');
       const res = await parseExamsWithAi(aiConfig, {
         text: effectiveRawText || undefined,
         structuredText: effectiveStructuredText,
+        structuredCandidates,
         imageDataUrls: effectiveImageUrls.length > 0 ? effectiveImageUrls : undefined,
         filterKeyword,
         onlyMatchMyCourses,
@@ -478,11 +502,13 @@ export function ImportExamModal({
         setMessage({
           type: 'success',
           text: `AI 成功识别出 ${res.exams.length} 场考试并已换算为具体日期！${
-            usedGlmOcr
-              ? '（已由 GLM-OCR 精准还原表格）'
-              : res.wasPrefiltered
-                ? '（原文较长，已按关键词智能筛选关键行后分析）'
-                : ''
+            res.usedStructuredWorkbook
+              ? '（已保留表格精确时间与合并单元格）'
+              : usedGlmOcr
+                ? '（已由 GLM-OCR 精准还原表格）'
+                : res.wasPrefiltered
+                  ? '（原文较长，已按关键词智能筛选关键行后分析）'
+                  : ''
           }`,
         });
       } else {

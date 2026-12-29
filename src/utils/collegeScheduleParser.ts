@@ -1,6 +1,6 @@
-import { WEEKDAY_NAMES_MON, type WeekParity } from '../types';
-import type { ExcelSheetData, ExtractedDocument } from './documentExtractor';
-import { parseWeeksExpression } from './timetableParser';
+import { WEEKDAY_NAMES_MON, type WeekParity } from '../types/index.ts';
+import type { ExcelSheetData, ExtractedDocument } from './documentExtractor.ts';
+import { parseWeeksExpression } from './timetableParser.ts';
 
 export interface CollegeCourseEntry {
   id: string;
@@ -975,4 +975,4 @@ export function prefilterGenericScheduleText(rawText: string, queryText: string)
   return joined.length >= 80 ? joined.slice(0, 22000) : rawText.slice(0, 22000);
 }
 
-export { collegeEntriesToCourseItems } from './aiActionMutations';
+export { collegeEntriesToCourseItems } from './aiActionMutations.ts';

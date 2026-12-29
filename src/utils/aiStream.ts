@@ -26,6 +26,8 @@ export function parseOpenAiSseLine(rawLine: string): SseChunkDelta | null {
         delta?: {
           content?: string | Array<{ type?: string; text?: string }> | null;
           reasoning_content?: string | null;
+          reasoning?: string | null;
+          thinking?: string | null;
         };
       }>;
     };
@@ -40,7 +42,14 @@ export function parseOpenAiSseLine(rawLine: string): SseChunkDelta | null {
         .map((p) => (typeof p?.text === 'string' ? p.text : ''))
         .join('');
     }
-    const reasoning = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : '';
+    const reasoning =
+      typeof delta.reasoning_content === 'string'
+        ? delta.reasoning_content
+        : typeof delta.reasoning === 'string'
+          ? delta.reasoning
+          : typeof delta.thinking === 'string'
+            ? delta.thinking
+            : '';
     if (!content && !reasoning) return null;
     return { content, reasoning, done: false };
   } catch {
@@ -100,4 +109,30 @@ export function isAbortLikeError(err: unknown): boolean {
   if (err instanceof DOMException && err.name === 'AbortError') return true;
   if (err instanceof Error && (err.name === 'AbortError' || err.message === '已停止生成')) return true;
   return false;
+}
+
+export function isNetworkFetchError(err: unknown): boolean {
+  if (!err) return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /(?:failed to fetch|load failed|networkerror|network request failed|fetch failed|err_connection|err_network)/i.test(
+    msg,
+  );
+}
+
+export function formatAiRequestError(
+  err: unknown,
+  opts?: { hasImages?: boolean; model?: string; likelyTextOnly?: boolean },
+): string {
+  const raw = err instanceof Error ? err.message.trim() : String(err || '').trim();
+  if (isNetworkFetchError(err)) {
+    if (opts?.hasImages) {
+      const modelHint =
+        opts.likelyTextOnly && opts.model
+          ? `当前模型「${opts.model}」可能不支持识图，建议切到多模态模型或开启 GLM-OCR。`
+          : '也可能是中转站限制了图片体积或当前模型不支持识图。';
+      return `无法连接到 AI 接口（网络中断、中转不可达或需要代理）；${modelHint}可先点右上角 ⚙ →「测试连接」排查。`;
+    }
+    return '无法连接到 AI 接口（网络中断、中转站不可达，或需要开启/切换代理）。可点右上角 ⚙ →「测试连接」排查。';
+  }
+  return raw || '请检查网络与 API 配置';
 }

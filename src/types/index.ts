@@ -373,7 +373,7 @@ export interface AiChatMessage {
   content: string;
   images?: string[];
   createdAt: string;
-  source?: 'ai' | 'local';
+  source?: 'ai' | 'local' | 'error';
   actions?: AiAssistantAction[];
 }
 

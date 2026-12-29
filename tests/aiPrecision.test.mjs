@@ -25,13 +25,21 @@ import {
   extractHttpUrlFromQrText,
 } from '../src/utils/qrTimetable.ts';
 import {
+  formatAiRequestError,
   isInstantLocalScheduleQuery,
+  isNetworkFetchError,
   needsActionSchemaPrompt,
   parseOpenAiSseLine,
   stripStreamingActionTag,
 } from '../src/utils/aiStream.ts';
 import { parsePortalTimetable } from '../src/utils/timetableParser.ts';
 import { DEFAULT_PERIODS } from '../src/utils/timetable.ts';
+import {
+  normalizeExamClock,
+  parseExamsLocally,
+  prefilterLargeExamText,
+  resolveExamDateFields,
+} from '../src/utils/examParser.ts';
 
 test('稀疏周课表 Excel 完整展开合并单元格并保留同格换行与星期节次坐标，绝不串列', () => {
   const rawRows = [
@@ -67,7 +75,7 @@ test('稀疏周课表 Excel 完整展开合并单元格并保留同格换行与�
   assert.doesNotMatch(text, /【星期二】/);
 });
 
-test('非周课表通用表格输出无损 Markdown，空单元格显式占位且保留跨行信息', () => {
+test('非周课表通用表格输出无损 Markdown，空单元格显式占位并向下展开纵向合并值', () => {
   const rawRows = [
     ['课程名称', '考试周次', '考场', '备注'],
     ['数据结构', '第18周', '', '闭卷\n携带学生证'],
@@ -80,7 +88,7 @@ test('非周课表通用表格输出无损 Markdown，空单元格显式占位�
   assert.equal(isWeeklyCoordinate, false);
   assert.match(text, /\| 课程名称 \| 考试周次 \| 考场 \| 备注 \|/);
   assert.match(text, /数据结构 \(跨2行\) \| 第18周 \| - \| 闭卷 \/ 携带学生证 \|/);
-  assert.match(text, /\| ↑ \| 第19周 \| 教1-405 \| 上机 \|/);
+  assert.match(text, /\| 数据结构 \| 第19周 \| 教1-405 \| 上机 \|/);
 });
 
 test('高清切片策略：长竖图切带星期表头的上下片，超宽横图切带节次栏的左右片，小图不切片', () => {
@@ -326,6 +334,20 @@ test('AI 聊天流式 SSE 解析、动作标签实时隐藏与本地快捷查询
     parseOpenAiSseLine('data: {"choices":[{"delta":{"reasoning_content":"先算一下"}}]}'),
     { content: '', reasoning: '先算一下', done: false },
   );
+  assert.deepEqual(
+    parseOpenAiSseLine('data: {"choices":[{"delta":{"reasoning":"中转推理字段"}}]}'),
+    { content: '', reasoning: '中转推理字段', done: false },
+  );
+  assert.equal(isNetworkFetchError(new TypeError('Failed to fetch')), true);
+  assert.match(formatAiRequestError(new TypeError('Failed to fetch')), /无法连接到 AI 接口/);
+  assert.match(
+    formatAiRequestError(new TypeError('Failed to fetch'), {
+      hasImages: true,
+      model: 'deepseek-v4-pro',
+      likelyTextOnly: true,
+    }),
+    /可能不支持识图/,
+  );
   assert.deepEqual(parseOpenAiSseLine('data: [DONE]'), { content: '', reasoning: '', done: true });
   assert.equal(parseOpenAiSseLine(': keep-alive'), null);
 
@@ -345,4 +367,93 @@ test('AI 聊天流式 SSE 解析、动作标签实时隐藏与本地快捷查询
   assert.equal(needsActionSchemaPrompt('你好，帮我总结下这周'), false);
   assert.equal(needsActionSchemaPrompt('明天晚上8点提醒我交作业'), true);
   assert.equal(needsActionSchemaPrompt('确认改成周四', ['帮我把高数调课']), true);
+});
+
+test('大型考试表按班级预过滤与本地解析：纵向合并考试时间不丢失、支持班级区间与非标准日期时间归一化', () => {
+  const settings = {
+    semesterName: '2026-2027学年第一学期',
+    semesterStartDate: '2026-09-07',
+    totalWeeks: 20,
+    periods: DEFAULT_PERIODS,
+  };
+
+  // 1. 模拟多工作表考试总表（第18周考试时间跨行合并，2521804 位于合并块下方行，另有一行用区间 2521801-806）
+  const rawRows = [
+    ['软件学院2026-2027学年第一学期第18周考试安排表（福临校园）', '', '', '', '', ''],
+    ['考试时间', '课程名称', '专业', '班级', '考试形式', '考试地点'],
+    ['2027年1月6日\n星期三\n14:00-15:40', '高等数学', '软件工程', '2521801;2521802', '闭卷', '毓泰B101'],
+    ['', '地球科学概论', '软件工程', '2521803;2521804', '闭卷', '毓泰B106'],
+    ['', '大学物理', '软件工程', '2521801-806', '闭卷', '毓泰B201'],
+  ];
+  const merges = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 5 } },
+    { s: { r: 2, c: 0 }, e: { r: 4, c: 0 } },
+  ];
+  const matrix = buildCellMatrixFromExcel(rawRows, merges, '第18周');
+  const { text: mdTable } = formatStructuredTablesForAi([matrix]);
+
+  // 展开后的 Markdown 每一行都自带完整考试日期与时间
+  assert.match(mdTable, /2027年1月6日 \/ 星期三 \/ 14:00-15:40 \| 地球科学概论 \| 软件工程 \| 2521803;2521804 \| 闭卷 \| 毓泰B106/);
+
+  // 模拟超长多表文本强制触发 prefilterLargeExamText，同时测试旧式 | ↑ | 行也能继承上方时间
+  const legacyArrowTable = [
+    '### 工作表：第19周',
+    '| 考试时间 | 课程名称 | 专业 | 班级 | 考试形式 | 考试地点 |',
+    '| --- | --- | --- | --- | --- | --- |',
+    '| 2027年1月11日 星期一 08:20-10:00 (跨3行) | 离散数学 | 软件工程 | 2521801 | 闭卷 | 教1-101 |',
+    '| ↑ | 线性代数 | 软件工程 | 2521803;2521804 | 闭卷 | 教1-202 |',
+  ].join('\n');
+  const hugePadding = Array.from(
+    { length: 400 },
+    (_, i) => `| 2027年1月2日 09:00-11:00 | 占位课程${i} | 计科 | 2529901 | 闭卷 | 教9-${i} |`,
+  ).join('\n');
+  const combined = `${mdTable}\n\n${hugePadding}\n\n${legacyArrowTable}`;
+
+  const pre = prefilterLargeExamText(combined, '2521804', [], false, 4000);
+  assert.equal(pre.wasPrefiltered, true);
+  assert.match(pre.text, /### 工作表：第18周/);
+  assert.match(pre.text, /2027年1月6日 \/ 星期三 \/ 14:00-15:40 \| 地球科学概论/);
+  assert.match(pre.text, /2027年1月6日 \/ 星期三 \/ 14:00-15:40 \| 大学物理 \| 软件工程 \| 2521801-806/);
+  assert.match(pre.text, /### 工作表：第19周/);
+  assert.match(pre.text, /2027年1月11日 星期一 08:20-10:00 \| 线性代数 \| 软件工程 \| 2521803;2521804/);
+  assert.doesNotMatch(pre.text, /\| ↑ \|/);
+
+  // 2. 本地表格解析也能继承纵向合并的空考试时间并匹配班级区间
+  const tsvWithBlanks = [
+    '考试时间\t课程名称\t班级\t考试地点\t考试形式',
+    '2027年1月6日 星期三 14:00-15:40\t高等数学\t2521801;2521802\t毓泰B101\t闭卷',
+    '\t地球科学概论\t2521803;2521804\t毓泰B106\t闭卷',
+    '↑\t大学物理\t2521801-806\t毓泰B201\t闭卷',
+  ].join('\n');
+  const localRes = parseExamsLocally(tsvWithBlanks, settings, { filterKeyword: '2521804' });
+  assert.equal(localRes.exams.length, 2);
+  assert.equal(localRes.exams[0].courseName, '地球科学概论');
+  assert.equal(localRes.exams[0].examDate, '2027-01-06');
+  assert.equal(localRes.exams[0].startTime, '14:00');
+  assert.equal(localRes.exams[0].endTime, '15:40');
+  assert.equal(localRes.exams[1].courseName, '大学物理');
+  assert.equal(localRes.exams[1].examDate, '2027-01-06');
+
+  // 3. 非标准日期与单小时时钟（如 2027-1-6、8:20:00）准确归一化，不丢失日期也不截成 "8:20:"
+  assert.equal(normalizeExamClock('8:20:00'), '08:20');
+  assert.equal(normalizeExamClock('14：00'), '14:00');
+  const norm = resolveExamDateFields(
+    {
+      courseName: '高等数学',
+      weekNumber: null,
+      dayOfWeek: null,
+      examDate: '2027-1-11',
+      startTime: '8:20:00',
+      endTime: '10:00:00',
+      location: '毓泰B106',
+      targetClass: '2521804',
+      notes: '闭卷',
+    },
+    settings,
+  );
+  assert.equal(norm.examDate, '2027-01-11');
+  assert.equal(norm.weekNumber, 19);
+  assert.equal(norm.dayOfWeek, 1);
+  assert.equal(norm.startTime, '08:20');
+  assert.equal(norm.endTime, '10:00');
 });

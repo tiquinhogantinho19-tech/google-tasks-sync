@@ -44,6 +44,7 @@ import {
   askAiAssistantWithAttachments,
   buildChatFileAttachment,
   fetchAvailableAiModels,
+  formatAiRequestError,
   hasAiApiKey,
   isAbortLikeError,
   testAiConnection,
@@ -51,6 +52,7 @@ import {
 } from '../services/aiService';
 import {
   DEFAULT_GLM_OCR_ENDPOINT,
+  isLikelyTextOnlyModel,
   resolveGlmOcrCredentials,
 } from '../services/aiConfigStore';
 import { formatCloudAccountDisplay } from '../utils/supabaseConfig';
@@ -396,14 +398,19 @@ export function AiAssistantDrawer({
       ]);
     } catch (err) {
       if (requestSeqRef.current !== mySeq || isAbortLikeError(err)) return;
+      const friendly = formatAiRequestError(err, {
+        hasImages: imagePreviews.length > 0,
+        model: aiConfig.model,
+        likelyTextOnly: isLikelyTextOnlyModel(aiConfig.model),
+      });
       setMessages((prev) => [
         ...prev,
         {
           id: generateId(),
           role: 'assistant',
-          content: `请求失败：${err instanceof Error ? err.message : '请检查网络与 API 配置'}`,
+          content: `请求失败：${friendly}`,
           createdAt: nowIso(),
-          source: 'local',
+          source: 'error',
         },
       ]);
     } finally {
@@ -494,7 +501,7 @@ export function AiAssistantDrawer({
     } catch (err) {
       setConfigFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : '连接失败，请核对 URL / Model / Key',
+        text: formatAiRequestError(err),
       });
     } finally {
       setTesting(false);
@@ -1813,7 +1820,11 @@ export function AiAssistantDrawer({
 
                     {m.role === 'assistant' && m.source && (
                       <div className="ai-bubble-foot">
-                        {m.source === 'ai' ? `AI · ${aiConfig.model}` : '本地即时读取课表与任务'}
+                        {m.source === 'ai'
+                          ? `AI · ${aiConfig.model}`
+                          : m.source === 'error'
+                            ? '请求未完成'
+                            : '本地即时读取课表与任务'}
                       </div>
                     )}
                   </div>

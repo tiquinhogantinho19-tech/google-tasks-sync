@@ -544,3 +544,52 @@ export async function prepareVisionImagesForAi(
 
   return { images: out, tileCount, isScrollChunked };
 }
+
+/**
+ * 在遇到体积超大的截图或中转网关限制（413 / Failed to fetch）时，按安全分辨率与高画质 JPEG
+ * 将单张图片压缩到网关可稳定接收的体积内（默认 <= 2.2 MB、最长边 <= 2200px），避免断连。
+ */
+export async function compactImageDataUrlForRelay(
+  dataUrl: string,
+  options: { maxDimension?: number; maxBytes?: number } = {},
+): Promise<string> {
+  const maxDim = options.maxDimension ?? 2200;
+  const maxBytes = options.maxBytes ?? Math.round(2.2 * 1024 * 1024);
+  if (!dataUrl || typeof document === 'undefined') return dataUrl;
+  if (estimateDataUrlBytes(dataUrl) <= maxBytes) {
+    try {
+      const dim = await measureImageDataUrl(dataUrl);
+      if (dim.width > 0 && dim.height > 0 && Math.max(dim.width, dim.height) <= maxDim) {
+        return dataUrl;
+      }
+    } catch {
+      return dataUrl;
+    }
+  }
+  try {
+    const img = await loadImageElement(dataUrl);
+    const natW = img.naturalWidth || img.width;
+    const natH = img.naturalHeight || img.height;
+    if (natW <= 0 || natH <= 0) return dataUrl;
+    const scale = Math.min(1, maxDim / Math.max(natW, natH));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(natW * scale));
+    canvas.height = Math.max(1, Math.round(natH * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrl;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    for (const q of [0.9, 0.82, 0.74]) {
+      const jpg = canvas.toDataURL('image/jpeg', q);
+      if (jpg.startsWith('data:image/jpeg;base64,') && estimateDataUrlBytes(jpg) <= maxBytes) {
+        return jpg;
+      }
+    }
+    const fallback = canvas.toDataURL('image/jpeg', 0.7);
+    return fallback.startsWith('data:image/jpeg;base64,') ? fallback : dataUrl;
+  } catch {
+    return dataUrl;
+  }
+}

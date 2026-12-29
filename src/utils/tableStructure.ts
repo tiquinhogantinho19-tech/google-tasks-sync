@@ -554,20 +554,38 @@ export function formatSheetAsLosslessMarkdown(sheet: StructuredTableSheet): stri
   const lines: string[] = [];
   if (sheet.name) lines.push(`### 工作表：${sheet.name}`);
 
+  // Propagate vertically merged cell text down to every covered row so each row stays
+  // 100% self-contained even after line-level keyword filtering (e.g. exam dates/times).
+  const activeVerticalText = Array.from({ length: width }, () => '');
+  const activeVerticalUntil = Array.from({ length: width }, () => -1);
+
   nonEmptyRows.forEach((row, idx) => {
     const cells: string[] = [];
     for (let c = 0; c < width; c++) {
       const node = row[c];
-      if (!node || node.covered) {
-        cells.push('↑');
-      } else if (!node.text) {
-        cells.push('-');
+      const origRow = node?.row ?? idx;
+      if (node && !node.covered) {
+        const cleaned = node.text ? node.text.replace(/\|/g, '｜').replace(/\n/g, ' / ') : '';
+        if (node.rowSpan > 1 && cleaned) {
+          activeVerticalText[c] = cleaned;
+          activeVerticalUntil[c] = origRow + node.rowSpan - 1;
+        } else if (origRow > activeVerticalUntil[c]) {
+          activeVerticalText[c] = '';
+          activeVerticalUntil[c] = -1;
+        }
+        if (!cleaned) {
+          cells.push('-');
+        } else {
+          const spanHint =
+            node.rowSpan > 1 || node.colSpan > 1
+              ? ` (跨${node.rowSpan}行${node.colSpan > 1 ? `×${node.colSpan}列` : ''})`
+              : '';
+          cells.push(cleaned + spanHint);
+        }
+      } else if (node?.covered && origRow <= activeVerticalUntil[c] && activeVerticalText[c]) {
+        cells.push(activeVerticalText[c]);
       } else {
-        const spanHint =
-          node.rowSpan > 1 || node.colSpan > 1
-            ? ` (跨${node.rowSpan}行${node.colSpan > 1 ? `×${node.colSpan}列` : ''})`
-            : '';
-        cells.push(node.text.replace(/\|/g, '｜').replace(/\n/g, ' / ') + spanHint);
+        cells.push('-');
       }
     }
     lines.push(`| ${cells.join(' | ')} |`);

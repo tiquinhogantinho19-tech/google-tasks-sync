@@ -1,9 +1,9 @@
-import type { CourseItem, TimetableSettings } from '../types';
-import type { ExcelSheetData } from './documentExtractor';
-import { formatDateYMD, parseDateYMD } from './date';
-import { getDatesForWeek, getDayOfWeekMon1, getSemesterWeekForDate } from './timetable';
-import { extractClockRange } from './timetableParser';
-import { extractSearchTokens, matchClassToken } from './collegeScheduleParser';
+import type { CourseItem, TimetableSettings } from '../types/index.ts';
+import type { ExcelSheetData } from './documentExtractor.ts';
+import { formatDateYMD, parseDateYMD } from './date.ts';
+import { getDatesForWeek, getDayOfWeekMon1, getSemesterWeekForDate } from './timetable.ts';
+import { extractClockRange } from './timetableParser.ts';
+import { extractSearchTokens, matchClassToken } from './collegeScheduleParser.ts';
 
 export interface ExamDraft {
   id: string;
@@ -49,6 +49,19 @@ function makeDraftId(idx: number): string {
 }
 
 /**
+ * 规范化单个时钟时刻（如 "8:20"、"8:20:00"、"14：00" -> "08:20" / "14:00"），防止 slice(0,5) 截出 "8:20:"
+ */
+export function normalizeExamClock(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const m = raw.trim().match(/^(\d{1,2})\s*[:：;；]\s*(\d{2})/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+/**
  * 双向日期/周次补全：
  * - 有「第N周 + 星期X」但没日期 -> 按学期第1周周一精确换算出真实 YYYY-MM-DD；
  * - 有真实日期但没「第N周 / 星期X」 -> 自动反算出第几周与星期几！
@@ -66,10 +79,13 @@ export function resolveExamDateFields(
     typeof draft.dayOfWeek === 'number' && draft.dayOfWeek >= 1 && draft.dayOfWeek <= 7
       ? Math.round(draft.dayOfWeek)
       : null;
+  const rawExamDate = draft.examDate?.trim() || '';
   let examDate =
-    draft.examDate && /^\d{4}-\d{2}-\d{2}$/.test(draft.examDate.trim())
-      ? draft.examDate.trim()
-      : null;
+    /^\d{4}-\d{2}-\d{2}$/.test(rawExamDate)
+      ? rawExamDate
+      : rawExamDate
+        ? parseExplicitDate(rawExamDate, settings)
+        : null;
 
   if (!examDate && weekNumber && dayOfWeek) {
     const weekDates = getDatesForWeek(weekNumber, settings);
@@ -86,10 +102,13 @@ export function resolveExamDateFields(
     }
   }
 
+  const rawStartDate = draft.startDate?.trim() || '';
   const startDate =
-    draft.startDate && /^\d{4}-\d{2}-\d{2}$/.test(draft.startDate.trim())
-      ? draft.startDate.trim()
-      : null;
+    /^\d{4}-\d{2}-\d{2}$/.test(rawStartDate)
+      ? rawStartDate
+      : rawStartDate
+        ? parseExplicitDate(rawStartDate, settings)
+        : null;
 
   return {
     id: draft.id || makeDraftId(idx),
@@ -98,8 +117,8 @@ export function resolveExamDateFields(
     dayOfWeek,
     startDate,
     examDate,
-    startTime: draft.startTime || null,
-    endTime: draft.endTime || null,
+    startTime: normalizeExamClock(draft.startTime),
+    endTime: normalizeExamClock(draft.endTime),
     location: (draft.location || '').trim(),
     targetClass: (draft.targetClass || '').trim(),
     notes: (draft.notes || '').trim(),
@@ -569,9 +588,42 @@ export function parseStructuredExamWorkbook(
   };
 }
 
+function isTableHeaderLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (/^\|[\s:|-]+\|$/.test(trimmed)) return false;
+  const headerWordHits = [
+    /课程名称|科目|考试名称/,
+    /考试时间|考试日期|周次/,
+    /考场|考试地点|教室/,
+    /班级|教学班|专业|学院/,
+    /任课|教师|考试形式|考试方式|序号/,
+  ].filter((re) => re.test(trimmed)).length;
+  return headerWordHits >= 2 && trimmed.length < 220;
+}
+
+function detectTimeColIndexFromLine(line: string): number {
+  const trimmed = line.trim();
+  const cols = trimmed.startsWith('|')
+    ? trimmed
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .map((c) => c.trim())
+    : trimmed.split('\t').map((c) => c.trim());
+  const idx = cols.findIndex((c) => /考试时间|考试日期|日期|时间/.test(c));
+  return idx >= 0 ? idx : 0;
+}
+
+function hasTemporalHint(cell: string): boolean {
+  return /(?:\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}|\d{1,2}月\d{1,2}日?|第\s*\d{1,2}\s*周|(?:星期|周)[一二三四五六日天]|\d{1,2}[:：]\d{2}|上午|下午|晚上)/.test(
+    cell,
+  );
+}
+
 /**
- * 针对超大整个学院 Excel/PDF 文本，在送给 AI 之前做智能行级预过滤（保留表头 + 命中关键词/课程的行），
- * 防止几百行表格超出模型上下文截断掉用户自己的班级考试！
+ * 针对超大整个学院 Excel/PDF 文本，在送给 AI 之前做智能行级预过滤（保留工作表标题 + 表头 + 命中关键词/班级区间的行），
+ * 同时对 Markdown/TSV 中纵向合并留下的「↑」或空时间列自动继承上方有效考试时间，防止过滤后丢掉考试日期与时间！
  */
 export function prefilterLargeExamText(
   rawText: string,
@@ -584,30 +636,134 @@ export function prefilterLargeExamText(
     return { text: rawText, wasPrefiltered: false };
   }
 
-  const keywords = filterKeyword
+  const extracted = extractSearchTokens(filterKeyword || '');
+  const classCodes = extracted.classCodes;
+  const rawKeywords = filterKeyword
     .split(/[\s,，、;；/]+/)
     .map((k) => k.trim().toLowerCase())
-    .filter((k) => k.length >= 2);
+    .filter((k) => k.length >= 2 && !classCodes.includes(k));
+  const nonClassKeywords = Array.from(
+    new Set([...extracted.tokens.filter((t) => !classCodes.includes(t)), ...rawKeywords]),
+  );
   const courseKeywords = onlyMatchMyCourses
     ? myCourses.map((c) => c.name.trim().toLowerCase()).filter((k) => k.length >= 2)
     : [];
 
-  const allKeys = [...keywords, ...courseKeywords];
-  if (allKeys.length === 0) {
+  if (classCodes.length === 0 && nonClassKeywords.length === 0 && courseKeywords.length === 0) {
     return { text: rawText.slice(0, maxChars), wasPrefiltered: true };
   }
 
   const lines = rawText.split(/\r?\n/);
   const kept: string[] = [];
+  let pendingSheetHeading: string | null = null;
+  let pendingSectionBanner: string | null = null;
+  let pendingTableHeader: string[] = [];
+  let activeTimeCol = 0;
+  let lastTimeValue = '';
+
+  const flushContext = () => {
+    if (pendingSheetHeading) {
+      kept.push(pendingSheetHeading);
+      pendingSheetHeading = null;
+    }
+    if (pendingSectionBanner) {
+      kept.push(pendingSectionBanner);
+      pendingSectionBanner = null;
+    }
+    if (pendingTableHeader.length > 0) {
+      kept.push(...pendingTableHeader);
+      pendingTableHeader = [];
+    }
+  };
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const lower = line.toLowerCase();
-    const isHeader =
-      i < 4 ||
-      /^===/.test(line) ||
-      (/课程|考试|考场|地点|时间|周次|班级/.test(line) && line.length < 180);
-    if (isHeader || allKeys.some((k) => lower.includes(k))) {
-      kept.push(line);
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    // 1. Sheet / page headings (=== 工作表: 第18周 === or ### 工作表：第18周)
+    if (/^(?:===|#{1,4}\s)/.test(trimmed)) {
+      pendingSheetHeading = line;
+      pendingSectionBanner = null;
+      pendingTableHeader = [];
+      activeTimeCol = 0;
+      lastTimeValue = '';
+      continue;
+    }
+
+    // 2. Markdown divider row right after header
+    if (/^\|[\s:|-]+\|$/.test(trimmed)) {
+      if (pendingTableHeader.length === 1) {
+        pendingTableHeader.push(line);
+      }
+      continue;
+    }
+
+    // 3. Section banner row (e.g. "| 软件学院...第18周考试安排表（福临校园） | - | - |")
+    if (/考试安排表?|考试日程/.test(trimmed) && !isTableHeaderLine(trimmed) && trimmed.length < 220) {
+      pendingSectionBanner = line;
+      lastTimeValue = '';
+      continue;
+    }
+
+    // 4. Table header row
+    if (isTableHeaderLine(trimmed)) {
+      pendingTableHeader = [line];
+      activeTimeCol = detectTimeColIndexFromLine(trimmed);
+      lastTimeValue = '';
+      continue;
+    }
+
+    // 5. Track vertical merged time cell & backfill ↑ / empty time column before matching
+    let effectiveLine = line;
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      const cells = trimmed
+        .slice(1, -1)
+        .split('|')
+        .map((c) => c.trim());
+      if (cells.length > activeTimeCol) {
+        const rawTimeCell = cells[activeTimeCol];
+        if (rawTimeCell === '↑' || rawTimeCell === '-' || rawTimeCell === '') {
+          if (lastTimeValue) {
+            cells[activeTimeCol] = lastTimeValue;
+            effectiveLine = `| ${cells.join(' | ')} |`;
+          }
+        } else if (hasTemporalHint(rawTimeCell)) {
+          lastTimeValue = rawTimeCell.replace(/\s*\(跨\d+行(?:×\d+列)?\)\s*$/, '').trim();
+        }
+      }
+    } else if (line.includes('\t')) {
+      const cells = line.split('\t');
+      if (cells.length > activeTimeCol) {
+        const rawTimeCell = (cells[activeTimeCol] || '').trim();
+        if (!rawTimeCell || rawTimeCell === '↑') {
+          if (lastTimeValue) {
+            cells[activeTimeCol] = lastTimeValue;
+            effectiveLine = cells.join('\t');
+          }
+        } else if (hasTemporalHint(rawTimeCell)) {
+          lastTimeValue = rawTimeCell;
+        }
+      }
+    }
+
+    // 6. Match against class codes (range-aware), non-class keywords, or user's courses
+    const lower = effectiveLine.toLowerCase();
+    const classMatched =
+      classCodes.length > 0 && classCodes.every((code) => matchExamClassCell(effectiveLine, code));
+    const keywordMatched =
+      classCodes.length === 0 &&
+      nonClassKeywords.length > 0 &&
+      nonClassKeywords.some((k) => lower.includes(k));
+    const courseMatched =
+      courseKeywords.length > 0 &&
+      (classCodes.length === 0 && nonClassKeywords.length === 0
+        ? courseKeywords.some((k) => lower.includes(k))
+        : false);
+
+    if (classMatched || keywordMatched || courseMatched) {
+      flushContext();
+      kept.push(effectiveLine);
     }
   }
 
@@ -632,8 +788,8 @@ export function parseExamsLocally(
 ): ExamParseResult {
   const lines = rawText
     .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 1 && !/^===/.test(l));
+    .map((l) => (l.includes('\t') ? l.replace(/\r$/, '') : l.trim()))
+    .filter((l) => l.trim().length > 1 && !/^===/.test(l.trim()));
 
   if (lines.length === 0) {
     return { exams: [], warnings: ['输入内容为空'] };
@@ -688,25 +844,56 @@ export function parseExamsLocally(
     const colNote = findCol(/形式|方式|备注|闭卷|开卷|监考|座/, -1);
 
     const dataRows = headerIdx >= 0 ? lines.slice(headerIdx + 1) : lines;
+    let lastTimeText = '';
+    let lastDateText = '';
+    let lastWeekText = '';
     dataRows.forEach((line, idx) => {
       const cols = line.split(delimiter).map((c) => c.trim().replace(/^["']|["']$/g, ''));
       if (cols.length < 2) return;
       const fullLine = cols.join(' ');
-      if (/^课程名称|^序号.*课程/.test(fullLine)) return;
+      if (/^课程名称|^序号.*课程|考试安排表/.test(fullLine)) {
+        lastTimeText = '';
+        lastDateText = '';
+        lastWeekText = '';
+        return;
+      }
 
       const courseName = (colCourse >= 0 ? cols[colCourse] : cols[0]) || '';
-      if (!courseName || courseName.length < 2 || /^(序号|学院|班级|注[:：])/.test(courseName)) return;
+      if (!courseName || courseName.length < 2 || /^(序号|学院|班级|注[:：]|考务人员)/.test(courseName)) return;
+
+      const rawTimeCell = colTime >= 0 ? (cols[colTime] || '').trim() : '';
+      const rawDateCell = colDate >= 0 ? (cols[colDate] || '').trim() : '';
+      const rawWeekCell = colWeek >= 0 ? (cols[colWeek] || '').trim() : '';
+
+      const effectiveTimeCell =
+        rawTimeCell && rawTimeCell !== '↑' && rawTimeCell !== '-' ? rawTimeCell : lastTimeText;
+      if (rawTimeCell && rawTimeCell !== '↑' && rawTimeCell !== '-') lastTimeText = rawTimeCell;
+
+      const effectiveDateCell =
+        rawDateCell && rawDateCell !== '↑' && rawDateCell !== '-' ? rawDateCell : lastDateText;
+      if (rawDateCell && rawDateCell !== '↑' && rawDateCell !== '-') lastDateText = rawDateCell;
+
+      const effectiveWeekCell =
+        rawWeekCell && rawWeekCell !== '↑' && rawWeekCell !== '-' ? rawWeekCell : lastWeekText;
+      if (rawWeekCell && rawWeekCell !== '↑' && rawWeekCell !== '-') lastWeekText = rawWeekCell;
+
+      const temporalCombined = [effectiveDateCell, effectiveTimeCell, effectiveWeekCell, fullLine]
+        .filter(Boolean)
+        .join(' ');
 
       const weekNum =
-        (colWeek >= 0 ? parseWeekNumber(cols[colWeek] || '') : null) ?? parseWeekNumber(fullLine);
+        (effectiveWeekCell ? parseWeekNumber(effectiveWeekCell) : null) ??
+        parseWeekNumber(temporalCombined);
       const dayOfWeek =
-        (colDay >= 0 ? parseDayOfWeek(cols[colDay] || '') : null) ?? parseDayOfWeek(fullLine);
+        (colDay >= 0 ? parseDayOfWeek(cols[colDay] || '') : null) ??
+        parseDayOfWeek(temporalCombined);
       const explicitDate =
-        (colDate >= 0 ? parseExplicitDate(cols[colDate] || '', settings) : null) ??
+        (effectiveDateCell ? parseExplicitDate(effectiveDateCell, settings) : null) ??
+        (effectiveTimeCell ? parseExplicitDate(effectiveTimeCell, settings) : null) ??
         parseExplicitDate(fullLine, settings);
       const clock =
-        (colTime >= 0 ? extractClockRange(cols[colTime] || '') : null) ??
-        extractClockRange(fullLine);
+        (effectiveTimeCell ? parseExamClockRangeTolerant(effectiveTimeCell) : null) ??
+        parseExamClockRangeTolerant(fullLine);
 
       let location = colLoc >= 0 ? cols[colLoc] || '' : '';
       if (!location) {
@@ -809,7 +996,7 @@ export function parseExamsLocally(
   if (filterKeywords.length > 0) {
     filtered = filtered.filter((e) => {
       const hay = `${e.courseName} ${e.targetClass} ${e.location} ${e.notes}`.toLowerCase();
-      return filterKeywords.some((k) => hay.includes(k));
+      return filterKeywords.some((k) => hay.includes(k) || matchExamClassCell(e.targetClass, k));
     });
   }
   if (options?.onlyMatchMyCourses && myCourseNames.length > 0) {
@@ -840,7 +1027,7 @@ export function parseExamsLocally(
   };
 }
 
-export { examsToTaskInputs } from './aiActionMutations';
+export { examsToTaskInputs } from './aiActionMutations.ts';
 
 export const SAMPLE_SOFTWARE_COLLEGE_EXAMS = `学院,专业班级,课程名称,考试周次,星期,考试时间,考场,考试形式
 软件学院,软件工程 2521804,数据结构与算法,第18周,周二,09:00-11:00,教3-204,闭卷

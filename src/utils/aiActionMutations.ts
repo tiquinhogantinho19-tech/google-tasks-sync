@@ -4,15 +4,15 @@ import {
   type CourseItem,
   type TimetableSettings,
   type WeekParity,
-} from '../types';
-import { addDaysYMD } from './date';
-import { generateId, nowIso } from './id';
+} from '../types/index.ts';
+import { addDaysYMD } from './date.ts';
+import { generateId, nowIso } from './id.ts';
 import {
   getCourseActiveWeeks,
   getSemesterWeekForDate,
   pickCourseColor,
   summarizeCourseWeeks,
-} from './timetable';
+} from './timetable.ts';
 
 export interface RescheduleMutationPlan {
   updatedCourse?: CourseItem;

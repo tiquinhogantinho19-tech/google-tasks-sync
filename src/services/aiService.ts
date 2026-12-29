@@ -61,8 +61,10 @@ import {
   normalizeAiActions,
 } from '../utils/aiActions';
 import {
+  formatAiRequestError,
   isAbortLikeError,
   isInstantLocalScheduleQuery,
+  isNetworkFetchError,
   needsActionSchemaPrompt,
   parseOpenAiSseLine,
   stripStreamingActionTag,
@@ -70,7 +72,9 @@ import {
 import type { ExtractedDocument } from '../utils/documentExtractor';
 import { readFileAsDataUrl } from '../utils/documentExtractor';
 import {
+  compactImageDataUrlForRelay,
   detectImageQualityWarning,
+  estimateDataUrlBytes,
   formatImageByteSize,
   isUltraTallImage,
   prepareVisionImagesForAi,
@@ -106,7 +110,7 @@ export {
   type AiProviderPreset,
 };
 
-export { isAbortLikeError };
+export { formatAiRequestError, isAbortLikeError };
 
 export interface AiChatRequestOptions {
   signal?: AbortSignal;
@@ -615,6 +619,7 @@ async function callOpenAiCompatible(
     const errText = await resp.text().catch(() => '');
     if (resp.status === 401) throw new Error('API Key 无效或已过期（HTTP 401）');
     if (resp.status === 404) throw new Error('接口地址或模型名称不正确（HTTP 404）');
+    if (resp.status === 413) throw new Error('上传内容过大（HTTP 413），中转站拒绝接收');
     if (resp.status === 429) throw new Error('请求过于频繁或额度不足（HTTP 429）');
     if (resp.status === 400 && /image|vision|multimodal|content/i.test(errText)) {
       throw new Error(
@@ -688,6 +693,7 @@ async function callOpenAiCompatibleStream(
     }, timeoutMs);
   };
 
+  let emittedAny = false;
   try {
     const resp = await fetch(endpoint, {
       method: 'POST',
@@ -706,8 +712,12 @@ async function callOpenAiCompatibleStream(
 
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
-      // Some legacy relays reject stream:true with HTTP 400 -> fall back cleanly
-      if (resp.status === 400 && /stream/i.test(errText)) {
+      // Some legacy relays reject stream:true with HTTP 400/405/501 -> fall back cleanly
+      if (
+        (resp.status === 400 && /stream/i.test(errText)) ||
+        resp.status === 405 ||
+        resp.status === 501
+      ) {
         window.clearTimeout(timer);
         externalSignal?.removeEventListener('abort', onExternalAbort);
         return callOpenAiCompatible(config, messages, temperature, undefined, timeoutMs, externalSignal);
@@ -720,8 +730,28 @@ async function callOpenAiCompatibleStream(
 
     const contentType = (resp.headers.get('content-type') || '').toLowerCase();
     if (!contentType.includes('text/event-stream') || !resp.body) {
-      // Gateway returned a normal JSON payload instead of SSE
-      const json = (await resp.json()) as {
+      // Gateway returned either normal JSON or SSE with a non-standard Content-Type (e.g. text/plain)
+      const bodyText = await resp.text();
+      if (/^\s*data:/m.test(bodyText)) {
+        let sseContent = '';
+        let sseReasoning = '';
+        for (const line of bodyText.split(/\r?\n/)) {
+          const parsed = parseOpenAiSseLine(line);
+          if (!parsed) continue;
+          if (parsed.done) break;
+          if (parsed.reasoning) sseReasoning += parsed.reasoning;
+          if (parsed.content) sseContent += parsed.content;
+        }
+        const trimmedSse = sseContent.trim();
+        if (trimmedSse) {
+          options?.onStreamToken?.(stripStreamingActionTag(trimmedSse));
+          return trimmedSse;
+        }
+        if (sseReasoning.trim() && sseReasoning.includes('{') && sseReasoning.includes('}')) {
+          return sseReasoning.trim();
+        }
+      }
+      const json = JSON.parse(bodyText) as {
         choices?: Array<{
           message?: { content?: string | Array<{ type?: string; text?: string }> | null };
         }>;
@@ -758,6 +788,7 @@ async function callOpenAiCompatibleStream(
           if (!parsed) continue;
           if (parsed.done) break;
           if (parsed.reasoning) {
+            emittedAny = true;
             reasoning += parsed.reasoning;
             if (!notifiedReasoning && !content) {
               notifiedReasoning = true;
@@ -765,6 +796,7 @@ async function callOpenAiCompatibleStream(
             }
           }
           if (parsed.content) {
+            emittedAny = true;
             content += parsed.content;
             const visible = stripStreamingActionTag(content);
             if (visible !== lastEmitted) {
@@ -777,6 +809,7 @@ async function callOpenAiCompatibleStream(
       if (buffer.trim()) {
         const tail = parseOpenAiSseLine(buffer);
         if (tail?.content) {
+          emittedAny = true;
           content += tail.content;
           const visible = stripStreamingActionTag(content);
           if (visible !== lastEmitted) {
@@ -800,6 +833,21 @@ async function callOpenAiCompatibleStream(
     }
     if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
       throw new Error(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查网络或切换更快的模型`);
+    }
+    // Some relays drop SSE streams over HTTP/2 or CORS before any token is sent -> fall back once to standard POST
+    if (!emittedAny && isNetworkFetchError(err)) {
+      window.clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      const fallbackText = await callOpenAiCompatible(
+        config,
+        messages,
+        temperature,
+        undefined,
+        timeoutMs,
+        externalSignal,
+      );
+      options?.onStreamToken?.(stripStreamingActionTag(fallbackText));
+      return fallbackText;
     }
     throw err;
   } finally {
@@ -1715,6 +1763,7 @@ export async function parseExamsWithAi(
   input: {
     text?: string;
     structuredText?: string;
+    structuredCandidates?: ExamDraft[];
     imageDataUrl?: string;
     imageDataUrls?: string[];
     filterKeyword?: string;
@@ -1722,9 +1771,99 @@ export async function parseExamsWithAi(
     myCourses: CourseItem[];
     settings: TimetableSettings;
   },
-): Promise<{ exams: ExamDraft[]; wasPrefiltered: boolean }> {
+): Promise<{ exams: ExamDraft[]; wasPrefiltered: boolean; usedStructuredWorkbook?: boolean }> {
   if (!hasAiApiKey(config)) {
     throw new Error('请先在「AI 助手 → 模型与 API 密钥」中填入你的 API 密钥');
+  }
+
+  const myCourseSummary =
+    input.myCourses.length > 0
+      ? Array.from(new Set(input.myCourses.map((c) => c.name))).join('、')
+      : '暂无已导入课表';
+
+  // Fast-track structured multi-sheet exam workbooks: every candidate already has exact
+  // unmerged dates, weekdays, times, venues, and public-course sheet entries, so AI only
+  // performs semantic filtering & rescheduled-exam selection without ever losing exam times.
+  if (input.structuredCandidates && input.structuredCandidates.length > 0) {
+    const candidates = input.structuredCandidates.slice(0, 180);
+    const candidateLines = candidates
+      .map((e, idx) => {
+        const wd = e.dayOfWeek ? WEEKDAY_NAMES_MON[e.dayOfWeek - 1] : '';
+        return `[#${idx}] 《${e.courseName}》 | 日期:${e.examDate || '未知'}(第${e.weekNumber || '?'}周 ${wd}) | 时间:${e.startTime || '待定'}${e.endTime ? '-' + e.endTime : ''} | 考场:${e.location || '待定'} | 班级:${e.targetClass} | 来源:${e.sourceSheet || '未知'} | 备注:${e.notes}`;
+      })
+      .join('\n');
+
+    const rules: string[] = [];
+    if (input.filterKeyword?.trim()) {
+      rules.push(`- 筛选条件：保留与「${input.filterKeyword.trim()}」相关的全部考试（含公共课统考）。`);
+    }
+    if (input.onlyMatchMyCourses && input.myCourses.length > 0) {
+      rules.push(`- 优先匹配用户课表课程：${myCourseSummary}。`);
+    }
+    if (rules.length === 0) {
+      rules.push('- 未限定筛选条件，请保留全部候选考试。');
+    }
+
+    const structInstruction = `你是高校考试安排表精准甄别助手。系统已从多工作表 Excel 中 100% 精准解析出每场考试的日期、周次、具体时间、考场和班级（编号 [#0]..[#N]）。
+${rules.join('\n')}
+如果同一门课在不同周次重复出现（疑似改期），把两条都放进 includeIndices，但在 selectedIndices 中优先勾选较晚/更新的那场。
+严格只返回纯 JSON，不要任何解释文字：
+{
+  "includeIndices": [0, 1, 2],
+  "selectedIndices": [0, 1, 2]
+}`;
+
+    const raw = await callOpenAiCompatible(
+      config,
+      [
+        { role: 'system', content: structInstruction },
+        { role: 'user', content: `【已精准解析出的候选考试（共 ${candidates.length} 场）】\n${candidateLines}` },
+      ],
+      0,
+      undefined,
+      60_000,
+    );
+
+    let parsedIndices: { includeIndices?: unknown[]; selectedIndices?: unknown[] } = {};
+    try {
+      parsedIndices = JSON.parse(extractJsonBlock(raw)) as {
+        includeIndices?: unknown[];
+        selectedIndices?: unknown[];
+      };
+    } catch {
+      parsedIndices = {};
+    }
+
+    const hasExplicitIncludeArray = Array.isArray(parsedIndices.includeIndices);
+    const validInclude = hasExplicitIncludeArray
+      ? Array.from(
+          new Set(
+            parsedIndices.includeIndices!
+              .map(Number)
+              .filter((n) => Number.isInteger(n) && n >= 0 && n < candidates.length),
+          ),
+        )
+      : [];
+
+    const finalIndices = hasExplicitIncludeArray
+      ? validInclude
+      : candidates.map((_, i) => i);
+    const selectedSet = Array.isArray(parsedIndices.selectedIndices)
+      ? new Set(
+          parsedIndices.selectedIndices
+            .map(Number)
+            .filter((n) => Number.isInteger(n) && n >= 0 && n < candidates.length),
+        )
+      : new Set(finalIndices);
+
+    return {
+      exams: finalIndices.map((idx) => ({
+        ...candidates[idx],
+        selected: selectedSet.size > 0 ? selectedSet.has(idx) : true,
+      })),
+      wasPrefiltered: false,
+      usedStructuredWorkbook: true,
+    };
   }
 
   const rawSourceText = input.structuredText?.trim() || input.text?.trim() || '';
@@ -1746,11 +1885,6 @@ export async function parseExamsWithAi(
   const { images: preparedImages } = await prepareVisionImagesForAi(allImages, {
     enableHighResTiling: false,
   });
-
-  const myCourseSummary =
-    input.myCourses.length > 0
-      ? Array.from(new Set(input.myCourses.map((c) => c.name))).join('、')
-      : '暂无已导入课表';
 
   const filterRules: string[] = [];
   if (input.filterKeyword?.trim()) {
@@ -1826,33 +1960,26 @@ ${filterRules.join('\n')}
 
   const resolved = parsed.exams
     .filter((e) => e && typeof e.courseName === 'string' && e.courseName.trim())
-    .map((e, idx) =>
-      resolveExamDateFields(
+    .map((e, idx) => {
+      const wkNum = Number(e.weekNumber);
+      const dowNum = Number(e.dayOfWeek);
+      return resolveExamDateFields(
         {
           courseName: String(e.courseName).trim(),
-          weekNumber: typeof e.weekNumber === 'number' ? e.weekNumber : null,
-          dayOfWeek: typeof e.dayOfWeek === 'number' ? e.dayOfWeek : null,
-          startDate:
-            typeof e.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.startDate.trim())
-              ? e.startDate.trim()
-              : null,
+          weekNumber: Number.isFinite(wkNum) && wkNum >= 1 && wkNum <= 30 ? wkNum : null,
+          dayOfWeek: Number.isFinite(dowNum) && dowNum >= 1 && dowNum <= 7 ? dowNum : null,
+          startDate: typeof e.startDate === 'string' ? e.startDate.trim() : null,
           examDate: typeof e.examDate === 'string' ? e.examDate.trim() : null,
-          startTime:
-            typeof e.startTime === 'string' && e.startTime.includes(':')
-              ? e.startTime.trim().slice(0, 5)
-              : null,
-          endTime:
-            typeof e.endTime === 'string' && e.endTime.includes(':')
-              ? e.endTime.trim().slice(0, 5)
-              : null,
+          startTime: typeof e.startTime === 'string' ? e.startTime.trim() : null,
+          endTime: typeof e.endTime === 'string' ? e.endTime.trim() : null,
           location: String(e.location || '').trim(),
           targetClass: String(e.targetClass || '').trim(),
           notes: String(e.notes || '').trim(),
         },
         input.settings,
         idx,
-      ),
-    );
+      );
+    });
 
   return { exams: resolved, wasPrefiltered: pre.wasPrefiltered };
 }
@@ -3210,20 +3337,75 @@ B) 每周课程表截图 -> kind = "batch_import_courses"（务必使用此格�
     const { images: preparedChatImages } = await prepareVisionImagesForAi(allChatImageUrls, {
       enableHighResTiling: allChatImageUrls.length === 1,
     });
-    const safeBatchImages = preparedChatImages.slice(0, 6);
-    const userContent = buildVisionContentParts(promptText, safeBatchImages);
+    // Keep total chat image payload safely below typical third-party relay body limits (~4-10MB)
+    // so mobile uploads don't trigger silent CORS/413 drops ("Failed to fetch").
+    const CHAT_PAYLOAD_CAP_BYTES = Math.round(3.5 * 1024 * 1024);
+    let safeBatchImages = preparedChatImages.slice(0, 6);
+    const totalBatchBytes = safeBatchImages.reduce((sum, img) => sum + estimateDataUrlBytes(img.dataUrl), 0);
+    if (allChatImageUrls.length === 1 && safeBatchImages.length > 1 && totalBatchBytes > CHAT_PAYLOAD_CAP_BYTES) {
+      const compactOriginal = await compactImageDataUrlForRelay(safeBatchImages[0].dataUrl, {
+        maxDimension: 2200,
+        maxBytes: Math.round(2.4 * 1024 * 1024),
+      });
+      safeBatchImages = [{ dataUrl: compactOriginal, label: '完整原图' }];
+    } else if (totalBatchBytes > CHAT_PAYLOAD_CAP_BYTES) {
+      const perImageBudget = Math.max(
+        Math.round(650 * 1024),
+        Math.floor(CHAT_PAYLOAD_CAP_BYTES / Math.max(1, safeBatchImages.length)),
+      );
+      safeBatchImages = await Promise.all(
+        safeBatchImages.map(async (img) => ({
+          ...img,
+          dataUrl: await compactImageDataUrlForRelay(img.dataUrl, {
+            maxDimension: 2000,
+            maxBytes: perImageBudget,
+          }),
+        })),
+      );
+    }
 
-    const raw = await callOpenAiCompatible(
-      config,
-      [
-        { role: 'system', content: visionSystemPrompt },
-        { role: 'user', content: userContent },
-      ],
-      0,
-      undefined,
-      120_000,
-      options?.signal,
-    );
+    const userContent = buildVisionContentParts(promptText, safeBatchImages);
+    let raw: string;
+    try {
+      raw = await callOpenAiCompatible(
+        config,
+        [
+          { role: 'system', content: visionSystemPrompt },
+          { role: 'user', content: userContent },
+        ],
+        0,
+        undefined,
+        120_000,
+        options?.signal,
+      );
+    } catch (err) {
+      const maybeOversized =
+        !isAbortLikeError(err) &&
+        (isNetworkFetchError(err) || (err instanceof Error && /(?:413|too large|payload)/i.test(err.message)));
+      if (!maybeOversized) throw err;
+      // Retry once with a compact single-image/lightweight payload in case relay rejected multi-tile size
+      const retryBase = allChatImageUrls.slice(0, 3);
+      const compactRetryImgs: PreparedVisionImage[] = await Promise.all(
+        retryBase.map(async (url, idx) => ({
+          dataUrl: await compactImageDataUrlForRelay(url, {
+            maxDimension: 1800,
+            maxBytes: Math.round(1.1 * 1024 * 1024),
+          }),
+          label: retryBase.length === 1 ? '清晰图片' : `图片 ${idx + 1}/${retryBase.length}`,
+        })),
+      );
+      raw = await callOpenAiCompatible(
+        config,
+        [
+          { role: 'system', content: visionSystemPrompt },
+          { role: 'user', content: buildVisionContentParts(promptText, compactRetryImgs) },
+        ],
+        0,
+        undefined,
+        90_000,
+        options?.signal,
+      );
+    }
 
     const { cleanContent, actions } = extractActionsFromReply(raw, data);
     const baseText = cleanContent || '已识别图片内容，请核对下方卡片后一键添加：';
