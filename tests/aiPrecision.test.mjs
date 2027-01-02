@@ -35,11 +35,14 @@ import {
 import { parsePortalTimetable } from '../src/utils/timetableParser.ts';
 import { DEFAULT_PERIODS } from '../src/utils/timetable.ts';
 import {
+  isStructuredExamWorkbook,
   normalizeExamClock,
   parseExamsLocally,
+  parseStructuredExamWorkbook,
   prefilterLargeExamText,
   resolveExamDateFields,
 } from '../src/utils/examParser.ts';
+import { extractClockRange } from '../src/utils/timetableParser.ts';
 
 test('稀疏周课表 Excel 完整展开合并单元格并保留同格换行与星期节次坐标，绝不串列', () => {
   const rawRows = [
@@ -456,4 +459,143 @@ test('大型考试表按班级预过滤与本地解析：纵向合并考试时�
   assert.equal(norm.dayOfWeek, 1);
   assert.equal(norm.startTime, '08:20');
   assert.equal(norm.endTime, '10:00');
+});
+
+test('公共课横幅式考试总表（时间在表上方+单Sheet多子表+带空格日期与双短横线时间）完整解析且预过滤不丢时间', () => {
+  const settings = {
+    semesterName: '2026-2027学年第一学期',
+    semesterStartDate: '2026-09-07',
+    totalWeeks: 20,
+    periods: DEFAULT_PERIODS,
+  };
+
+  // 验证双短横线和中文冒号破折号时钟区间
+  assert.deepEqual(extractClockRange('下午 14:30--16:30'), {
+    start: '14:30',
+    end: '16:30',
+    rawMatch: '14:30--16:30',
+  });
+  assert.deepEqual(extractClockRange('上午9：00—11：00'), {
+    start: '09:00',
+    end: '11:00',
+    rawMatch: '9：00—11：00',
+  });
+
+  const sheets = [
+    {
+      name: '第4场  马克思主义基本原理+工程化学',
+      rows: [
+        ['《马克思主义基本原理》考试安排（学府校园）'],
+        ['考试时间：2027 年 1月 13 日（第19周 周三）下午 14:30--16:30，请按时参加！'],
+        ['序号', '班级', '专业', '人数', '地点', '学院', '监考教师', '学院', '监考教师'],
+        ['1', '2523301', '生物技术', '34', '2-102', '马院', '刘斌', '理学院', '姜俊坡'],
+        ['《工程化学基础》考试安排（学府校园）'],
+        ['考试时间：2027 年 1月 13 日（第19周 周三）下午 14:30--16:30，请按时参加！'],
+        ['序号', '班级', '专业', '人数', '地点', '学院', '监考教师', '学院', '监考教师'],
+        ['1', '2622401', '机械工程', '30', '2-207', '理学院', '冒赵伟', '文法', '施琴'],
+        ['考务办：阶十，请监考老师提前20分钟到考办领取试卷'],
+        ['《马克思主义基本原理》考试安排（福临校园）'],
+        ['考试时间：2027 年 1月 13 日（第19周 周三）下午 14:30--16:30，请按时参加！'],
+        ['序号', '班级', '专业', '人数', '地点', '学院', '监考教师', '学院', '监考教师'],
+        ['4', '2521804', '软件工程', '31', '毓泰A203', '马院', '兰雅静', '体艺', '卢芳'],
+        ['考务人员：黄鑫 李茂兰'],
+      ],
+    },
+    {
+      name: '第6场  大学进阶英语',
+      rows: [
+        ['《大学进阶英语》考试安排（福临校园）'],
+        ['考试时间：2027年 1月 15 日（第19周 周五）上午9：00—11：00，请按时参加！'],
+        ['序号', '班级', '专业', '人数', '地点', '学院', '监考教师', '学院', '监考教师'],
+        ['4', '2521804', '软件工程', '31', '毓泰A203', '理学院', '朱丽环', '马院', '张正'],
+      ],
+    },
+    {
+      name: '第7场  线性代数',
+      rows: [
+        ['《线性代数》考试安排（福临校园）'],
+        ['考试时间：2027年 1月 15 日（第19周 周五）下午14：30—16：30，请按时参加！'],
+        ['序号', '班级', '专业', '人数', '地点', '学院', '监考教师', '学院', '监考教师'],
+        ['4', '2521804', '软件工程', '31', '毓泰A203', '理学院', '杨俊', '体艺', '刘祎恒'],
+      ],
+    },
+  ];
+
+  // 1. isStructuredExamWorkbook & parseStructuredExamWorkbook 原生识别公共课横幅式总表
+  assert.equal(isStructuredExamWorkbook(sheets), true);
+  const res = parseStructuredExamWorkbook(sheets, settings, {
+    filterKeyword: '2521804考试时间在表格的上面',
+  });
+  assert.equal(res.examSheetsScanned, 3);
+  assert.equal(res.exams.length, 3);
+
+  assert.equal(res.exams[0].courseName, '马克思主义基本原理');
+  assert.equal(res.exams[0].examDate, '2027-01-13');
+  assert.equal(res.exams[0].weekNumber, 19);
+  assert.equal(res.exams[0].dayOfWeek, 3);
+  assert.equal(res.exams[0].startTime, '14:30');
+  assert.equal(res.exams[0].endTime, '16:30');
+  assert.equal(res.exams[0].location, '毓泰A203');
+
+  assert.equal(res.exams[1].courseName, '大学进阶英语');
+  assert.equal(res.exams[1].examDate, '2027-01-15');
+  assert.equal(res.exams[1].weekNumber, 19);
+  assert.equal(res.exams[1].dayOfWeek, 5);
+  assert.equal(res.exams[1].startTime, '09:00');
+  assert.equal(res.exams[1].endTime, '11:00');
+  assert.equal(res.exams[1].location, '毓泰A203');
+
+  assert.equal(res.exams[2].courseName, '线性代数');
+  assert.equal(res.exams[2].examDate, '2027-01-15');
+  assert.equal(res.exams[2].weekNumber, 19);
+  assert.equal(res.exams[2].dayOfWeek, 5);
+  assert.equal(res.exams[2].startTime, '14:30');
+  assert.equal(res.exams[2].endTime, '16:30');
+  assert.equal(res.exams[2].location, '毓泰A203');
+
+  // 确认同一工作表中的第二个子表（工程化学基础）课程名不串表
+  const chemRes = parseStructuredExamWorkbook(sheets, settings, { filterKeyword: '2622401' });
+  assert.equal(chemRes.exams.length, 1);
+  assert.equal(chemRes.exams[0].courseName, '工程化学基础');
+  assert.equal(chemRes.exams[0].examDate, '2027-01-13');
+  assert.equal(chemRes.exams[0].startTime, '14:30');
+  assert.equal(chemRes.exams[0].endTime, '16:30');
+  assert.equal(chemRes.exams[0].location, '2-207');
+
+  // 2. prefilterLargeExamText 在超长文档走通用 AI 路径时，也必须保留「考试时间：...」横幅行
+  const paddingRows = Array.from(
+    { length: 220 },
+    (_, i) => `| ${i + 10} | 25299${String(i).padStart(2, '0')} | 其他专业 | 30 | 2-901 | 某院 | 某老师 | 某院 | 某老师 |`,
+  ).join('\n');
+  const mdText = [
+    '### 工作表：第4场  马克思主义基本原理+工程化学',
+    '| 《马克思主义基本原理》考试安排（福临校园） (跨9列) |',
+    '| 考试时间：2027 年 1月 13 日（第19周 周三）下午 14:30--16:30，请按时参加！ (跨9列) |',
+    '| 序号 | 班级 | 专业 | 人数 | 地点 | 学院 | 监考教师 | 学院 | 监考教师 |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+    paddingRows,
+    '| 4 | 2521804 | 软件工程 | 31 | 毓泰A203 | 马院 | 兰雅静 | 体艺 | 卢芳 |',
+  ].join('\n');
+  const pre = prefilterLargeExamText(mdText, '2521804考试时间在表格的上面', [], false, 4000);
+  assert.equal(pre.wasPrefiltered, true);
+  assert.match(pre.text, /《马克思主义基本原理》考试安排（福临校园）/);
+  assert.match(pre.text, /考试时间：2027 年 1月 13 日（第19周 周三）下午 14:30--16:30/);
+  assert.match(pre.text, /2521804 \| 软件工程 \| 31 \| 毓泰A203/);
+
+  // 3. parseExamsLocally 直接粘贴 TSV 同样能解析出完整日期和起止时间
+  const tsvText = sheets
+    .map((s) => `=== 工作表: ${s.name} ===\n${s.rows.map((r) => r.join('\t')).join('\n')}`)
+    .join('\n');
+  const localRes = parseExamsLocally(tsvText, settings, {
+    filterKeyword: '2521804考试时间在表格的上面',
+  });
+  assert.equal(localRes.exams.length, 3);
+  assert.deepEqual(
+    localRes.exams.map((e) => [e.courseName, e.examDate, e.startTime, e.endTime, e.location]),
+    [
+      ['马克思主义基本原理', '2027-01-13', '14:30', '16:30', '毓泰A203'],
+      ['大学进阶英语', '2027-01-15', '09:00', '11:00', '毓泰A203'],
+      ['线性代数', '2027-01-15', '14:30', '16:30', '毓泰A203'],
+    ],
+  );
 });

@@ -128,9 +128,9 @@ export function resolveExamDateFields(
 }
 
 function parseExplicitDate(text: string, settings: TimetableSettings): string | null {
-  // Handle typos like "2026.11..10" or "2027.1.5"
+  // Handle typos like "2026.11..10", "2027.1.5", and spaced Chinese dates like "2027 年 1月 13 日"
   const normalized = text.replace(/\.{2,}/g, '.');
-  const iso = normalized.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?/);
+  const iso = normalized.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?/);
   if (iso) {
     const y = Number(iso[1]);
     const m = Number(iso[2]);
@@ -140,7 +140,7 @@ function parseExplicitDate(text: string, settings: TimetableSettings): string | 
     }
   }
 
-  const md = text.match(/(?:^|[^\d])(\d{1,2})月(\d{1,2})日?/);
+  const md = text.match(/(?:^|[^\d])(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
   if (md) {
     const m = Number(md[1]);
     const d = Number(md[2]);
@@ -244,20 +244,95 @@ function normalizeCourseKey(raw: string): string {
     .toLowerCase();
 }
 
+function extractCourseFromExamBanner(line: string): string {
+  const cleaned = line.replace(/\s*\(跨\d+行(?:×\d+列)?\)\s*|\s*\(跨\d+列\)\s*/g, '').trim();
+  const book = cleaned.match(/《([^》]+)》/);
+  if (book && book[1].trim()) {
+    return cleanExamCourseName(book[1]);
+  }
+  const beforeArrange = cleaned.match(/^(.+?)(?:期末|期中|补考|重修|公共课)?考试安排/);
+  if (beforeArrange) {
+    const cand = beforeArrange[1]
+      .replace(/^第\s*\d+\s*场\s*/, '')
+      .replace(/[《》【】（）()]/g, '')
+      .trim();
+    // Skip college/semester umbrella titles like "软件学院2026-2027学年第一学期第18周"
+    if (
+      cand.length >= 2 &&
+      cand.length <= 40 &&
+      !/学院|学年|学期|第\s*\d+\s*周|公共课|全校|校区|校园/.test(cand)
+    ) {
+      return cleanExamCourseName(cand);
+    }
+  }
+  return '';
+}
+
+function extractCourseFromSheetName(sheetName: string): string {
+  const stripped = sheetName
+    .replace(/^第\s*\d+\s*[场周]\s*/, '')
+    .replace(/考试安排表?$/, '')
+    .trim();
+  if (!stripped || /^(?:sheet\d*|课程|总表|汇总)$/i.test(stripped)) return '';
+  return cleanExamCourseName(stripped);
+}
+
+function stripMarkdownBannerNoise(line: string): string {
+  const trimmed = line.trim();
+  if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+    return trimmed
+      .slice(1, -1)
+      .split('|')
+      .map((c) => c.replace(/\s*\(跨\d+行(?:×\d+列)?\)\s*|\s*\(跨\d+列\)\s*/g, '').trim())
+      .filter((c) => c && c !== '-' && c !== '↑')
+      .join(' ')
+      .trim();
+  }
+  return trimmed.replace(/\t+/g, ' ').trim();
+}
+
+function isExamTimeBannerText(text: string): boolean {
+  const clean = stripMarkdownBannerNoise(text);
+  if (!clean || clean.length > 260) return false;
+  if (/^(?:考务办|考务人员|巡视|流动监考|放音)/.test(clean)) return false;
+  if (/(?:考试时间|考试日期|开考时间)\s*[:：]/.test(clean) && hasTemporalHint(clean)) {
+    return true;
+  }
+  return false;
+}
+
+function isExamSectionTitleText(text: string): boolean {
+  const clean = stripMarkdownBannerNoise(text);
+  if (!clean || clean.length > 220) return false;
+  return /考试安排表?|考试日程/.test(clean) && !isTableHeaderLine(text);
+}
+
 /**
- * 快速判断一份多工作表 Excel 是否属于学院考试安排总表
+ * 快速判断一份多工作表 Excel 是否属于学院考试安排总表（兼容两类版式）：
+ * 1) 列式考试表：表头同时含「考试时间」和「课程名称/科目」列；
+ * 2) 横幅式公共课/统考表：表格上方横幅行写「《课程名》考试安排」与「考试时间：...」，下方表头含「班级」与「地点/考场/教室」列。
  * （注意排除 94 列教务专业课总表这类带有空「期末考试时间/地点」列但本质是上课课表的宽表）
  */
 export function isStructuredExamWorkbook(sheets: ExcelSheetData[]): boolean {
   let examSheetHits = 0;
   for (const sheet of sheets) {
     if (/成绩登记|方向人数|补修|延长学年/.test(sheet.name)) continue;
-    for (let r = 0; r < Math.min(8, sheet.rows.length); r++) {
+    let sawExamBanner = false;
+    let sawBannerTime = false;
+    for (let r = 0; r < Math.min(12, sheet.rows.length); r++) {
       const row = sheet.rows[r];
       // Wide academic timetable exports have "上课时间" + dozens of teaching-task columns; never misclassify them as exam workbooks
       const looksLikeWideTimetable =
         row.length >= 25 && row.some((c) => /^上课时间$/.test(c));
       if (looksLikeWideTimetable) break;
+
+      const joinedLine = row.filter(Boolean).join(' ');
+      if (/考试安排|期末考试|期中考试|补考安排|重修考试/.test(joinedLine)) {
+        sawExamBanner = true;
+      }
+      if (isExamTimeBannerText(joinedLine)) {
+        sawBannerTime = true;
+      }
 
       const timeIdx = row.findIndex((c) => /^考试时间$/.test(c));
       const courseIdx = row.findIndex((c) => /^(?:课程名称|科目)$/.test(c));
@@ -279,6 +354,26 @@ export function isStructuredExamWorkbook(sheets: ExcelSheetData[]): boolean {
           break;
         }
       }
+
+      // Banner-style unified/public exam table (e.g. Row 1: 《高等数学》考试安排, Row 2: 考试时间：..., Row 3: 序号|班级|专业|人数|地点...)
+      const clazzIdx = row.findIndex((c) => /^(?:班级|教学班组成|考生班级|考试班级|专业班级)$/.test(c));
+      const locIdx = row.findIndex((c) => /^(?:考试地点|考场|教室|地点)$/.test(c));
+      if ((sawBannerTime || (sawExamBanner && /第\s*\d+\s*场/.test(sheet.name))) && (clazzIdx >= 0 || courseIdx >= 0) && locIdx >= 0) {
+        let hasRealBannerRow = false;
+        for (let dr = r + 1; dr < Math.min(r + 25, sheet.rows.length); dr++) {
+          const dRow = sheet.rows[dr];
+          const primaryVal = (clazzIdx >= 0 ? dRow[clazzIdx] : dRow[courseIdx])?.trim() || '';
+          const locVal = (dRow[locIdx] || '').trim();
+          if (primaryVal && locVal && !/^(?:班级|课程名称)$/.test(primaryVal)) {
+            hasRealBannerRow = true;
+            break;
+          }
+        }
+        if (hasRealBannerRow) {
+          examSheetHits += 1;
+          break;
+        }
+      }
     }
   }
   return examSheetHits >= 1;
@@ -286,7 +381,7 @@ export function isStructuredExamWorkbook(sheets: ExcelSheetData[]): boolean {
 
 /**
  * 高精度解析学院多工作表《考试安排总表》Excel：
- * 1) 扫描全部「第N周」考试安排工作表（自动兼容单 Sheet 内多校区子表、纵向合并时间列、粘连/区间/手打笔误班级号）
+ * 1) 扫描全部「第N周」或「第N场」考试安排工作表（兼容列式考试表、横幅式公共课统考表、单 Sheet 内多校区/多科目子表、纵向合并时间列、粘连/区间/手打笔误班级号）
  * 2) 同步扫描「课程」总表中的公共课考试时间（如第19周周三下午/周五上午/周五下午），补全分周专业课表里不含的公共课考试！
  * 3) 自动跳过成绩登记表/方向人数统计表等非考试日程工作表。
  */
@@ -316,13 +411,15 @@ export function parseStructuredExamWorkbook(
   let examSheetsScanned = 0;
   let publicCourseSheetUsed = false;
 
-  // 1. Parse all weekly exam sheets (e.g. 第8周 .. 第19周)
+  // 1. Parse all weekly / session exam sheets (e.g. 第8周 .. 第19周, or 第1场 高等数学 .. 第7场 线性代数)
   for (const sheet of sheets) {
     if (/成绩登记|方向人数|补修|延长学年/.test(sheet.name)) continue;
     const rows = sheet.rows;
     const sheetWeekFallback = parseWeekNumber(sheet.name);
+    const sheetCourseFallback = extractCourseFromSheetName(sheet.name);
 
     let activeCols: {
+      mode: 'column' | 'banner';
       time: number;
       course: number;
       major: number;
@@ -330,8 +427,11 @@ export function parseStructuredExamWorkbook(
       teacher: number;
       form: number;
       loc: number;
+      note: number;
     } | null = null;
     let currentCampus = '';
+    let sectionCourseName = '';
+    let sectionTimeText = '';
     let lastTimeText = '';
     let sheetHit = false;
 
@@ -340,49 +440,109 @@ export function parseStructuredExamWorkbook(
       const joinedLine = row.filter(Boolean).join(' ');
       if (!joinedLine) continue;
 
-      // Capture section title / campus name e.g. "软件学院...第15周考试安排表（福临校园）"
-      const campusMatch = joinedLine.match(/[（(]([^）)]*(?:校园|校区))[）)]/);
-      if (campusMatch && /考试安排/.test(joinedLine)) {
-        currentCampus = campusMatch[1].trim();
+      // Capture exam time banner row (e.g. "考试时间：2027 年 1月 13 日（第19周 周三）下午 14:30--16:30，请按时参加！")
+      if (isExamTimeBannerText(joinedLine)) {
+        sectionTimeText = joinedLine;
+        lastTimeText = joinedLine;
         continue;
       }
 
-      // Detect table header row (may appear multiple times per sheet for different campuses)
+      // Capture section title / campus / course banner (e.g. "《马克思主义基本原理》考试安排（福临校园）")
+      if (/考试安排/.test(joinedLine) && row.filter(Boolean).length <= 3 && !row.some((c) => /^(?:班级|课程名称)$/.test(c))) {
+        const campusMatch = joinedLine.match(/[（(]([^）)]*(?:校园|校区))[）)]/);
+        if (campusMatch) {
+          currentCampus = campusMatch[1].trim();
+        }
+        const extractedCourse = extractCourseFromExamBanner(joinedLine);
+        if (extractedCourse) {
+          sectionCourseName = extractedCourse;
+        }
+        // A new sub-table banner resets active table columns so previous footers/rows never bleed across sections
+        activeCols = null;
+        if (hasTemporalHint(joinedLine)) {
+          sectionTimeText = joinedLine;
+        } else {
+          sectionTimeText = '';
+        }
+        lastTimeText = '';
+        continue;
+      }
+
+      // Detect table header row (may appear multiple times per sheet for different campuses or courses)
       const timeIdx = row.findIndex((c) => /^考试时间$/.test(c));
       const courseIdx = row.findIndex((c) => /^(?:课程名称|科目)$/.test(c));
+      const clazzIdx = row.findIndex((c) => /^(?:班级|教学班组成|考生班级|考试班级|专业班级)$/.test(c));
+      const locIdx = row.findIndex((c) => /^(?:考试地点|考场|教室|地点)$/.test(c));
+
       if (timeIdx >= 0 && courseIdx >= 0) {
         activeCols = {
+          mode: 'column',
           time: timeIdx,
           course: courseIdx,
           major: row.findIndex((c) => /^专业$/.test(c)),
-          clazz: row.findIndex((c) => /^(?:班级|教学班组成|考生班级)$/.test(c)),
-          teacher: row.findIndex((c) => /任课老师|任课教师|教师/.test(c)),
+          clazz: clazzIdx,
+          teacher: row.findIndex((c) => /任课老师|任课教师|教师/.test(c) && !/监考/.test(c)),
           form: row.findIndex((c) => /考试形式|考试方式/.test(c)),
-          loc: row.findIndex((c) => /考试地点|考场|教室/.test(c)),
+          loc: row.findIndex((c) => /考试地点|考场|教室|^地点$/.test(c)),
+          note: row.findIndex((c) => /^备注$/.test(c)),
         };
         lastTimeText = '';
         sheetHit = true;
         continue;
       }
 
+      // Banner-style sub-table header (no 考试时间 column; time/course come from banner rows above)
+      if (
+        (clazzIdx >= 0 || courseIdx >= 0) &&
+        locIdx >= 0 &&
+        (sectionTimeText || sectionCourseName)
+      ) {
+        activeCols = {
+          mode: 'banner',
+          time: timeIdx,
+          course: courseIdx,
+          major: row.findIndex((c) => /^专业$/.test(c)),
+          clazz: clazzIdx,
+          teacher: row.findIndex((c) => /任课老师|任课教师/.test(c)),
+          form: row.findIndex((c) => /考试形式|考试方式/.test(c)),
+          loc: locIdx,
+          note: row.findIndex((c) => /^备注$/.test(c)),
+        };
+        lastTimeText = sectionTimeText;
+        sheetHit = true;
+        continue;
+      }
+
       if (!activeCols) continue;
-      if (/^考务人员|^备注|^说明|^无考试/.test(joinedLine)) {
+      if (/^(?:考务办|考务人员|巡视|流动监考|放音|备注[:：]|说明[:：]|无考试)/.test(joinedLine)) {
         lastTimeText = '';
         continue;
       }
 
-      const rawCourse = (row[activeCols.course] || '').trim();
-      if (!rawCourse || /^课程名称$/.test(rawCourse)) continue;
-
-      const rawTime = (row[activeCols.time] || '').trim();
-      const timeText = rawTime || lastTimeText;
-      if (rawTime) lastTimeText = rawTime;
+      const rawCourse =
+        activeCols.course >= 0
+          ? (row[activeCols.course] || '').trim()
+          : sectionCourseName || sheetCourseFallback;
+      if (!rawCourse || /^(?:课程名称|科目)$/.test(rawCourse)) continue;
 
       const major = activeCols.major >= 0 ? (row[activeCols.major] || '').trim() : '';
       const clazz = activeCols.clazz >= 0 ? (row[activeCols.clazz] || '').trim() : '';
       const teacher = activeCols.teacher >= 0 ? (row[activeCols.teacher] || '').trim() : '';
       const form = activeCols.form >= 0 ? (row[activeCols.form] || '').trim() : '';
       const loc = activeCols.loc >= 0 ? (row[activeCols.loc] || '').trim() : '';
+      const rowNote = activeCols.note >= 0 ? (row[activeCols.note] || '').trim() : '';
+
+      // In banner mode, every valid exam row must have a class or venue (skip trailing empty/summary rows)
+      if (activeCols.mode === 'banner') {
+        if ((!clazz && activeCols.course < 0) || /^(?:班级|教学班组成|考生班级|序号)$/.test(clazz)) {
+          continue;
+        }
+        if (!loc && !clazz) continue;
+      }
+
+      const rawTime = activeCols.time >= 0 ? (row[activeCols.time] || '').trim() : '';
+      const timeText = rawTime || lastTimeText || sectionTimeText;
+      if (rawTime) lastTimeText = rawTime;
 
       const examDate = parseExplicitDate(timeText, settings);
       const weekNumber = parseWeekNumber(timeText) || sheetWeekFallback;
@@ -391,6 +551,7 @@ export function parseStructuredExamWorkbook(
 
       const noteParts = [
         form,
+        rowNote,
         teacher ? `任课:${teacher}` : '',
         currentCampus,
         sheet.name ? `表:${sheet.name}` : '',
@@ -592,10 +753,11 @@ function isTableHeaderLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed) return false;
   if (/^\|[\s:|-]+\|$/.test(trimmed)) return false;
+  if (/(?:考试时间|考试日期|开考时间)\s*[:：]|请按时参加/.test(trimmed)) return false;
   const headerWordHits = [
     /课程名称|科目|考试名称/,
     /考试时间|考试日期|周次/,
-    /考场|考试地点|教室/,
+    /考场|考试地点|教室|地点/,
     /班级|教学班|专业|学院/,
     /任课|教师|考试形式|考试方式|序号/,
   ].filter((re) => re.test(trimmed)).length;
@@ -611,18 +773,17 @@ function detectTimeColIndexFromLine(line: string): number {
         .split('|')
         .map((c) => c.trim())
     : trimmed.split('\t').map((c) => c.trim());
-  const idx = cols.findIndex((c) => /考试时间|考试日期|日期|时间/.test(c));
-  return idx >= 0 ? idx : 0;
+  return cols.findIndex((c) => /考试时间|考试日期|日期|时间/.test(c));
 }
 
 function hasTemporalHint(cell: string): boolean {
-  return /(?:\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}|\d{1,2}月\d{1,2}日?|第\s*\d{1,2}\s*周|(?:星期|周)[一二三四五六日天]|\d{1,2}[:：]\d{2}|上午|下午|晚上)/.test(
+  return /(?:\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}|\d{1,2}\s*月\s*\d{1,2}\s*日?|第\s*\d{1,2}\s*周|(?:星期|周)[一二三四五六日天]|\d{1,2}\s*[:：]\s*\d{2}|上午|下午|晚上)/.test(
     cell,
   );
 }
 
 /**
- * 针对超大整个学院 Excel/PDF 文本，在送给 AI 之前做智能行级预过滤（保留工作表标题 + 表头 + 命中关键词/班级区间的行），
+ * 针对超大整个学院 Excel/PDF 文本，在送给 AI 之前做智能行级预过滤（保留工作表标题 + 表头上方横幅/考试时间行 + 表头 + 命中关键词/班级区间的行），
  * 同时对 Markdown/TSV 中纵向合并留下的「↑」或空时间列自动继承上方有效考试时间，防止过滤后丢掉考试日期与时间！
  */
 export function prefilterLargeExamText(
@@ -656,9 +817,9 @@ export function prefilterLargeExamText(
   const lines = rawText.split(/\r?\n/);
   const kept: string[] = [];
   let pendingSheetHeading: string | null = null;
-  let pendingSectionBanner: string | null = null;
+  let pendingBannerLines: string[] = [];
   let pendingTableHeader: string[] = [];
-  let activeTimeCol = 0;
+  let activeTimeCol = -1;
   let lastTimeValue = '';
 
   const flushContext = () => {
@@ -666,9 +827,9 @@ export function prefilterLargeExamText(
       kept.push(pendingSheetHeading);
       pendingSheetHeading = null;
     }
-    if (pendingSectionBanner) {
-      kept.push(pendingSectionBanner);
-      pendingSectionBanner = null;
+    if (pendingBannerLines.length > 0) {
+      kept.push(...pendingBannerLines);
+      pendingBannerLines = [];
     }
     if (pendingTableHeader.length > 0) {
       kept.push(...pendingTableHeader);
@@ -684,9 +845,9 @@ export function prefilterLargeExamText(
     // 1. Sheet / page headings (=== 工作表: 第18周 === or ### 工作表：第18周)
     if (/^(?:===|#{1,4}\s)/.test(trimmed)) {
       pendingSheetHeading = line;
-      pendingSectionBanner = null;
+      pendingBannerLines = [];
       pendingTableHeader = [];
-      activeTimeCol = 0;
+      activeTimeCol = -1;
       lastTimeValue = '';
       continue;
     }
@@ -699,14 +860,26 @@ export function prefilterLargeExamText(
       continue;
     }
 
-    // 3. Section banner row (e.g. "| 软件学院...第18周考试安排表（福临校园） | - | - |")
-    if (/考试安排表?|考试日程/.test(trimmed) && !isTableHeaderLine(trimmed) && trimmed.length < 220) {
-      pendingSectionBanner = line;
+    // 3. Exam time banner row ABOVE a table (e.g. "| 考试时间：2027 年 1月 13 日（第19周 周三）下午 14:30--16:30，请按时参加！ (跨9列) |")
+    if (isExamTimeBannerText(trimmed)) {
+      if (pendingBannerLines[pendingBannerLines.length - 1] !== line) {
+        pendingBannerLines.push(line);
+        if (pendingBannerLines.length > 4) pendingBannerLines.shift();
+      }
+      lastTimeValue = stripMarkdownBannerNoise(trimmed);
+      continue;
+    }
+
+    // 4. Section title banner row (e.g. "| 《马克思主义基本原理》考试安排（福临校园） (跨9列) |")
+    if (isExamSectionTitleText(trimmed)) {
+      pendingBannerLines = [line];
+      pendingTableHeader = [];
+      activeTimeCol = -1;
       lastTimeValue = '';
       continue;
     }
 
-    // 4. Table header row
+    // 5. Table header row
     if (isTableHeaderLine(trimmed)) {
       pendingTableHeader = [line];
       activeTimeCol = detectTimeColIndexFromLine(trimmed);
@@ -714,9 +887,9 @@ export function prefilterLargeExamText(
       continue;
     }
 
-    // 5. Track vertical merged time cell & backfill ↑ / empty time column before matching
+    // 6. Track vertical merged time cell & backfill ↑ / empty time column before matching
     let effectiveLine = line;
-    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+    if (activeTimeCol >= 0 && trimmed.startsWith('|') && trimmed.endsWith('|')) {
       const cells = trimmed
         .slice(1, -1)
         .split('|')
@@ -732,7 +905,7 @@ export function prefilterLargeExamText(
           lastTimeValue = rawTimeCell.replace(/\s*\(跨\d+行(?:×\d+列)?\)\s*$/, '').trim();
         }
       }
-    } else if (line.includes('\t')) {
+    } else if (activeTimeCol >= 0 && line.includes('\t')) {
       const cells = line.split('\t');
       if (cells.length > activeTimeCol) {
         const rawTimeCell = (cells[activeTimeCol] || '').trim();
@@ -747,7 +920,7 @@ export function prefilterLargeExamText(
       }
     }
 
-    // 6. Match against class codes (range-aware), non-class keywords, or user's courses
+    // 7. Match against class codes (range-aware), non-class keywords, or user's courses
     const lower = effectiveLine.toLowerCase();
     const classMatched =
       classCodes.length > 0 && classCodes.every((code) => matchExamClassCell(effectiveLine, code));
@@ -786,25 +959,31 @@ export function parseExamsLocally(
     myCourses?: CourseItem[];
   },
 ): ExamParseResult {
-  const lines = rawText
+  const allRawLines = rawText
     .split(/\r?\n/)
     .map((l) => (l.includes('\t') ? l.replace(/\r$/, '') : l.trim()))
-    .filter((l) => l.trim().length > 1 && !/^===/.test(l.trim()));
+    .filter((l) => l.trim().length > 1);
+  const lines = allRawLines.filter((l) => !/^===/.test(l.trim()));
 
   if (lines.length === 0) {
     return { exams: [], warnings: ['输入内容为空'] };
   }
 
-  const filterKeywords = (options?.filterKeyword || '')
-    .split(/[\s,，、;；/]+/)
-    .map((k) => k.trim().toLowerCase())
-    .filter(Boolean);
+  const extractedQuery = extractSearchTokens(options?.filterKeyword || '');
+  const classCodes = extractedQuery.classCodes;
+  const filterKeywords =
+    classCodes.length > 0
+      ? extractedQuery.tokens.filter((t) => !classCodes.includes(t)).map((k) => k.toLowerCase())
+      : (options?.filterKeyword || '')
+          .split(/[\s,，、;；/]+/)
+          .map((k) => k.trim().toLowerCase())
+          .filter(Boolean);
   const myCourseNames = (options?.myCourses || [])
     .map((c) => c.name.trim().toLowerCase())
     .filter((n) => n.length >= 2);
 
   // Detect tabular delimiter (tab or comma)
-  const sampleFirst = lines.slice(0, 6);
+  const sampleFirst = lines.slice(0, 12);
   const tabCount = sampleFirst.filter((l) => l.includes('\t')).length;
   const commaCount = sampleFirst.filter((l) => l.split(',').length >= 4).length;
   const delimiter = tabCount >= 2 ? '\t' : commaCount >= 2 ? ',' : null;
@@ -814,51 +993,111 @@ export function parseExamsLocally(
   if (delimiter) {
     let headerIdx = -1;
     let headers: string[] = [];
-    for (let i = 0; i < Math.min(8, lines.length); i++) {
-      const cols = lines[i].split(delimiter).map((c) => c.trim().replace(/^["']|["']$/g, ''));
-      if (cols.some((c) => /课程|科目|考试名称/.test(c))) {
+    for (let i = 0; i < Math.min(12, allRawLines.length); i++) {
+      const cols = allRawLines[i].split(delimiter).map((c) => c.trim().replace(/^["']|["']$/g, ''));
+      if (
+        cols.some((c) => /课程|科目|考试名称/.test(c)) ||
+        (cols.some((c) => /^(?:班级|教学班组成|考生班级|专业班级)$/.test(c)) &&
+          cols.some((c) => /^(?:考试地点|考场|教室|地点)$/.test(c)))
+      ) {
         headerIdx = i;
         headers = cols;
         break;
       }
     }
 
-    const findCol = (re: RegExp, fallback: number) => {
-      if (headerIdx < 0) return fallback;
-      const idx = headers.findIndex((h) => re.test(h));
+    const findCol = (re: RegExp, fallback: number, hdrs = headers) => {
+      if (hdrs.length === 0) return fallback;
+      const idx = hdrs.findIndex((h) => re.test(h));
       return idx >= 0 ? idx : -1;
     };
 
-    const colCourse = findCol(/课程|科目|考试名称|名称/, 0);
-    const colWeek = findCol(/周次|第几周|考试周/, -1);
-    const colDay = findCol(/星期|周几/, -1);
-    const colDate = findCol(/日期|考试日期/, -1);
-    const colTime = findCol(/时间|节次|时段/, -1);
-    const colLoc = findCol(/考场|教室|地点|场地/, -1);
-    const classCols =
+    let colCourse = findCol(/课程|科目|考试名称|名称/, headerIdx >= 0 ? -1 : 0);
+    let colWeek = findCol(/周次|第几周|考试周/, -1);
+    let colDay = findCol(/星期|周几/, -1);
+    let colDate = findCol(/日期|考试日期/, -1);
+    let colTime = findCol(/时间|节次|时段/, -1);
+    let colLoc = findCol(/考场|教室|地点|场地/, -1);
+    let classCols =
       headerIdx >= 0
         ? headers
             .map((h, i) => (/班级|专业|学院|年级|考生|教学班/.test(h) ? i : -1))
             .filter((i) => i >= 0 && i !== colCourse)
         : [];
-    const colNote = findCol(/形式|方式|备注|闭卷|开卷|监考|座/, -1);
+    let colNote = findCol(/形式|方式|备注|闭卷|开卷|座/, -1);
 
-    const dataRows = headerIdx >= 0 ? lines.slice(headerIdx + 1) : lines;
     let lastTimeText = '';
     let lastDateText = '';
     let lastWeekText = '';
-    dataRows.forEach((line, idx) => {
-      const cols = line.split(delimiter).map((c) => c.trim().replace(/^["']|["']$/g, ''));
-      if (cols.length < 2) return;
-      const fullLine = cols.join(' ');
-      if (/^课程名称|^序号.*课程|考试安排表/.test(fullLine)) {
+    let bannerCourseName = '';
+    let bannerTimeText = '';
+    let sheetCourseFallback = '';
+
+    allRawLines.forEach((line, idx) => {
+      const trimmed = line.trim();
+      const sheetMatch = trimmed.match(/^===\s*工作表[:：]\s*(.+?)\s*===$/);
+      if (sheetMatch) {
+        sheetCourseFallback = extractCourseFromSheetName(sheetMatch[1]);
+        bannerCourseName = '';
+        bannerTimeText = '';
         lastTimeText = '';
         lastDateText = '';
         lastWeekText = '';
         return;
       }
 
-      const courseName = (colCourse >= 0 ? cols[colCourse] : cols[0]) || '';
+      const cols = line.split(delimiter).map((c) => c.trim().replace(/^["']|["']$/g, ''));
+      const fullLine = cols.filter(Boolean).join(' ');
+      if (!fullLine) return;
+
+      if (isExamTimeBannerText(fullLine)) {
+        bannerTimeText = fullLine;
+        lastTimeText = fullLine;
+        return;
+      }
+      if (/考试安排表?/.test(fullLine) && cols.filter(Boolean).length <= 3) {
+        const extractedCourse = extractCourseFromExamBanner(fullLine);
+        if (extractedCourse) bannerCourseName = extractedCourse;
+        bannerTimeText = hasTemporalHint(fullLine) ? fullLine : '';
+        lastTimeText = '';
+        lastDateText = '';
+        lastWeekText = '';
+        return;
+      }
+
+      // Dynamic sub-table header update
+      if (
+        idx === headerIdx ||
+        (cols.some((c) => /^(?:课程名称|科目|班级|教学班组成)$/.test(c)) &&
+          cols.some((c) => /^(?:考试时间|考试地点|考场|教室|地点)$/.test(c)))
+      ) {
+        headers = cols;
+        colCourse = findCol(/课程|科目|考试名称|名称/, -1, headers);
+        colWeek = findCol(/周次|第几周|考试周/, -1, headers);
+        colDay = findCol(/星期|周几/, -1, headers);
+        colDate = findCol(/日期|考试日期/, -1, headers);
+        colTime = findCol(/时间|节次|时段/, -1, headers);
+        colLoc = findCol(/考场|教室|地点|场地/, -1, headers);
+        classCols = headers
+          .map((h, i) => (/班级|专业|学院|年级|考生|教学班/.test(h) ? i : -1))
+          .filter((i) => i >= 0 && i !== colCourse);
+        colNote = findCol(/形式|方式|备注|闭卷|开卷|座/, -1, headers);
+        lastTimeText = bannerTimeText;
+        lastDateText = '';
+        lastWeekText = '';
+        return;
+      }
+
+      if (cols.length < 2) return;
+      if (/^(?:考务办|考务人员|巡视|流动监考|放音|注[:：])/.test(fullLine)) {
+        lastTimeText = '';
+        lastDateText = '';
+        lastWeekText = '';
+        return;
+      }
+
+      const courseName =
+        (colCourse >= 0 ? cols[colCourse] : '') || bannerCourseName || sheetCourseFallback;
       if (!courseName || courseName.length < 2 || /^(序号|学院|班级|注[:：]|考务人员)/.test(courseName)) return;
 
       const rawTimeCell = colTime >= 0 ? (cols[colTime] || '').trim() : '';
@@ -866,7 +1105,9 @@ export function parseExamsLocally(
       const rawWeekCell = colWeek >= 0 ? (cols[colWeek] || '').trim() : '';
 
       const effectiveTimeCell =
-        rawTimeCell && rawTimeCell !== '↑' && rawTimeCell !== '-' ? rawTimeCell : lastTimeText;
+        rawTimeCell && rawTimeCell !== '↑' && rawTimeCell !== '-'
+          ? rawTimeCell
+          : lastTimeText || bannerTimeText;
       if (rawTimeCell && rawTimeCell !== '↑' && rawTimeCell !== '-') lastTimeText = rawTimeCell;
 
       const effectiveDateCell =
@@ -908,6 +1149,7 @@ export function parseExamsLocally(
       ).join(' · ');
       const notes = colNote >= 0 ? cols[colNote] || '' : '';
 
+      if (colCourse < 0 && !targetClass && !location) return;
       if (!weekNum && !explicitDate && !clock && !location) return;
 
       rawDrafts.push(
@@ -993,11 +1235,19 @@ export function parseExamsLocally(
 
   // Apply optional class/college filter & course matching
   let filtered = rawDrafts;
+  if (classCodes.length > 0) {
+    filtered = filtered.filter((e) =>
+      classCodes.every((code) => matchExamClassCell(e.targetClass, code)),
+    );
+  }
   if (filterKeywords.length > 0) {
-    filtered = filtered.filter((e) => {
+    const narrowed = filtered.filter((e) => {
       const hay = `${e.courseName} ${e.targetClass} ${e.location} ${e.notes}`.toLowerCase();
       return filterKeywords.some((k) => hay.includes(k) || matchExamClassCell(e.targetClass, k));
     });
+    if (narrowed.length > 0 || classCodes.length === 0) {
+      filtered = narrowed;
+    }
   }
   if (options?.onlyMatchMyCourses && myCourseNames.length > 0) {
     filtered = filtered.filter((e) => {

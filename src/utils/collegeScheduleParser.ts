@@ -959,7 +959,11 @@ export function prefilterGenericScheduleText(rawText: string, queryText: string)
   const lowerTokens = tokens.map((t) => t.toLowerCase());
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (i < 5 || /^===/.test(line) || /星期|节次|课程名称|班级|教室/.test(line)) {
+    if (
+      i < 5 ||
+      /^(?:===|#{1,4}\s)/.test(line.trim()) ||
+      /星期|节次|课程名称|班级|教室|考试安排|考试时间|考试日期/.test(line)
+    ) {
       kept.push(line);
       continue;
     }

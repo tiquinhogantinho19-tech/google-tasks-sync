@@ -103,7 +103,7 @@ function normalizeHHMM(raw: string): string | null {
  * 从文本中提取形如 "8:30-10:30" / "08:00~09:40" / "14：00至15：40" 的时钟时间段
  */
 export function extractClockRange(raw: string): { start: string; end: string; rawMatch: string } | null {
-  const m = raw.match(/(\d{1,2}\s*[:：]\s*\d{2})\s*[-~～至到—–]\s*(\d{1,2}\s*[:：]\s*\d{2})/);
+  const m = raw.match(/(\d{1,2}\s*[:：]\s*\d{2})\s*[-~～至到—–―]+\s*(\d{1,2}\s*[:：]\s*\d{2})/);
   if (!m) return null;
   const start = normalizeHHMM(m[1].replace(/\s+/g, ''));
   const end = normalizeHHMM(m[2].replace(/\s+/g, ''));
